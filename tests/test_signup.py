@@ -38,6 +38,37 @@ class SignupTests(unittest.TestCase):
         self.assertIn('autocomplete="new-password"', response.text)
         self.assertNotIn('signup-email-error', response.text)
 
+    def test_home_choice_and_athlete_login(self):
+        response = self.client.get('/ui/login')
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('Page publique', response.text)
+        self.assertIn('Je suis sportif', response.text)
+        self.assertIn('Je suis organisateur', response.text)
+        self.assertIn('href="/ui/gps-3d-studio-organizer"', response.text)
+        self.assertNotIn('id="login-card"', response.text)
+        response = self.client.get('/ui/login?espace=sportif')
+        self.assertIn('id="login-card"', response.text)
+        self.assertIn('href="/ui/signup"', response.text)
+        headings = [
+            'Chaque effort raconte une histoire.',
+            'Maîtrise tes ascensions.',
+            'Le détail fait la différence.',
+            'L’effort sous un autre angle.',
+            'Ne laisse rien au hasard.',
+        ]
+        positions = [response.text.index(heading) for heading in headings]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn('aria-label="Détails des ascensions"', response.text)
+        self.assertIn('Dexcom, FreeStyle Libre, Nightscout et CareLink.', response.text)
+        self.assertIn('href="/suivi-glycemie-sport"', response.text)
+        self.assertIn('id="athlete-elevation-example"', response.text)
+        self.assertIn('/static/js/login-elevation-example.js?v=2', response.text)
+        self.assertNotIn('loginCardioZonesClip', response.text)
+        self.assertNotIn('gx-suite', response.text)
+        response = self.client.get('/ui/login?next=/ui/user/2')
+        self.assertIn('id="login-card"', response.text)
+        self.assertIn('name="next" value="/ui/user/2"', response.text)
+
     def test_duplicate_email_preserves_safe_fields_but_never_password(self):
         with self.factory() as db:
             db.add(User(email='runner@example.test', password_hash='unused'))

@@ -33,8 +33,8 @@ import itertools
 import logging
 from typing import Optional, List
 
-from sqlalchemy import and_, func, or_
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, exists, func, or_
+from sqlalchemy.orm import Session, aliased
 from app import models
 from .glucose_metrics import summarize as summarize_glucose
 
@@ -315,6 +315,149 @@ def sport_column_condition(column, sport: str):
     return column.in_(tuple(aliases))
 
 
+def sport_activity_included(user_column, activity_column):
+    return ~exists().where(
+        models.RunnerProfileActivityExclusion.user_id == user_column,
+        models.RunnerProfileActivityExclusion.strava_activity_id == activity_column,
+    )
+
+
+def lock_runner_archive(db: Session, user_id: int) -> None:
+    user = db.query(models.User.id).filter_by(id=user_id)
+    if db.get_bind().dialect.name == "sqlite":
+        # FOR UPDATE is ignored by SQLite; reserve its writer before checking archive state.
+        db.query(models.User).filter_by(id=user_id).update({models.User.id: models.User.id}, synchronize_session=False)
+    else:
+        user.with_for_update().first()
+
+
+def _archive_month_state(db: Session, user_id: int, sport: str, month: dt.date, *, new_activity_id: int | None = None):
+    sport = canonicalize_sport_label(sport)
+    db.query(models.User.id).filter(models.User.id == user_id).with_for_update().first()
+    state = db.query(models.RunnerProfileArchiveMonth).filter_by(
+        user_id=user_id, sport=sport, year_month=month,
+    ).first()
+    if state is not None:
+        return state
+    reconstructible = False
+    if new_activity_id is not None:
+        start, end = _month_bounds(month)
+        cached = db.query(models.RunnerProfileMonthly.id).filter(
+            models.RunnerProfileMonthly.user_id == user_id,
+            sport_column_condition(models.RunnerProfileMonthly.sport, sport),
+            models.RunnerProfileMonthly.year_month == month,
+        ).first()
+        contributions = db.query(models.RunnerProfileActivityContribution.id).filter(
+            models.RunnerProfileActivityContribution.user_id == user_id,
+            sport_column_condition(models.RunnerProfileActivityContribution.sport, sport),
+            models.RunnerProfileActivityContribution.activity_start_date >= start,
+            models.RunnerProfileActivityContribution.activity_start_date < end,
+            or_(
+                models.RunnerProfileActivityContribution.strava_activity_id != new_activity_id,
+                models.RunnerProfileActivityContribution.metric_scope != "archive_pending",
+            ),
+        ).first()
+        other_activity = db.query(models.Activity.id).filter(
+            models.Activity.user_id == user_id,
+            sport_column_condition(models.Activity.sport, sport),
+            models.Activity.start_date >= start,
+            models.Activity.start_date < end,
+            models.Activity.strava_activity_id != new_activity_id,
+        ).first()
+        reconstructible = not (cached or contributions or other_activity)
+    state = models.RunnerProfileArchiveMonth(
+        user_id=user_id, sport=sport, year_month=month,
+        reconstructible=reconstructible, stale=False,
+    )
+    db.add(state)
+    db.flush()
+    return state
+
+
+def _snapshot_legacy_vam_records(db: Session, user_id: int, skip_source: int | None = None) -> None:
+    for pr in db.query(models.UserVamPR).filter_by(user_id=user_id).all():
+        source_id = pr.source_strava_activity_id
+        if source_id is None and pr.activity_id is not None:
+            activity = db.get(models.Activity, pr.activity_id)
+            if activity is not None:
+                source_id = activity.strava_activity_id
+                pr.source_strava_activity_id = source_id
+        if source_id is not None and source_id == skip_source:
+            continue
+        source_id = source_id if source_id is not None else 0
+        archived = db.query(models.UserVamArchivedPeak).filter_by(
+            user_id=user_id, source_activity_id=source_id, sport=pr.sport, window_min=pr.window_min,
+        ).first()
+        if archived is None:
+            db.add(models.UserVamArchivedPeak(
+                user_id=user_id, source_activity_id=source_id, sport=pr.sport,
+                window_min=pr.window_min, vam_m_per_h=pr.vam_m_per_h,
+                start_ts=pr.start_ts, method="legacy_pr",
+            ))
+        elif source_id == 0 and pr.vam_m_per_h > archived.vam_m_per_h:
+            archived.vam_m_per_h = pr.vam_m_per_h
+            archived.start_ts = pr.start_ts
+    db.flush()
+
+
+def rebuild_user_vam_records(db: Session, user_id: int) -> None:
+    """Rebuild from per-activity peaks, retaining unidentifiable legacy records."""
+    db.flush()
+    peaks = db.query(models.UserVamArchivedPeak).filter(
+        models.UserVamArchivedPeak.user_id == user_id,
+        sport_activity_included(models.UserVamArchivedPeak.user_id, models.UserVamArchivedPeak.source_activity_id),
+    ).all()
+    best = {}
+    for peak in peaks:
+        key = (peak.sport, peak.window_min)
+        if key not in best or peak.vam_m_per_h > best[key].vam_m_per_h:
+            best[key] = peak
+    current = {(pr.sport, pr.window_min): pr for pr in db.query(models.UserVamPR).filter_by(user_id=user_id).all()}
+    for key, pr in current.items():
+        if key not in best:
+            db.delete(pr)
+    for (sport, window), peak in best.items():
+        live = None
+        if peak.source_activity_id:
+            live = db.query(models.Activity).filter_by(user_id=user_id, strava_activity_id=peak.source_activity_id).first()
+        pr = current.get((sport, window))
+        if pr is None:
+            pr = models.UserVamPR(user_id=user_id, sport=sport, window_min=window, vam_m_per_h=peak.vam_m_per_h)
+            db.add(pr)
+        pr.vam_m_per_h = peak.vam_m_per_h
+        pr.source_strava_activity_id = peak.source_activity_id or None
+        pr.activity_id = live.id if live is not None else None
+        pr.start_ts = peak.start_ts
+        pr.updated_at = dt.datetime.utcnow()
+    db.flush()
+
+
+def archive_activity_vam_peaks(db: Session, activity: models.Activity, *, replace: bool = False) -> None:
+    """Persist compact peaks before detailed activities are removed."""
+    source_id = int(activity.strava_activity_id)
+    if not source_id:
+        raise ValueError("Identifiant d'activité absent pour l'archivage VAM.")
+    _snapshot_legacy_vam_records(db, activity.user_id, skip_source=source_id if replace else None)
+    if replace:
+        db.query(models.UserVamArchivedPeak).filter_by(
+            user_id=activity.user_id, source_activity_id=source_id,
+        ).delete(synchronize_session=False)
+        db.flush()
+    peaks = db.query(models.ActivityVamPeak).filter_by(activity_id=activity.id).all()
+    for peak in peaks:
+        existing = db.query(models.UserVamArchivedPeak).filter_by(
+            user_id=activity.user_id, source_activity_id=source_id,
+            sport=peak.sport, window_min=peak.window_min,
+        ).first()
+        if existing is None:
+            db.add(models.UserVamArchivedPeak(
+                user_id=activity.user_id, source_activity_id=source_id, sport=peak.sport,
+                window_min=peak.window_min, vam_m_per_h=peak.max_vam_m_per_h,
+                start_ts=peak.start_ts, method=peak.method or "legacy_peak",
+            ))
+    db.flush()
+
+
 def normalize_activity_type(strava_type: Optional[str]) -> str:
     """
     Normalise le type d’activité Strava pour nos stats:
@@ -326,11 +469,11 @@ def normalize_activity_type(strava_type: Optional[str]) -> str:
     t = strava_type.strip().lower()
 
     # course à pied (trail inclus + marche/rando assimilées)
-    if t in {"run", "trailrun", "trail run", "hike", "walk"}:
+    if t in {"run", "running", "trailrun", "trail run", "hike", "hiking", "walk", "walking"}:
         return "run"
 
     # vélo
-    if t in {"ride", "ebikeride", "gravelride", "virtualride"}:
+    if t in {"ride", "cycling", "ebikeride", "gravelride", "virtualride"}:
         return "ride"
     if t in {"mountainbike", "mtb"}:
         return "ride"  # ou 'mtb' si tu veux distinguer
@@ -936,66 +1079,35 @@ def compute_hr_zones(
 # Fusion de la description Strava avec le bloc glycémie
 #---------------------------------------------------------------------------
 
+class StravaDescriptionError(ValueError):
+    """A description cannot be safely changed."""
+
+
 def merge_desc(existing: str, block: str) -> str:
-    """
-    Remplace proprement tout ancien bloc auto (glycémie/VAM/allure/cadence/cardio/zones)
-    sans utiliser de balises visibles. Le contenu déjà présent reste en tête afin
-    de toujours respecter une description éventuellement saisie par l'utilisateur.
-    """
+    """Replace a delimited report, preserving text outside it."""
     existing = (existing or "").strip()
 
-    # Marqueurs possibles d'un ancien bloc auto
-    markers = [
-        "🔬 Glycémie ·",
-        "🔥 Énergie estimée :",
-        "🔬Glycémie :",                 # ancien entête gly
-        "🔬 Glycémie (LibreLinkUp)",    # tout premier format historique
-        "⛰️ VAM :",                     # entête VAM
-        "⛰️ Montée la plus longue :",   # bloc montée auto
-        "📏 Descente la plus longue :", # bloc descente auto
-        "🎿 Descentes détectées :",     # bloc ski alpin auto
-        "⛰️ D+ total :",                # bloc ski nordique/rando auto
-        "🏃 Allure",                    # entête allure
-        "🔁 Cadence",                   # entête cadence
-        "⚡ Allures max",               # nouveau bloc allures
-        "⚡ Vitesse moy",               # bloc vitesses pour ski
-        "⚡ Puissance moy",             # bloc puissance vélo
-        "🎿 D+ max",                    # bloc ski D+
-        "🎿 D- max",                    # bloc ski D-
-        "⛰️ D+ max",                    # bloc run D+
-        "⛰️ VAM max",                  # nouveau bloc VAM
-        "🔁 Cadence vélo",             # bloc cadence vélo
-        "Cardio moy",                   # bloc cardio
-        "Zone 1 :", "Zone 2 :", "Zone 3 :", "Zone 4 :", "Zone 5 :",  # zones FC
-        "Voir l'analyse complète :",    # lien direct vers la page activité
-        "—> Made with ❤️ by Benoit",    # signature historique
-        "Pour tous les fans de data —> Join us : https://strava-glucosev2.onrender.com/",
-        "—> Join us : https://strava-glucosev2.onrender.com/",
-        "Pour tous les fans de data —> Join us :",
-    ]
+    start_marker = "━━ RUNNING DATA REPORT ━━"
+    end_marker = "━━ FIN DATA REPORT ━━"
+    if start_marker in existing or end_marker in existing:
+        if existing.count(start_marker) != 1 or existing.count(end_marker) != 1:
+            raise StravaDescriptionError("Marqueurs Data Report incomplets ou multiples ; description inchangée.")
+        start = existing.index(start_marker)
+        end = existing.index(end_marker)
+        if end < start or (start and existing[start - 1] != "\n") or (
+            start + len(start_marker) < len(existing) and existing[start + len(start_marker)] != "\n"
+        ) or (end and existing[end - 1] != "\n") or (
+            end + len(end_marker) < len(existing) and existing[end + len(end_marker)] != "\n"
+        ):
+            raise StravaDescriptionError("Marqueurs Data Report invalides ; description inchangée.")
+        base = "\n\n".join(part.strip() for part in (existing[:start], existing[end + len(end_marker):]) if part.strip())
+        merged = "\n\n".join(part for part in (base, block.strip()) if part)
+        if len(merged) > 1800:
+            raise StravaDescriptionError("Description Strava supérieure à 1800 caractères ; description inchangée.")
+        return merged
 
-    # Le bloc généré se termine par la signature Running Data Plan. En ciblant
-    # cette plage, on ne supprime pas le contenu qu'un autre service aurait
-    # ajouté après notre bloc.
-    start_positions = [pos for marker in markers if (pos := existing.find(marker)) != -1]
-    if start_positions:
-        start = min(start_positions)
-        end_markers = (
-            "Pour tous les fans de data —> Join us :",
-            "—> Join us : https://strava-glucosev2.onrender.com/",
-            "—> Made with ❤️ by Benoit",
-        )
-        end_positions = []
-        for marker in end_markers:
-            pos = existing.find(marker, start)
-            if pos != -1:
-                line_end = existing.find("\n", pos)
-                end_positions.append(len(existing) if line_end == -1 else line_end + 1)
-        end = max(end_positions) if end_positions else len(existing)
-        preserved_parts = [part.strip() for part in (existing[:start], existing[end:]) if part.strip()]
-        base_clean = "\n\n".join(preserved_parts)
-    else:
-        base_clean = existing
+    # Older unmarked descriptions cannot be identified without risking user text.
+    base_clean = existing
 
     # Le contenu existant passe avant le bloc applicatif : l'API Strava ne permet
     # pas de distinguer une saisie manuelle du texte ajouté par un autre service.
@@ -1004,24 +1116,9 @@ def merge_desc(existing: str, block: str) -> str:
     else:
         merged = block
 
-    # Limit generated content only; never truncate the athlete's own text.
     if len(merged) <= 1800:
         return merged
-    budget = 1800-len(base_clean)-(2 if base_clean else 0)
-    if budget <= 0:
-        return base_clean
-    lines=block.splitlines()
-    footer=[line for line in lines if line.startswith(("Voir l'analyse complète :", "Pour tous les fans de data"))]
-    tail="\n\n"+"\n".join(footer) if footer else ""
-    kept=[]
-    for line in lines:
-        if line in footer:continue
-        candidate="\n".join(kept+[line])
-        if len(candidate)+len(tail)>budget:break
-        kept.append(line)
-    if not any(kept):return base_clean
-    trimmed="\n".join(kept).strip()+tail
-    return f"{base_clean}\n\n{trimmed}" if base_clean else trimmed
+    raise StravaDescriptionError("Description Strava supérieure à 1800 caractères ; description inchangée.")
 
 
 def normalize_summary_block_layout(block: str) -> str:
@@ -1069,19 +1166,33 @@ def upsert_activity_record(
     strava_activity: dict,
     glucose_stats: dict | None,
     summary_block: str | None = None,
+    mark_archive_pending: bool = False,
+    archive_attempt: str | None = None,
 ):
     strava_activity_id = strava_activity["id"]
     activity_name = strava_activity.get("name")
+    if mark_archive_pending:
+        lock_runner_archive(db, user_id)
 
-    # NEW: type brut Strava (selon l’API, 'type' ou 'sport_type')
-    raw_type = strava_activity.get("type") or strava_activity.get("sport_type")
-    sport = normalize_activity_type(raw_type)
+    raw_type = strava_activity.get("sport_type") or strava_activity.get("type")
+    raw_type_source = strava_activity.get("sport_type_source") or (
+        "sport_type" if strava_activity.get("sport_type") else "type"
+    )
+    sport = normalize_activity_type(strava_activity.get("type") or raw_type)
 
     start_date_raw = strava_activity.get("start_date")
     if start_date_raw:
         start_date = dt.datetime.fromisoformat(start_date_raw.replace("Z", "+00:00"))
     else:
         start_date = dt.datetime.now(dt.timezone.utc)
+
+    if db.query(models.RunnerProfileActivityExclusion.id).filter_by(
+        user_id=user_id, strava_activity_id=strava_activity_id,
+    ).first():
+        groups = _activity_contribution_months(db, user_id, strava_activity_id)
+        incoming_group = (canonicalize_sport_label(sport), _month_floor_date(_safe_dt(start_date)))
+        if groups != {incoming_group}:
+            raise ValueError("Réintègre la sortie avant de modifier son sport ou son mois.")
 
     elapsed_time = strava_activity.get("elapsed_time")
     average_heartrate = strava_activity.get("average_heartrate")
@@ -1112,6 +1223,7 @@ def upsert_activity_record(
             strava_activity_id=strava_activity_id,
             name=activity_name,
             activity_type=raw_type,
+            activity_type_source=raw_type_source,
             sport=sport,
             start_date=start_date,
             elapsed_time=elapsed_time,
@@ -1127,6 +1239,7 @@ def upsert_activity_record(
     else:
         activity.name = activity_name
         activity.activity_type = raw_type
+        activity.activity_type_source = raw_type_source
         activity.sport = sport
         activity.start_date = start_date
         activity.elapsed_time = elapsed_time
@@ -1149,6 +1262,18 @@ def upsert_activity_record(
         activity.glucose_summary_block = summary_block
 
     activity.last_synced_at = now_utc
+
+    if mark_archive_pending:
+        pending = db.query(models.RunnerProfileActivityContribution).filter_by(
+            user_id=user_id, strava_activity_id=strava_activity_id, metric_scope="archive_pending",
+        ).first()
+        if pending is None:
+            pending = models.RunnerProfileActivityContribution(
+                user_id=user_id, sport=sport or "other", strava_activity_id=strava_activity_id,
+                activity_start_date=start_date, activity_name=activity_name, metric_scope="archive_pending",
+            )
+            db.add(pending)
+        pending.extra = {"attempt": archive_attempt}
 
     db.commit()
     db.refresh(activity)
@@ -1470,6 +1595,7 @@ def save_activity_stream_points(
     *,
     activity: models.Activity,
     streams: dict,
+    commit: bool = True,
 ) -> int:
     """
     Enregistre tous les points de stream Strava (temps, FC, altitude, etc.)
@@ -1654,7 +1780,10 @@ def save_activity_stream_points(
         )
         db.add(p)
 
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     return n
 
 
@@ -1826,7 +1955,7 @@ def compute_and_store_vam_peaks(db: Session, activity: models.Activity, user_id:
     db.add(activity)
     db.commit()
 
-def compute_and_store_zone_slope_aggs(db: Session, activity: models.Activity, user_id: int) -> None:
+def compute_and_store_zone_slope_aggs(db: Session, activity: models.Activity, user_id: int, *, commit: bool = True) -> None:
     """
     Calcule et enregistre les agrégats par zone cardio × pente :
       - durée totale
@@ -1945,10 +2074,10 @@ def compute_and_store_zone_slope_aggs(db: Session, activity: models.Activity, us
         if delta_alt > 0:
             aggs[key]["elevation_gain_m"] += delta_alt
 
-        if p.vertical_speed_m_per_h is not None:
+        if p.vertical_speed_m_per_h is not None and math.isfinite(float(p.vertical_speed_m_per_h)):
             aggs[key]["sum_vam_x_dur"] += float(p.vertical_speed_m_per_h) * dt_sec
             aggs[key]["dur_for_vam"] += dt_sec
-        if p.cadence is not None:
+        if p.cadence is not None and math.isfinite(float(p.cadence)) and p.cadence >= 0:
             aggs[key]["sum_cad_x_dur"] += float(p.cadence) * dt_sec
             aggs[key]["dur_for_cad"] += dt_sec
         if p.velocity is not None:
@@ -1996,10 +2125,16 @@ def compute_and_store_zone_slope_aggs(db: Session, activity: models.Activity, us
             avg_cadence_spm=avg_cad,
             avg_velocity_m_s=avg_vel,
             avg_pace_s_per_km=avg_pace_s_per_km,
+            vam_observed_seconds=d["dur_for_vam"],
+            cadence_observed_seconds=d["dur_for_cad"],
+            velocity_observed_seconds=d["dur_for_vel"],
         )
         db.add(rec)
 
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     print(f"📊 Agrégats zone×pente calculés (pentes + et -) pour activité {activity.id}")
 
 
@@ -2054,6 +2189,10 @@ def _update_user_vam_pr(
 #---------------------------------------------------------------------------
 # Construction du profil coureur de performance à partir des agrégats zone×pente
 #---------------------------------------------------------------------------
+def _observed_duration(value: float | None, legacy_duration: float) -> float:
+    return float(value) if value is not None else legacy_duration
+
+
 def build_runner_profile(
     db: Session,
     *,
@@ -2109,6 +2248,7 @@ def build_runner_profile(
         .filter(
             models.ActivityZoneSlopeAgg.user_id == user_id,
             sport_column_condition(models.ActivityZoneSlopeAgg.sport, sport),
+            sport_activity_included(models.Activity.user_id, models.Activity.strava_activity_id),
         )
     )
 
@@ -2169,23 +2309,26 @@ def build_runner_profile(
         a["num_points"] += int(row.num_points or 0)
         a["distance_m"] += float(row.distance_m or 0.0)
         a["elevation_gain_m"] += float(row.elevation_gain_m or 0.0)
+        vam_dur = _observed_duration(row.vam_observed_seconds, dur)
+        cad_dur = _observed_duration(row.cadence_observed_seconds, dur)
+        vel_dur = _observed_duration(row.velocity_observed_seconds, dur)
 
         # Moyennes pondérées par la durée (si dispo)
         if row.avg_vam_m_per_h is not None:
-            a["sum_vam_x_dur"] += float(row.avg_vam_m_per_h) * dur
-            a["dur_for_vam"] += dur
+            a["sum_vam_x_dur"] += float(row.avg_vam_m_per_h) * vam_dur
+            a["dur_for_vam"] += vam_dur
 
         if row.avg_cadence_spm is not None:
-            a["sum_cad_x_dur"] += float(row.avg_cadence_spm) * dur
-            a["dur_for_cad"] += dur
+            a["sum_cad_x_dur"] += float(row.avg_cadence_spm) * cad_dur
+            a["dur_for_cad"] += cad_dur
 
         if row.avg_velocity_m_s is not None:
-            a["sum_vel_x_dur"] += float(row.avg_velocity_m_s) * dur
-            a["dur_for_vel"] += dur
+            a["sum_vel_x_dur"] += float(row.avg_velocity_m_s) * vel_dur
+            a["dur_for_vel"] += vel_dur
 
         if row.avg_pace_s_per_km is not None:
-            a["sum_pace_x_dur"] += float(row.avg_pace_s_per_km) * dur
-            a["dur_for_pace"] += dur
+            a["sum_pace_x_dur"] += float(row.avg_pace_s_per_km) * vel_dur
+            a["dur_for_pace"] += vel_dur
 
     # 3) Conversion en structure finale imbriquée zones[hr_zone][slope_band]
     zones: dict[str, dict[str, dict]] = {}
@@ -2373,10 +2516,23 @@ def get_cached_dplus_windows(
                 "end_datetime": end_dt,
                 "duration_sec": row.total_duration_sec,
                 "gain_per_hour": row.avg_vam_m_per_h,
+                "validated_window": isinstance(extra, dict) and extra.get("validation") == "continuous_window_v2",
             }
         )
 
     return formatted
+
+
+def _declared_running_effort(row):
+    meta = aliased(models.RunnerProfileActivityContribution)
+    return exists().where(
+        meta.user_id == row.user_id,
+        meta.strava_activity_id == row.strava_activity_id,
+        meta.activity_start_date == row.activity_start_date,
+        meta.metric_scope == "activity_meta",
+        meta.extra["activity_type_source"].as_string().in_(("sport_type", "fit")),
+        func.lower(func.trim(meta.extra["activity_type"].as_string())).in_(("run", "running")),
+    )
 
 
 def get_series_splits_matrix(
@@ -2386,25 +2542,38 @@ def get_series_splits_matrix(
     sport: str = "run",
     date_from: dt.datetime | None = None,
     date_to: dt.datetime | None = None,
+    exact_dates: bool = False,
+    declared_running_only: bool = False,
 ) -> dict:
+    if declared_running_only and not exact_dates:
+        raise ValueError("Le sport déclaré est vérifiable uniquement dans les contributions par sortie.")
     sport = canonicalize_sport_label(sport)
+    row_model = models.RunnerProfileActivityContribution if exact_dates else models.RunnerProfileMonthly
     q = (
-        db.query(models.RunnerProfileMonthly)
+        db.query(row_model)
         .filter(
-            models.RunnerProfileMonthly.user_id == user_id,
-            sport_column_condition(models.RunnerProfileMonthly.sport, sport),
-            models.RunnerProfileMonthly.metric_scope == "series_splits",
+            row_model.user_id == user_id,
+            sport_column_condition(row_model.sport, sport),
+            row_model.metric_scope == "series_splits",
         )
     )
 
-    month_from = _month_floor_date(date_from)
-    if month_from is not None:
-        q = q.filter(models.RunnerProfileMonthly.year_month >= month_from)
-
-    if date_to is not None:
-        month_to = _month_floor_date(date_to)
-        if month_to is not None:
-            q = q.filter(models.RunnerProfileMonthly.year_month < _next_month_date(month_to))
+    if exact_dates:
+        q = q.filter(sport_activity_included(row_model.user_id, row_model.strava_activity_id))
+        if declared_running_only:
+            q = q.filter(_declared_running_effort(row_model))
+        if date_from is not None:
+            q = q.filter(row_model.activity_start_date >= _safe_dt(date_from))
+        if date_to is not None:
+            q = q.filter(row_model.activity_start_date < _safe_dt(date_to))
+    else:
+        month_from = _month_floor_date(date_from)
+        if month_from is not None:
+            q = q.filter(row_model.year_month >= month_from)
+        if date_to is not None:
+            month_to = _month_floor_date(date_to)
+            if month_to is not None:
+                q = q.filter(row_model.year_month < _next_month_date(month_to))
 
     rows = q.all()
 
@@ -2455,12 +2624,14 @@ def get_series_splits_matrix(
         cell["series_count"] += int(extra.get("series_count") or row.total_points or 0)
 
         stability_samples = extra.get("stability_samples")
+        if exact_dates and isinstance(extra.get("stability_ratio"), (int, float)):
+            stability_samples = [extra["stability_ratio"]]
         if isinstance(stability_samples, list):
             numeric = [float(s) for s in stability_samples if isinstance(s, (int, float))]
             cell["stability_sum"] += sum(numeric)
             cell["stability_count"] += len(numeric)
 
-        best_series = extra.get("best_series")
+        best_series = extra.get("sample") if exact_dates else extra.get("best_series")
         if isinstance(best_series, dict):
             best_pace = best_series.get("avg_pace_s_per_km")
             if best_pace and best_pace > 0:
@@ -2469,7 +2640,7 @@ def get_series_splits_matrix(
                     cell["best_entry"] = {
                         "avg_pace_s_per_km": best_pace,
                         "activity_id": best_series.get("activity_id"),
-                        "date": _parse_iso_datetime(best_series.get("date")),
+                        "date": _parse_iso_datetime(best_series.get("date")) or (row.activity_start_date if exact_dates else None),
                         "duration_sec": best_series.get("duration_sec"),
                     }
 
@@ -2560,14 +2731,14 @@ def _apply_direct_projection(
     combos: list[tuple[int, int]],
     distance_km: float,
     multiplier: float,
-) -> tuple[float, float, str] | None:
+) -> tuple[float, float, str, dt.datetime | None] | None:
     for distance_m, reps in combos:
         cell = lookup.get(distance_m, {}).get(reps)
         if not cell or not cell.get("avg_pace_s_per_km"):
             continue
         pace = cell["avg_pace_s_per_km"] * multiplier
         chrono = pace * distance_km
-        return pace, chrono, _format_series_source(distance_m, reps)
+        return pace, chrono, _format_series_source(distance_m, reps), cell.get("best_activity_date")
     return None
 
 
@@ -2597,6 +2768,7 @@ def _record_projection(
     chrono: float | None,
     source: str | None,
     mode: str,
+    source_date: dt.datetime | None = None,
 ):
     if pace is None or chrono is None:
         return False
@@ -2610,6 +2782,7 @@ def _record_projection(
             "chrono_str": _format_time_label(chrono),
             "source": source,
             "mode": mode,
+            "source_date": source_date,
         }
     )
     return True
@@ -2677,18 +2850,25 @@ def compute_distance_projections(
                     float(effort["duration_sec"]),
                     f"Performance réelle {_format_series_source(direct_distance, 1)}",
                     "direct_effort",
+                    effort.get("date"),
                 )
                 continue
         direct = _apply_direct_projection(lookup, cfg["combos"], cfg["distance"], cfg["multiplier"])
         if direct:
-            pace, chrono, source = direct
-            _record_projection(results, key, cfg["label"], pace, chrono, source, "direct")
+            pace, chrono, source, source_date = direct
+            _record_projection(results, key, cfg["label"], pace, chrono, source, "direct", source_date)
 
     def get_time(key: str) -> float | None:
         entry = results.get(key)
         if entry and entry.get("available"):
             return entry.get("chrono_seconds")
         return None
+
+    def oldest_source_date(*keys: str) -> dt.datetime | None:
+        dates = [results[key].get("source_date") for key in keys if _projection_available(results.get(key))]
+        if not dates or any(date is None for date in dates):
+            return None
+        return min(dates, key=_safe_dt)
 
     def fallback_10k() -> bool:
         entry = results.get("10k")
@@ -2711,7 +2891,7 @@ def compute_distance_projections(
             source = "Projection depuis semi"
         if chrono:
             pace = chrono / target["distance"]
-            return _record_projection(results, "10k", target["label"], pace, chrono, source, "fallback")
+            return _record_projection(results, "10k", target["label"], pace, chrono, source, "fallback", oldest_source_date("5k", "half"))
         return False
 
     def fallback_half() -> bool:
@@ -2735,7 +2915,7 @@ def compute_distance_projections(
             source = "Projection depuis marathon"
         if chrono:
             pace = chrono / target["distance"]
-            return _record_projection(results, "half", target["label"], pace, chrono, source, "fallback")
+            return _record_projection(results, "half", target["label"], pace, chrono, source, "fallback", oldest_source_date("10k", "marathon"))
         return False
 
     def fallback_5k() -> bool:
@@ -2748,7 +2928,7 @@ def compute_distance_projections(
         target = target_cfg["5k"]
         chrono = time_10k * (target["distance"] / 10.0) ** 1.06
         pace = chrono / target["distance"]
-        return _record_projection(results, "5k", target["label"], pace, chrono, "Projection depuis 10 km", "fallback")
+        return _record_projection(results, "5k", target["label"], pace, chrono, "Projection depuis 10 km", "fallback", oldest_source_date("10k"))
 
     def fallback_marathon() -> bool:
         entry = results.get("marathon")
@@ -2760,7 +2940,7 @@ def compute_distance_projections(
         target = target_cfg["marathon"]
         chrono = time_half * (target["distance"] / 21.0975) ** 1.06
         pace = chrono / target["distance"]
-        return _record_projection(results, "marathon", target["label"], pace, chrono, "Projection depuis semi", "fallback")
+        return _record_projection(results, "marathon", target["label"], pace, chrono, "Projection depuis semi", "fallback", oldest_source_date("half"))
 
     changed = True
     while changed:
@@ -3040,26 +3220,98 @@ def _delete_activity_contributions(
     *,
     user_id: int,
     strava_activity_id: int,
+    preserve_pending: bool = False,
 ) -> None:
-    db.query(models.RunnerProfileActivityContribution).filter(
+    query = db.query(models.RunnerProfileActivityContribution).filter(
         models.RunnerProfileActivityContribution.user_id == user_id,
         models.RunnerProfileActivityContribution.strava_activity_id == strava_activity_id,
-    ).delete()
+    )
+    if preserve_pending:
+        query = query.filter(models.RunnerProfileActivityContribution.metric_scope != "archive_pending")
+    query.delete(synchronize_session=False)
     db.flush()
 
 
-def remove_archived_activity_contributions(
-    db: Session, *, user_id: int, strava_activity_id: int,
+def _redact_frozen_activity_details(
+    db: Session, user_id: int, strava_activity_id: int, sport: str, month: dt.date,
+    references: set[tuple[int, dt.datetime | None]],
 ) -> None:
-    """Remove an activity from the performance profile even after raw-data retention.
+    rows = db.query(models.RunnerProfileMonthly).filter(
+        models.RunnerProfileMonthly.user_id == user_id,
+        sport_column_condition(models.RunnerProfileMonthly.sport, sport),
+        models.RunnerProfileMonthly.year_month == month,
+        models.RunnerProfileMonthly.metric_scope.in_(("glucose_activity", "series_splits", "ascent_window")),
+    ).all()
 
-    Rebuild every affected cache; the caller owns the transaction. Repeated
-    webhook deliveries are harmless and other athletes' contributions stay intact.
-    """
-    groups = _activity_contribution_months(db, user_id, strava_activity_id)
+    def matches(entry: object, date_key: str | None = None) -> bool:
+        if not isinstance(entry, dict):
+            return False
+        source_id = entry.get("strava_activity_id")
+        if source_id is not None:
+            return str(source_id) == str(strava_activity_id)
+        day = _parse_iso_datetime(entry[date_key]) if date_key and isinstance(entry.get(date_key), str) else None
+        return any(
+            str(entry.get("activity_id")) == str(local_id)
+            and (day is None or _safe_dt(day) == _safe_dt(start))
+            for local_id, start in references
+        )
+
+    for row in rows:
+        if not isinstance(row.extra, dict):
+            continue
+        extra = dict(row.extra)
+        if row.metric_scope == "glucose_activity" and isinstance(extra.get("activities"), list):
+            extra["activities"] = [entry for entry in extra["activities"] if not matches(entry, "start_ts")]
+        elif row.metric_scope == "series_splits":
+            if isinstance(extra.get("samples"), list):
+                extra["samples"] = [entry for entry in extra["samples"] if not matches(entry, "date")]
+            if matches(extra.get("best_series"), "date"):
+                del extra["best_series"]
+        elif row.metric_scope == "ascent_window" and matches(extra):
+            extra = {key: extra[key] for key in ("label", "validation") if key in extra}
+        if extra != row.extra:
+            row.extra = extra
+
+
+def remove_archived_activity_contributions(
+    db: Session, *, user_id: int, strava_activity_id: int, live_activity: models.Activity | None = None,
+) -> None:
+    """Remove per-activity data and rebuild only the caches that can be reconstructed."""
+    lock_runner_archive(db, user_id)
+    references: dict[tuple[str, dt.date], set[tuple[int, dt.datetime | None]]] = {}
+    rows = db.query(models.RunnerProfileActivityContribution).filter_by(
+        user_id=user_id, strava_activity_id=strava_activity_id,
+    ).all()
+    for row in rows:
+        month = _month_floor_date(_safe_dt(row.activity_start_date))
+        if month is None:
+            continue
+        refs = references.setdefault((canonicalize_sport_label(row.sport), month), set())
+        extra = row.extra if isinstance(row.extra, dict) else {}
+        sample = extra.get("sample")
+        local_id = extra.get("activity_id")
+        if local_id is None and isinstance(sample, dict):
+            local_id = sample.get("activity_id")
+        if isinstance(local_id, int):
+            refs.add((local_id, row.activity_start_date))
+    if live_activity is not None:
+        month = _month_floor_date(_safe_dt(live_activity.start_date))
+        if month is not None:
+            sport = canonicalize_sport_label(live_activity.sport or normalize_activity_type(live_activity.activity_type))
+            references.setdefault((sport, month), set()).add((live_activity.id, live_activity.start_date))
+    _snapshot_legacy_vam_records(db, user_id)
+    db.query(models.UserVamArchivedPeak).filter_by(
+        user_id=user_id, source_activity_id=strava_activity_id,
+    ).delete(synchronize_session=False)
+    db.query(models.RunnerProfileActivityExclusion).filter_by(
+        user_id=user_id, strava_activity_id=strava_activity_id,
+    ).delete(synchronize_session=False)
     _delete_activity_contributions(db, user_id=user_id, strava_activity_id=strava_activity_id)
-    for sport, month in groups:
+    for (sport, month), refs in sorted(references.items()):
+        _redact_frozen_activity_details(db, user_id, strava_activity_id, sport, month, refs)
         rebuild_runner_profile_month_from_contributions(db, user_id=user_id, sport=sport, month=month)
+    _rebuild_following_volume_months(db, user_id, set(references))
+    rebuild_user_vam_records(db, user_id)
 
 
 def _activity_contribution_months(db: Session, user_id: int, strava_activity_id: int) -> set:
@@ -3074,6 +3326,97 @@ def _activity_contribution_months(db: Session, user_id: int, strava_activity_id:
         (canonicalize_sport_label(sport), _month_floor_date(_safe_dt(start)))
         for sport, start in rows if start is not None
     }
+
+
+def set_activity_sport_exclusion(db: Session, *, user_id: int, strava_activity_id: int, excluded: bool) -> None:
+    lock_runner_archive(db, user_id)
+    existing = db.query(models.RunnerProfileActivityExclusion).filter_by(
+        user_id=user_id, strava_activity_id=strava_activity_id,
+    ).first()
+    meta = db.query(models.RunnerProfileActivityContribution).filter_by(
+        user_id=user_id, strava_activity_id=strava_activity_id, metric_scope="activity_meta",
+    ).all()
+    groups = _activity_contribution_months(db, user_id, strava_activity_id)
+    if len(meta) != 1 or meta[0].activity_start_date is None or not groups:
+        raise ValueError("Archive de sortie insuffisante pour modifier les calculs sportifs.")
+    if bool(existing) == excluded:
+        return
+    if db.query(models.RunnerProfileActivityContribution.id).filter_by(
+        user_id=user_id, metric_scope="archive_pending",
+    ).first():
+        raise ValueError("Une archive est en cours de traitement ou nécessite un réimport.")
+    if db.query(models.RunnerProfileArchiveMonth.id).filter_by(user_id=user_id, stale=True).first():
+        raise ValueError("Un mois historique est périmé ; l'exclusion ne peut pas être vérifiée.")
+    if db.query(models.UserVamArchivedPeak.id).filter_by(user_id=user_id, source_activity_id=0).first() or (
+        db.query(models.UserVamPR.id).filter(
+            models.UserVamPR.user_id == user_id,
+            models.UserVamPR.source_strava_activity_id.is_(None),
+            models.UserVamPR.activity_id.is_(None),
+        ).first()
+    ):
+        raise ValueError("Un ancien record VAM n'a pas de sortie identifiable.")
+    affected = set(groups)
+    for sport, month in groups:
+        if sport in RUN_VOLUME_SPORTS:
+            following = _next_month_date(month)
+            if db.query(models.RunnerProfileMonthly.id).filter(
+                models.RunnerProfileMonthly.user_id == user_id,
+                sport_column_condition(models.RunnerProfileMonthly.sport, "run"),
+                models.RunnerProfileMonthly.year_month == following,
+                models.RunnerProfileMonthly.metric_scope == "volume_weekly",
+            ).first():
+                affected.add(("run", following))
+    for sport, month in affected:
+        state = db.query(models.RunnerProfileArchiveMonth).filter_by(
+            user_id=user_id, sport=sport, year_month=month,
+        ).first()
+        if state is None or not state.reconstructible or state.stale:
+            raise ValueError("Un mois concerné ne peut pas être reconstruit avec certitude.")
+        if sport in RUN_VOLUME_SPORTS:
+            previous = (month - dt.timedelta(days=1)).replace(day=1)
+            start, end = _month_bounds(previous)
+            previous_data = db.query(models.RunnerProfileActivityContribution.id).filter(
+                models.RunnerProfileActivityContribution.user_id == user_id,
+                models.RunnerProfileActivityContribution.sport.in_(tuple(RUN_VOLUME_SPORTS)),
+                models.RunnerProfileActivityContribution.activity_start_date >= start,
+                models.RunnerProfileActivityContribution.activity_start_date < end,
+            ).first() or db.query(models.RunnerProfileMonthly.id).filter(
+                models.RunnerProfileMonthly.user_id == user_id,
+                sport_column_condition(models.RunnerProfileMonthly.sport, "run"),
+                models.RunnerProfileMonthly.year_month == previous,
+            ).first()
+            if previous_data:
+                previous_state = db.query(models.RunnerProfileArchiveMonth).filter_by(
+                    user_id=user_id, sport="run", year_month=previous,
+                ).first()
+                if previous_state is None or not previous_state.reconstructible or previous_state.stale:
+                    raise ValueError("Le volume dépend d'un mois précédent non vérifiable.")
+    _snapshot_legacy_vam_records(db, user_id)
+    if excluded:
+        db.add(models.RunnerProfileActivityExclusion(
+            user_id=user_id, strava_activity_id=strava_activity_id,
+        ))
+    elif existing is not None:
+        db.delete(existing)
+    db.flush()
+    for sport, month in sorted(affected, key=lambda group: (group[1], group[0])):
+        rebuild_runner_profile_month_from_contributions(db, user_id=user_id, sport=sport, month=month)
+    rebuild_user_vam_records(db, user_id)
+
+
+def _rebuild_following_volume_months(db: Session, user_id: int, groups: set) -> None:
+    for changed_sport, changed_month in groups:
+        if changed_sport not in RUN_VOLUME_SPORTS:
+            continue
+        next_month = _next_month_date(changed_month)
+        has_next_volume = db.query(models.RunnerProfileMonthly.id).filter(
+            models.RunnerProfileMonthly.user_id == user_id,
+            sport_column_condition(models.RunnerProfileMonthly.sport, "run"),
+            models.RunnerProfileMonthly.year_month == next_month,
+            models.RunnerProfileMonthly.metric_scope == "volume_weekly",
+        ).first()
+        if has_next_volume:
+            rebuild_runner_profile_month_from_contributions(db, user_id=user_id, sport="run", month=next_month)
 
 
 def _add_activity_contribution(
@@ -3162,12 +3505,26 @@ def rebuild_activity_contributions(
         db,
         user_id=user_id,
         strava_activity_id=strava_activity_id,
+        preserve_pending=True,
     )
 
+    drift = None
+    if (activity.elapsed_time or 0) >= 2700:
+        points = (
+            db.query(models.ActivityStreamPoint)
+            .filter(models.ActivityStreamPoint.activity_id == activity.id)
+            .order_by(models.ActivityStreamPoint.idx)
+            .all()
+        )
+        drift = compute_terrain_adjusted_cardiac_drift(points)
     activity_extra = {
         "analytics_summary": {key:value for key,value in (activity.analytics_summary or {}).items() if key in {"version","generated_at","glycemia","energy"}},
         "activity_id": activity.id,
         "name": activity.name,
+        "activity_type": activity.activity_type,
+        "activity_type_source": activity.activity_type_source,
+        "average_heartrate": activity.average_heartrate,
+        "cardiac_drift": drift if drift and drift.get("available") else None,
         "profile": classify_run_surface_profile(activity.distance, activity.total_elevation_gain)
         if sport == "run"
         else None,
@@ -3198,6 +3555,9 @@ def rebuild_activity_contributions(
         avg_vam = float(row.avg_vam_m_per_h) if row.avg_vam_m_per_h is not None else None
         avg_cad = float(row.avg_cadence_spm) if row.avg_cadence_spm is not None else None
         avg_vel = float(row.avg_velocity_m_s) if row.avg_velocity_m_s is not None else None
+        vam_dur = _observed_duration(row.vam_observed_seconds, dur)
+        cad_dur = _observed_duration(row.cadence_observed_seconds, dur)
+        vel_dur = _observed_duration(row.velocity_observed_seconds, dur)
         _add_activity_contribution(
             db,
             user_id=user_id,
@@ -3212,14 +3572,14 @@ def rebuild_activity_contributions(
             total_distance_m=float(row.distance_m or 0.0),
             total_elevation_gain_m=float(row.elevation_gain_m or 0.0),
             total_points=int(row.num_points or 0),
-            sum_pace_x_duration=(avg_pace or 0.0) * dur if avg_pace is not None else 0.0,
-            pace_duration_sec=dur if avg_pace is not None else 0.0,
-            sum_vam_x_duration=(avg_vam or 0.0) * dur if avg_vam is not None else 0.0,
-            vam_duration_sec=dur if avg_vam is not None else 0.0,
-            sum_cadence_x_duration=(avg_cad or 0.0) * dur if avg_cad is not None else 0.0,
-            cadence_duration_sec=dur if avg_cad is not None else 0.0,
-            sum_velocity_x_duration=(avg_vel or 0.0) * dur if avg_vel is not None else 0.0,
-            velocity_duration_sec=dur if avg_vel is not None else 0.0,
+            sum_pace_x_duration=avg_pace * vel_dur if avg_pace is not None else 0.0,
+            pace_duration_sec=vel_dur if avg_pace is not None else 0.0,
+            sum_vam_x_duration=avg_vam * vam_dur if avg_vam is not None else 0.0,
+            vam_duration_sec=vam_dur if avg_vam is not None else 0.0,
+            sum_cadence_x_duration=avg_cad * cad_dur if avg_cad is not None else 0.0,
+            cadence_duration_sec=cad_dur if avg_cad is not None else 0.0,
+            sum_velocity_x_duration=avg_vel * vel_dur if avg_vel is not None else 0.0,
+            velocity_duration_sec=vel_dur if avg_vel is not None else 0.0,
             avg_pace_s_per_km=avg_pace,
             avg_vam_m_per_h=avg_vam,
             avg_cadence_spm=avg_cad,
@@ -3252,11 +3612,13 @@ def rebuild_activity_contributions(
             extra={
                 "label": win.get("label"),
                 "activity_id": activity.id,
+                "strava_activity_id": strava_activity_id,
                 "activity_name": activity.name,
                 "start_datetime": _isoformat(win.get("start_datetime")),
                 "end_datetime": _isoformat(win.get("end_datetime")),
                 "start_offset_sec": win.get("start_offset_sec"),
                 "end_offset_sec": win.get("end_offset_sec"),
+                "validation": "continuous_window_v2",
             },
         )
 
@@ -3292,6 +3654,7 @@ def rebuild_activity_contributions(
                     "stability_ratio": entry.get("stability_ratio"),
                     "sample": {
                         "activity_id": activity.id,
+                        "strava_activity_id": strava_activity_id,
                         "avg_pace_s_per_km": avg_pace,
                         "duration_sec": duration,
                         "start_offset_sec": entry.get("start_offset_sec"),
@@ -3341,6 +3704,7 @@ def rebuild_activity_contributions(
         profile_key = _classify_activity_profile_cache(zone_mix)
         entry = {
             "activity_id": activity.id,
+            "strava_activity_id": strava_activity_id,
             "name": activity.name,
             "start_mgdl": glucose_stats.get("start_mgdl"),
             "end_mgdl": glucose_stats.get("end_mgdl"),
@@ -3379,17 +3743,26 @@ def ensure_activity_contributions(
     *,
     activity: models.Activity,
     stats: dict | None = None,
-) -> None:
-    count = (
-        db.query(models.RunnerProfileActivityContribution.id)
+) -> bool:
+    scopes = {
+        row[0] for row in (
+        db.query(models.RunnerProfileActivityContribution.metric_scope)
         .filter(
             models.RunnerProfileActivityContribution.user_id == activity.user_id,
             models.RunnerProfileActivityContribution.strava_activity_id == activity.strava_activity_id,
         )
-        .count()
-    )
-    if count == 0:
+        .distinct().all()
+    )}
+    if "archive_pending" in scopes:
+        logger.warning("[RETENTION] Archive en attente, activité conservée id=%s", activity.id)
+        return False
+    if not scopes:
         rebuild_activity_contributions(db, activity=activity, stats=stats)
+        return bool(activity.strava_activity_id and activity.start_date)
+    if "activity_meta" not in scopes:
+        logger.warning("[RETENTION] Archive sans métadonnées, activité conservée id=%s", activity.id)
+        return False
+    return True
 
 
 def ensure_activity_meta_contribution(db: Session, activity: models.Activity) -> bool:
@@ -3446,6 +3819,7 @@ def get_archived_training_summary(
         models.RunnerProfileActivityContribution.user_id == user_id,
         sport_column_condition(models.RunnerProfileActivityContribution.sport, sport),
         models.RunnerProfileActivityContribution.metric_scope == "activity_meta",
+        sport_activity_included(models.RunnerProfileActivityContribution.user_id, models.RunnerProfileActivityContribution.strava_activity_id),
     )
     if date_from is not None:
         query = query.filter(models.RunnerProfileActivityContribution.activity_start_date >= _safe_dt(date_from))
@@ -3484,6 +3858,7 @@ def _compute_recent_volume_metrics_from_contributions(
             models.RunnerProfileActivityContribution.user_id == user_id,
             models.RunnerProfileActivityContribution.metric_scope == "activity_meta",
             models.RunnerProfileActivityContribution.sport.in_(tuple(RUN_VOLUME_SPORTS)),
+            sport_activity_included(models.RunnerProfileActivityContribution.user_id, models.RunnerProfileActivityContribution.strava_activity_id),
             models.RunnerProfileActivityContribution.activity_start_date >= window_start,
             models.RunnerProfileActivityContribution.activity_start_date <= ref,
         )
@@ -3523,6 +3898,47 @@ def _compute_recent_volume_metrics_from_contributions(
     }
 
 
+def _volume_has_unverified_previous_month(db: Session, user_id: int, month: dt.date) -> bool:
+    start, end = _month_bounds(month)
+    latest = db.query(func.max(models.RunnerProfileActivityContribution.activity_start_date)).filter(
+        models.RunnerProfileActivityContribution.user_id == user_id,
+        models.RunnerProfileActivityContribution.metric_scope == "activity_meta",
+        sport_column_condition(models.RunnerProfileActivityContribution.sport, "run"),
+        sport_activity_included(models.RunnerProfileActivityContribution.user_id,
+                                models.RunnerProfileActivityContribution.strava_activity_id),
+        models.RunnerProfileActivityContribution.activity_start_date >= start,
+        models.RunnerProfileActivityContribution.activity_start_date < end,
+    ).scalar()
+    if latest is None or (_safe_dt(latest) - dt.timedelta(days=VOLUME_WINDOW_DAYS)).date() >= month:
+        return False
+    previous = (month - dt.timedelta(days=1)).replace(day=1)
+    state = db.query(models.RunnerProfileArchiveMonth).filter_by(
+        user_id=user_id, sport="run", year_month=previous,
+    ).first()
+    if state is not None:
+        return not state.reconstructible or state.stale
+    previous_start, previous_end = _month_bounds(previous)
+    return bool(
+        db.query(models.RunnerProfileMonthly.id).filter(
+            models.RunnerProfileMonthly.user_id == user_id,
+            sport_column_condition(models.RunnerProfileMonthly.sport, "run"),
+            models.RunnerProfileMonthly.year_month == previous,
+        ).first()
+        or db.query(models.RunnerProfileActivityContribution.id).filter(
+            models.RunnerProfileActivityContribution.user_id == user_id,
+            sport_column_condition(models.RunnerProfileActivityContribution.sport, "run"),
+            models.RunnerProfileActivityContribution.activity_start_date >= previous_start,
+            models.RunnerProfileActivityContribution.activity_start_date < previous_end,
+        ).first()
+        or db.query(models.Activity.id).filter(
+            models.Activity.user_id == user_id,
+            sport_column_condition(models.Activity.sport, "run"),
+            models.Activity.start_date >= previous_start,
+            models.Activity.start_date < previous_end,
+        ).first()
+    )
+
+
 def rebuild_runner_profile_month_from_contributions(
     db: Session,
     *,
@@ -3533,11 +3949,32 @@ def rebuild_runner_profile_month_from_contributions(
     sport = canonicalize_sport_label(sport)
     month_start, month_end = _month_bounds(month)
 
-    db.query(models.RunnerProfileMonthly).filter(
+    state = _archive_month_state(db, user_id, sport, month)
+    existing = db.query(models.RunnerProfileMonthly.id).filter(
         models.RunnerProfileMonthly.user_id == user_id,
         sport_column_condition(models.RunnerProfileMonthly.sport, sport),
         models.RunnerProfileMonthly.year_month == month,
-    ).delete()
+    ).first()
+    if existing is not None and not state.reconstructible:
+        state.stale = True
+        logger.warning("[RPM] Mois historique conservé sans reconstruction user_id=%s sport=%s month=%s",
+                       user_id, sport, month)
+        db.flush()
+        return
+
+    volume_unverified = sport in RUN_VOLUME_SPORTS and _volume_has_unverified_previous_month(db, user_id, month)
+    if volume_unverified:
+        state.stale = True
+        logger.warning("[RPM] Volume non recalculé : mois précédent non vérifiable user_id=%s month=%s",
+                       user_id, month)
+    to_delete = db.query(models.RunnerProfileMonthly).filter(
+        models.RunnerProfileMonthly.user_id == user_id,
+        sport_column_condition(models.RunnerProfileMonthly.sport, sport),
+        models.RunnerProfileMonthly.year_month == month,
+    )
+    if volume_unverified:
+        to_delete = to_delete.filter(models.RunnerProfileMonthly.metric_scope != "volume_weekly")
+    to_delete.delete()
     db.flush()
 
     rows = (
@@ -3545,6 +3982,10 @@ def rebuild_runner_profile_month_from_contributions(
         .filter(
             models.RunnerProfileActivityContribution.user_id == user_id,
             sport_column_condition(models.RunnerProfileActivityContribution.sport, sport),
+            or_(
+                models.RunnerProfileActivityContribution.metric_scope == "glucose_activity",
+                sport_activity_included(models.RunnerProfileActivityContribution.user_id, models.RunnerProfileActivityContribution.strava_activity_id),
+            ),
             models.RunnerProfileActivityContribution.activity_start_date >= month_start,
             models.RunnerProfileActivityContribution.activity_start_date < month_end,
         )
@@ -3757,7 +4198,7 @@ def rebuild_runner_profile_month_from_contributions(
             "profile_stats": profile_stats,
         }
 
-    if sport in RUN_VOLUME_SPORTS:
+    if sport in RUN_VOLUME_SPORTS and not volume_unverified:
         activity_meta_rows = [row for row in rows if row.metric_scope == "activity_meta"]
         if activity_meta_rows:
             latest_row = max(
@@ -3937,22 +4378,25 @@ def _update_runner_profile_slope_zone(
         rpm.total_distance_m = (rpm.total_distance_m or 0.0) + float(agg.distance_m or 0.0)
         rpm.total_elevation_gain_m = (rpm.total_elevation_gain_m or 0.0) + float(agg.elevation_gain_m or 0.0)
         rpm.total_points = int((rpm.total_points or 0) + int(agg.num_points or 0))
+        vam_dur = _observed_duration(agg.vam_observed_seconds, dur)
+        cad_dur = _observed_duration(agg.cadence_observed_seconds, dur)
+        vel_dur = _observed_duration(agg.velocity_observed_seconds, dur)
 
         if agg.avg_vam_m_per_h is not None:
-            rpm.sum_vam_x_duration = (rpm.sum_vam_x_duration or 0.0) + float(agg.avg_vam_m_per_h) * dur
-            rpm.vam_duration_sec = (rpm.vam_duration_sec or 0.0) + dur
+            rpm.sum_vam_x_duration = (rpm.sum_vam_x_duration or 0.0) + float(agg.avg_vam_m_per_h) * vam_dur
+            rpm.vam_duration_sec = (rpm.vam_duration_sec or 0.0) + vam_dur
 
         if agg.avg_cadence_spm is not None:
-            rpm.sum_cadence_x_duration = (rpm.sum_cadence_x_duration or 0.0) + float(agg.avg_cadence_spm) * dur
-            rpm.cadence_duration_sec = (rpm.cadence_duration_sec or 0.0) + dur
+            rpm.sum_cadence_x_duration = (rpm.sum_cadence_x_duration or 0.0) + float(agg.avg_cadence_spm) * cad_dur
+            rpm.cadence_duration_sec = (rpm.cadence_duration_sec or 0.0) + cad_dur
 
         if agg.avg_velocity_m_s is not None:
-            rpm.sum_velocity_x_duration = (rpm.sum_velocity_x_duration or 0.0) + float(agg.avg_velocity_m_s) * dur
-            rpm.velocity_duration_sec = (rpm.velocity_duration_sec or 0.0) + dur
+            rpm.sum_velocity_x_duration = (rpm.sum_velocity_x_duration or 0.0) + float(agg.avg_velocity_m_s) * vel_dur
+            rpm.velocity_duration_sec = (rpm.velocity_duration_sec or 0.0) + vel_dur
 
         if agg.avg_pace_s_per_km is not None:
-            rpm.sum_pace_x_duration = (rpm.sum_pace_x_duration or 0.0) + float(agg.avg_pace_s_per_km) * dur
-            rpm.pace_duration_sec = (rpm.pace_duration_sec or 0.0) + dur
+            rpm.sum_pace_x_duration = (rpm.sum_pace_x_duration or 0.0) + float(agg.avg_pace_s_per_km) * vel_dur
+            rpm.pace_duration_sec = (rpm.pace_duration_sec or 0.0) + vel_dur
 
         rpm.avg_vam_m_per_h = _safe_avg(rpm.sum_vam_x_duration or 0.0, rpm.vam_duration_sec or 0.0)
         rpm.avg_cadence_spm = _safe_avg(rpm.sum_cadence_x_duration or 0.0, rpm.cadence_duration_sec or 0.0)
@@ -4625,6 +5069,7 @@ def update_runner_profile_monthly_from_activity(
     *,
     activity: models.Activity,
     stats: dict | None = None,
+    commit: bool = True,
 ) -> None:
     if not activity or not activity.start_date:
         return
@@ -4644,6 +5089,13 @@ def update_runner_profile_monthly_from_activity(
     )
 
     previous_groups = _activity_contribution_months(db, activity.user_id, activity.strava_activity_id)
+    if db.query(models.RunnerProfileActivityExclusion.id).filter_by(
+        user_id=activity.user_id, strava_activity_id=activity.strava_activity_id,
+    ).first() and previous_groups != {(sport, month)}:
+        raise ValueError("Réintègre la sortie avant de modifier son sport ou son mois.")
+    _archive_month_state(
+        db, activity.user_id, sport, month, new_activity_id=activity.strava_activity_id,
+    )
     rebuild_activity_contributions(
         db,
         activity=activity,
@@ -4660,7 +5112,9 @@ def update_runner_profile_monthly_from_activity(
         rebuild_runner_profile_month_from_contributions(
             db, user_id=activity.user_id, sport=previous_sport, month=previous_month,
         )
-    db.commit()
+    _rebuild_following_volume_months(db, activity.user_id, previous_groups | {(sport, month)})
+    if commit:
+        db.commit()
     logger.info(
         "[RPM] Maj profils mensuels OK user_id=%s activity_id=%s sport=%s month=%s",
         activity.user_id, activity.id, sport, month,
@@ -4713,6 +5167,7 @@ def get_cached_distance_efforts(
     sport: str = "run",
     date_from: dt.datetime | None = None,
     date_to: dt.datetime | None = None,
+    declared_running_only: bool = False,
 ) -> dict[int, dict]:
     sport = canonicalize_sport_label(sport)
     q = (
@@ -4721,9 +5176,12 @@ def get_cached_distance_efforts(
             models.RunnerProfileActivityContribution.user_id == user_id,
             sport_column_condition(models.RunnerProfileActivityContribution.sport, sport),
             models.RunnerProfileActivityContribution.metric_scope == "distance_effort",
+            sport_activity_included(models.RunnerProfileActivityContribution.user_id, models.RunnerProfileActivityContribution.strava_activity_id),
         )
     )
 
+    if declared_running_only:
+        q = q.filter(_declared_running_effort(models.RunnerProfileActivityContribution))
     if date_from is not None:
         date_from = _safe_dt(date_from)
         if date_from is not None:
@@ -4765,7 +5223,7 @@ def get_cached_distance_efforts(
                 "duration_sec": float(row.total_duration_sec or 0.0),
                 "speed_kmh": extra.get("speed_kmh"),
                 "activity_id": extra.get("activity_id"),
-                "date": _parse_iso_datetime(extra.get("date")),
+                "date": _parse_iso_datetime(extra.get("date")) or row.activity_start_date,
             }
 
     return best_by_distance
@@ -4780,14 +5238,17 @@ def delete_activity_live_data(
     if activity is None:
         return
 
+    if rebuild_month_cache:
+        lock_runner_archive(db, activity.user_id)
     month = _month_floor_date(_safe_dt(activity.start_date))
     sport = canonicalize_sport_label(activity.sport or normalize_activity_type(activity.activity_type))
     strava_activity_id = int(activity.strava_activity_id)
 
+    archive_activity_vam_peaks(db, activity)
     db.query(models.UserVamPR).filter(
         models.UserVamPR.user_id == activity.user_id,
         models.UserVamPR.activity_id == activity.id,
-    ).update({"activity_id": None}, synchronize_session=False)
+    ).update({"activity_id": None, "source_strava_activity_id": strava_activity_id}, synchronize_session=False)
 
     db.query(models.ActivityStreamPoint).filter(
         models.ActivityStreamPoint.activity_id == activity.id
@@ -4801,13 +5262,15 @@ def delete_activity_live_data(
     db.delete(activity)
     db.flush()
 
-    if rebuild_month_cache and month is not None:
-        month_start, month_end = _month_bounds(month)
+    if rebuild_month_cache:
         remove_archived_activity_contributions(
             db,
             user_id=activity.user_id,
             strava_activity_id=strava_activity_id,
+            live_activity=activity,
         )
+    if rebuild_month_cache and month is not None:
+        month_start, month_end = _month_bounds(month)
         remaining_activities = (
             db.query(models.Activity)
             .filter(
@@ -4826,6 +5289,7 @@ def delete_activity_live_data(
             sport=sport,
             month=month,
         )
+        _rebuild_following_volume_months(db, activity.user_id, {(sport, month)})
 
 
 def purge_old_user_activities(
@@ -4837,7 +5301,7 @@ def purge_old_user_activities(
 ) -> int:
     ref = _safe_dt(now) or dt.datetime.now(dt.timezone.utc)
     cutoff = ref - dt.timedelta(days=retention_days)
-    old_activities = (
+    eligible = (
         db.query(models.Activity)
         .filter(
             models.Activity.user_id == user_id,
@@ -4859,17 +5323,38 @@ def purge_old_user_activities(
             ),
         )
         .order_by(models.Activity.start_date.asc())
-        .all()
     )
+    if eligible.first() is None:
+        return 0
+    lock_runner_archive(db, user_id)
+    old_activities = eligible.populate_existing().all()
 
     purged = 0
-    affected_months: set[tuple[str, dt.date]] = set()
+    new_cache_months: set[tuple[str, dt.date]] = set()
     for activity in old_activities:
-        ensure_activity_contributions(db, activity=activity)
         month = _month_floor_date(_safe_dt(activity.start_date))
         sport = canonicalize_sport_label(activity.sport or normalize_activity_type(activity.activity_type))
-        if month is not None:
-            affected_months.add((sport, month))
+        if month is None or not activity.strava_activity_id:
+            logger.warning("[RETENTION] Activité sans date ou identifiant, conservée id=%s", activity.id)
+            continue
+        has_cache = db.query(models.RunnerProfileMonthly.id).filter(
+            models.RunnerProfileMonthly.user_id == user_id,
+            sport_column_condition(models.RunnerProfileMonthly.sport, sport),
+            models.RunnerProfileMonthly.year_month == month,
+        ).first() is not None
+        has_contributions = db.query(models.RunnerProfileActivityContribution.id).filter_by(
+            user_id=user_id, strava_activity_id=activity.strava_activity_id,
+        ).first() is not None
+        if has_cache and not has_contributions:
+            logger.warning(
+                "[RETENTION] Archive absente dans un mois historique, activité conservée id=%s",
+                activity.id,
+            )
+            continue
+        if not ensure_activity_contributions(db, activity=activity):
+            continue
+        if not has_cache:
+            new_cache_months.add((sport, month))
         delete_activity_live_data(
             db,
             activity=activity,
@@ -4877,18 +5362,14 @@ def purge_old_user_activities(
         )
         purged += 1
 
-    for sport, month in sorted(affected_months, key=lambda item: (item[1], item[0])):
+    for sport, month in sorted(new_cache_months, key=lambda item: (item[1], item[0])):
         month_start, month_end = _month_bounds(month)
-        remaining_activities = (
-            db.query(models.Activity)
-            .filter(
-                models.Activity.user_id == user_id,
-                sport_column_condition(models.Activity.sport, sport),
-                models.Activity.start_date >= month_start,
-                models.Activity.start_date < month_end,
-            )
-            .all()
-        )
+        remaining_activities = db.query(models.Activity).filter(
+            models.Activity.user_id == user_id,
+            sport_column_condition(models.Activity.sport, sport),
+            models.Activity.start_date >= month_start,
+            models.Activity.start_date < month_end,
+        ).all()
         for activity in remaining_activities:
             ensure_activity_contributions(db, activity=activity)
         rebuild_runner_profile_month_from_contributions(
@@ -4898,8 +5379,7 @@ def purge_old_user_activities(
             month=month,
         )
 
-    if purged:
-        db.commit()
+    db.commit()
     return purged
 
 
@@ -4984,6 +5464,7 @@ def compute_best_dplus_windows(
     if activity_ids:
         activities_q = activities_q.filter(models.Activity.id.in_(activity_ids))
     else:
+        activities_q = activities_q.filter(sport_activity_included(models.Activity.user_id, models.Activity.strava_activity_id))
         if date_from is not None:
             if date_from.tzinfo is not None:
                 date_from = date_from.astimezone(dt.timezone.utc).replace(tzinfo=None)
@@ -5000,11 +5481,7 @@ def compute_best_dplus_windows(
 
     for activity in activities:
         points = (
-            db.query(
-                models.ActivityStreamPoint.elapsed_time,
-                models.ActivityStreamPoint.altitude,
-                models.ActivityStreamPoint.distance,
-            )
+            db.query(models.ActivityStreamPoint)
             .filter(models.ActivityStreamPoint.activity_id == activity.id)
             .order_by(models.ActivityStreamPoint.idx.asc())
             .all()
@@ -5013,69 +5490,57 @@ def compute_best_dplus_windows(
         if not points or len(points) < 2:
             continue
 
-        times = []
-        cum_dplus = []
-        cum_dminus = []
-        cum_distance = []
-        cumulative = 0.0
-        cumulative_loss = 0.0
-        current_distance = 0.0
-        prev_alt = None
-        last_distance_val = None
-
-        for p in points:
-            if p.elapsed_time is None:
+        segments = []
+        segment = []
+        for point in points:
+            has_values = point.elapsed_time is not None and point.altitude is not None and point.distance is not None
+            if not has_values:
+                if segment:
+                    segments.append(segment)
+                    segment = []
                 continue
+            if segment and not is_valid_activity_stream_interval(segment[-1], point, running=sport == "run"):
+                segments.append(segment)
+                segment = []
+            segment.append(point)
+        if segment:
+            segments.append(segment)
 
-            alt = float(p.altitude) if p.altitude is not None else None
-            if alt is not None and prev_alt is not None:
-                delta = alt - prev_alt
-                if delta > 0:
-                    cumulative += delta
-                elif delta < 0:
-                    cumulative_loss += -delta
-            if alt is not None:
-                prev_alt = alt
+        for segment in segments:
+            if len(segment) < 2:
+                continue
+            times = [float(p.elapsed_time) for p in segment]
+            gains, losses, distances = [0.0], [0.0], [0.0]
+            for previous, point in zip(segment, segment[1:]):
+                delta = float(point.altitude) - float(previous.altitude)
+                gains.append(gains[-1] + max(delta, 0.0))
+                losses.append(losses[-1] + max(-delta, 0.0))
+                distances.append(distances[-1] + max(float(point.distance) - float(previous.distance), 0.0))
 
-            if p.distance is not None:
-                current_distance = float(p.distance)
-                last_distance_val = current_distance
-            elif last_distance_val is not None:
-                current_distance = last_distance_val
-
-            times.append(float(p.elapsed_time))
-            cum_dplus.append(cumulative)
-            cum_dminus.append(cumulative_loss)
-            cum_distance.append(current_distance)
-
-        if len(times) < 2:
-            continue
-
-        for win in window_defs:
-            win_res = results[win["id"]]
-            win_sec = win["seconds"]
-            start_idx = 0
-            for idx, t in enumerate(times):
-                while start_idx < idx and (t - times[start_idx]) > win_sec:
-                    start_idx += 1
-                gain = cum_dplus[idx] - cum_dplus[start_idx]
-                loss = cum_dminus[idx] - cum_dminus[start_idx]
-                dist = cum_distance[idx] - cum_distance[start_idx]
-                if gain > win_res["gain_m"]:
-                    start_time = times[start_idx]
-                    end_time = t
-                    duration = max(end_time - start_time, 1e-6)
-                    win_res.update(
-                        {
+            for win in window_defs:
+                win_res = results[win["id"]]
+                win_sec = win["seconds"]
+                for idx, end_time in enumerate(times):
+                    start_time = end_time - win_sec
+                    if start_time < times[0]:
+                        continue
+                    left = bisect.bisect_right(times, start_time, 0, idx + 1) - 1
+                    if left == idx:
+                        continue
+                    ratio = (start_time - times[left]) / (times[left + 1] - times[left])
+                    def interpolate(values):
+                        return values[left] + ratio * (values[left + 1] - values[left])
+                    gain = gains[idx] - interpolate(gains)
+                    if gain > win_res["gain_m"]:
+                        win_res.update({
                             "gain_m": gain,
-                            "loss_m": max(loss, 0.0),
-                            "distance_m": max(dist, 0.0),
+                            "loss_m": losses[idx] - interpolate(losses),
+                            "distance_m": distances[idx] - interpolate(distances),
                             "activity": activity,
                             "start_offset_sec": start_time,
                             "end_offset_sec": end_time,
-                            "duration_sec": duration,
-                        }
-                    )
+                            "duration_sec": win_sec,
+                        })
 
     formatted = []
     for win in window_defs:

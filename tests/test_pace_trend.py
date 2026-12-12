@@ -37,7 +37,7 @@ class PaceTrendTests(unittest.TestCase):
         # Alternating reliable personal and median cells produce the old bumps.
         profile = {'zones': {'Z': {s: {'pace_duration_sec':300, 'num_points':20} for s in slopes[::2]}}}
         own = {s: {'Z':value} for s, value in zip(slopes, NOISY)}
-        cohort = {'zones': {'Z': {s: {'p50':v, 'count':8} for s, v in zip(slopes, NOISY)}}}
+        cohort = {'zones': {'Z': {s: {'p50':v, 'count':50} for s, v in zip(slopes, NOISY)}}}
         result = reference_model(profile, own, cohort, slopes, ['Z'], centers)
         model = result['curves']['Z']
         self.assert_single_minimum(model)

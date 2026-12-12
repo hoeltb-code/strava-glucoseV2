@@ -10,12 +10,15 @@ import tests.test_env  # noqa: F401
 from app.providers.nightscout import (
     NightscoutError,
     NightscoutNoRecentDataError,
+    _PinnedAddressAdapter,
+    _request_entries,
     fetch_nightscout_glucose,
     normalize_base_url,
     normalize_entries,
     test_connection,
 )
 from app.secrets import encrypt_secret
+import requests
 
 
 class NightscoutProviderTests(unittest.TestCase):
@@ -24,6 +27,59 @@ class NightscoutProviderTests(unittest.TestCase):
             normalize_base_url("https://demo.example.com/"),
             "https://demo.example.com",
         )
+
+    def test_normalize_base_url_rejects_embedded_credentials_and_query(self):
+        for value in (
+            "https://user:password@demo.example.com",
+            "https://demo.example.com?token=secret",
+            "https://demo.example.com#fragment",
+        ):
+            with self.subTest(value=value), self.assertRaises(NightscoutError):
+                normalize_base_url(value)
+
+    def test_request_refuses_to_send_a_token_over_http(self):
+        with self.assertRaisesRegex(NightscoutError, "HTTPS"):
+            _request_entries("http://demo.example.com", "secret-token", {"count": 10})
+
+    @patch("app.providers.nightscout.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("127.0.0.1", 443))])
+    @patch("app.providers.nightscout.requests.Session.get")
+    def test_request_rejects_private_hosts_before_connecting(self, mock_get, _mock_dns):
+        with self.assertRaises(NightscoutError):
+            _request_entries("https://demo.example.com", "secret-token", {"count": 10})
+        mock_get.assert_not_called()
+
+    @patch("app.providers.nightscout.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("8.8.8.8", 443))])
+    @patch("app.providers.nightscout.requests.Session.get")
+    def test_request_keeps_token_out_of_url_parameters(self, mock_get, _mock_dns):
+        mock_get.return_value = SimpleNamespace(status_code=200, json=lambda: [])
+
+        self.assertEqual(_request_entries("https://demo.example.com", "secret-token", {"count": 10}), [])
+
+        _, request_kwargs = mock_get.call_args
+        self.assertEqual(request_kwargs["headers"]["Authorization"], "Bearer secret-token")
+        self.assertNotIn("token", request_kwargs["params"])
+        self.assertEqual(request_kwargs["headers"]["Host"], "demo.example.com")
+        self.assertFalse(request_kwargs["allow_redirects"])
+
+    @patch("app.providers.nightscout.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("8.8.8.8", 443))])
+    @patch("app.providers.nightscout.requests.Session.get")
+    def test_request_rejects_redirects(self, mock_get, _mock_dns):
+        mock_get.return_value = SimpleNamespace(status_code=302)
+
+        with self.assertRaisesRegex(NightscoutError, "redirection"):
+            _request_entries("https://demo.example.com", None, {"count": 10})
+
+    def test_https_adapter_pins_ip_and_preserves_hostname_verification(self):
+        adapter = _PinnedAddressAdapter("demo.example.com", "8.8.8.8")
+        request = requests.Request("GET", "https://demo.example.com/api/v1/entries.json").prepare()
+
+        with patch.object(adapter.poolmanager, "connection_from_host", return_value=object()) as get_connection:
+            adapter.get_connection_with_tls_context(request, True)
+
+        kwargs = get_connection.call_args.kwargs
+        self.assertEqual(get_connection.call_args.args[0], "8.8.8.8")
+        self.assertEqual(kwargs["pool_kwargs"]["server_hostname"], "demo.example.com")
+        self.assertEqual(kwargs["pool_kwargs"]["assert_hostname"], "demo.example.com")
 
     def test_normalize_entries_filters_invalid_rows(self):
         start = dt.datetime(2026, 7, 9, 8, 0, tzinfo=dt.timezone.utc)

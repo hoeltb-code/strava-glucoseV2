@@ -1,0 +1,6 @@
+{
+  "name": "running-data-plan-gps-3d-studio",
+  "private": true,
+  "type": "module",
+  "scripts": {"test:studio": "node --test tests-js/*.test.js"}
+}

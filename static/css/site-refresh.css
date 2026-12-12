@@ -1,14 +1,14 @@
 /* Shared art direction. Data colours keep their physiological/terrain meaning. */
 :root {
-  --bg-page:#f5f7fa; --bg-page-2:#edf1f7; --bg-header:rgba(255,255,255,.94);
+  --bg-page:#f5f7fa; --bg-page-2:#edf1f7; --bg-header:#fff;
   --bg-card:#fff; --bg-card-2:#f7f9fc; --bg-elevated:#fff;
   --text-main:#17243b; --text-muted:#5d6b80; --text-dim:#68778c;
   --accent:#4259d8; --accent-dark:#3045b4; --accent-2:#17243b;
   --border:#cfd7ed; --border-soft:#e0e6ef; --link:#354bbf; --link-hover:#21318d;
   --shadow-soft:0 8px 28px rgba(28,47,85,.055);
   --ring:0 0 0 3px rgba(66,89,216,.18);
-  --grad-accent:linear-gradient(125deg,#4259d8,#3449b5);
-  --grad-panel:linear-gradient(145deg,#fff,#f7f9fc);
+  --grad-accent:#4259d8;
+  --grad-panel:#fff;
 }
 body { background:#f5f7fa; line-height:1.55; }
 body::before { display:none; }
@@ -57,10 +57,11 @@ body > .container { max-width:1280px; padding-top:28px; }
 .dashboard-visual svg { display:block; width:100%; height:auto; }
 .dashboard-visual-caption { display:flex; gap:6px; justify-content:center; flex-wrap:wrap; font-size:.68rem; color:#345363; }
 .dashboard-visual-caption span { padding:5px 10px; background:#ffffffba; border:1px solid #fff; border-radius:99px; }
+.dashboard-page .studio-owner-link { display:inline-flex; margin:14px 0 0; padding:8px 0; min-height:40px; font-size:.75rem; color:#5d6b80; }
 .dashboard-page .home-view-switcher { width:fit-content; max-width:100%; background:#eaf0f7; border:0; box-shadow:none; margin:22px 0; padding:5px; }
 .dashboard-page .home-view-button { min-width:140px; padding:11px 24px; background:transparent; color:#5d6b80; text-transform:none; letter-spacing:0; font:700 .9rem Manrope,sans-serif; }
 .dashboard-page .home-view-button.is-active { background:#fff; border-color:transparent; color:#3045b4; box-shadow:0 2px 7px #17243b0a; }
-.dashboard-glucose { border-color:#dce9e5; background:linear-gradient(115deg,#fff,#f5fbf8); box-shadow:none; }
+.dashboard-glucose { border-color:#dce9e5; background:#fff; box-shadow:none; }
 .dashboard-glucose-heading h2::before { content:""; display:inline-block; width:8px; height:8px; border-radius:50%; background:#2b8a70; margin-right:10px; }
 .dashboard-glucose-metrics strong { letter-spacing:-.045em; }
 /* Existing page surfaces and the graphs inside them. */
@@ -68,9 +69,9 @@ body > .container { max-width:1280px; padding-top:28px; }
 :where(.dashboard-page,.activities-page,.activity-page,.runner-page,.profile-page) :is(.home-activity-card,.activity-row):hover { border-color:#b5c2e1; box-shadow:0 6px 20px #17243b08; transform:none; }
 :where(.dashboard-page,.activities-page,.activity-page,.runner-page) :is(.home-activity-kicker,.activity-type,.activities-summary-label,.home-activity-label,.activity-stat-label,.runner-data-kpi-label) { font-family:Manrope,sans-serif; text-transform:none; letter-spacing:.01em; }
 .activities-page { --line:#e0e6ef; --paper:#f6f8fc; --orange:#4259d8; --orange-dark:#354bbf; --ink:#17243b; }
-.activities-hero { min-height:0; padding:30px; background:linear-gradient(115deg,#fff 65%,#edf3ff); border-radius:24px; box-shadow:none; }
+.activities-hero { min-height:0; padding:30px; background:#fff; border-radius:24px; box-shadow:none; }
 .activities-hero::after { display:none; }
-.activities-hero::before { background:repeating-radial-gradient(ellipse at center,transparent 0 18px,#c9d8ed 19px 20px,transparent 21px 38px); opacity:.35; bottom:-150px; width:350px; }
+.activities-hero::before { background:none; }
 .activities-kicker { background:none; padding:0; clip-path:none; margin-bottom:12px; color:#4259d8; font:750 .72rem Manrope,sans-serif; }
 .activities-hero h1 { font-size:clamp(1.9rem,3.5vw,3rem); max-width:none; line-height:1.15; text-transform:none; letter-spacing:-.05em; }
 .activities-hero p { margin-top:12px; }
@@ -161,3 +162,26 @@ body > .container { max-width:1280px; padding-top:28px; }
   .activity-page .activity-tab.is-active { padding:16px!important; }
 }
 .activity-page .activity-heading-kicker { color:#52617a; font-family:Manrope,sans-serif; letter-spacing:.06em; }
+
+.admin-page { --admin-surface-soft:#f6f8fc; --admin-surface-gold:#edf0ff; --admin-border:#cfd7ed; }
+.admin-page .admin-action-link { border-color:#cfd7ed; background:#edf0ff; color:#3045b4; }
+.admin-page :is(.admin-signup-chart,.admin-kpi) { border-color:#d6dff0; }
+.cgm-cross-engine { border-color:#b9c6ed; background:#f2f5fc; }
+.dex-shopping { border-color:#cfd7ed; background:#f2f5fc; }
+.dex-shopping .dex-button { background:#4259d8; color:#fff!important; }
+.install-page :is(.install-step,.install-android-step) { background:#f7f9fc; }
+.install-android-step:before,.install-cta a { background:#4259d8; color:#fff!important; }
+.install-note { border-color:#4259d8; background:#f2f5fc; color:#344761; }
+
+/* Surfaces et contrôles unis ; les couleurs des graphiques restent inchangées. */
+:is(.dashboard-page,.runner-page,.activities-page,.activity-page,.profile-page) :is(.dashboard-hero,.runner-identity,.runner-profile-overview,.runner-intro,.performance-hero,.activity-summary-hero,.settings-hero){background:#fff!important}
+:is(.dashboard-page,.runner-page,.activities-page,.activity-page) :is(.dashboard-hero,.runner-intro,.activities-hero,.activity-summary-hero)::before{background:none!important}
+:is(.dashboard-page,.runner-page,.activities-page,.activity-page) :is(.dashboard-hero,.runner-intro,.activities-hero,.activity-slope-profile-card)::after{background:var(--accent)}
+.activity-page .activity-slope-profile-card::before{background:var(--accent)}
+:is(.dashboard-page,.runner-page,.activities-page,.activity-page) :is(.home-view-button.is-active,.plan-library-tab.is-active,.plan-basis-option:has(input:checked),.pace-source-option:has(input:checked),.runner-nav-link.is-active,.activity-tab-link.is-active){background:#edf0ff!important;color:#3045b4!important}
+.dashboard-page :is(.plan-basis-option:has(input:checked),.pace-source-option:has(input:checked),.plan-library-tab.is-active) :is(strong,span){color:#3045b4!important}
+.dashboard-page :is(.home-activity-main,.plan-ready-card button,.simulation-quick-settings>.time-goal-card){background:#edf0ff}
+.dashboard-page .plan-ready-card button:disabled{background:#e8ebf3}
+.dashboard-page .quick-action.is-primary{background:#f7f9fc}
+.dashboard-page :is(.runner-body-map,.runner-mini-body){background:#f1f4fa}
+:is(.activities-page,.runner-page) :is(.activities-kicker,.runner-eyebrow){background:#4259d8;color:#fff}

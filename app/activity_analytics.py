@@ -61,7 +61,9 @@ def build_summary(activity, user, points, samples=None):
         if p.elapsed_time is not None:
             effort.append({"x":p.elapsed_time/60,"y":p.heartrate,"altitude":p.altitude,
                            "pace":1000/p.velocity/60 if p.velocity and p.velocity>0 else None})
-    energy = activity_energy(points,user.weight_kg,sport=activity.sport or "unknown",max_hr=user.max_heartrate,duration_seconds=activity.elapsed_time)
+    raw_sport = (getattr(activity, "activity_type", None) or "").lower()
+    energy_sport = raw_sport if raw_sport in {"walk", "hike"} else activity.sport or "unknown"
+    energy = activity_energy(points,user.weight_kg,sport=energy_sport,max_hr=user.max_heartrate,duration_seconds=activity.elapsed_time)
     return {"version":VERSION,"glycemia":glucose,"glucose_chart":downsample(glucose_chart),
             "effort_chart":downsample(effort,fields=("y","altitude","pace")),
             "energy":energy,"elevation_gain_m":gain,"elevation_loss_m":loss,

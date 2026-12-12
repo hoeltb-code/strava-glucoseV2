@@ -33,7 +33,8 @@ def maintain_batch(batch_size=10):
     if not _maintenance_lock.acquire(blocking=False):
         return 0
     from .logic import (backfill_signed_vertical_speed_for_activity, compute_and_store_zone_slope_aggs,
-                        update_runner_profile_monthly_from_activity)
+                        lock_runner_archive, update_runner_profile_monthly_from_activity)
+    from .models import RunnerProfileActivityContribution
     try:
         with SessionLocal() as db:
             ids=[row[0] for row in db.query(Activity.id).filter(Activity.analytics_summary.is_(None)).order_by(Activity.id).limit(batch_size)]
@@ -54,13 +55,19 @@ def maintain_batch(batch_size=10):
         for activity_id in ids:
             with SessionLocal() as db:
                 try:
-                    activity=db.get(Activity,activity_id)
-                    if activity is None:
+                    user_id = db.query(Activity.user_id).filter_by(id=activity_id).scalar()
+                    if user_id is None:
+                        continue
+                    lock_runner_archive(db, user_id)
+                    activity = db.query(Activity).filter_by(id=activity_id, user_id=user_id).first()
+                    if activity is None or db.query(RunnerProfileActivityContribution.id).filter_by(
+                        user_id=user_id, strava_activity_id=activity.strava_activity_id, metric_scope="archive_pending",
+                    ).first():
                         continue
                     if backfill_signed_vertical_speed_for_activity(db,activity):
-                        compute_and_store_zone_slope_aggs(db,activity,activity.user_id)
+                        compute_and_store_zone_slope_aggs(db,activity,activity.user_id,commit=False)
                     summary=refresh_activity_summary(db,activity)
-                    update_runner_profile_monthly_from_activity(db=db,activity=activity,stats=summary["glycemia"])
+                    update_runner_profile_monthly_from_activity(db=db,activity=activity,stats=summary["glycemia"],commit=False)
                     db.commit()
                     completed+=1
                 except Exception:
@@ -71,9 +78,17 @@ def maintain_batch(batch_size=10):
         _maintenance_lock.release()
 
 
-def maintenance_loop():
+def maintenance_loop(*, daily_task=None):
     stop=threading.Event()
+    last_daily_run = None
     while not stop.wait(20):
+        today = dt.datetime.now(dt.timezone.utc).date()
+        if daily_task is not None and last_daily_run != today:
+            try:
+                daily_task()
+                last_daily_run = today
+            except Exception:
+                logger.exception("Daily analytics task failed")
         try:
             maintain_batch()
         except Exception:

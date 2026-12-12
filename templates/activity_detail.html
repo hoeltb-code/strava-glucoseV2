@@ -4,15 +4,20 @@
 {% block extra_head %}
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"></script>
 <script src="/static/js/chart-lazy.js?v=2"></script>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@300;600;700;800&amp;display=swap">
 <script>
   if (typeof Chart !== 'undefined') {
-    Chart.defaults.font.family = 'Manrope, system-ui, sans-serif';
+    Chart.defaults.font.family = '"Exo 2", system-ui, sans-serif';
     Chart.defaults.font.size = 12;
     Chart.defaults.color = '#64717e';
   }
 </script>
 
 <link rel="stylesheet" href="/static/css/activity_detail-1.css?v=2">
+<link rel="stylesheet" href="/static/css/activity-story.css?v=11">
+<script defer src="/static/js/activity-story.js?v=4"></script>
+<script type="module" src="/static/js/activity-analysis.js?v=12"></script>
+<script type="module" src="/static/js/activity-cards.js?v=6"></script>
 {% endblock %}
 
 {% block content %}
@@ -28,7 +33,7 @@
   padding:16px 0 12px; border-bottom:1px solid var(--border-soft);
   margin-bottom:16px;
 ">
-  <div><span class="activity-heading-kicker">Analyse d’activité</span><h1>Détail de la sortie</h1></div>
+  <a class="activity-back" href="/ui/user/{{ user.id }}/activities">← Mes activités</a>
 
   <div class="activity-header-actions">
     {% if story_export_data %}
@@ -43,6 +48,14 @@
         title="Pas assez de données glycémie pour exporter une story">
         Partager
       </button>
+    {% endif %}
+
+    {% if activity.glucose_summary_block %}
+    <form method="post" action="/ui/user/{{ user.id }}/activity/{{ activity.id }}/remove-strava-report"
+          onsubmit="return confirm('Retirer le Data Report de la description Strava ? Le reste de la description sera conservé.')">
+      <input type="hidden" name="csrf_token" value="{{ strava_report_csrf }}">
+      <button type="submit" class="activity-story-button">Retirer le report Strava</button>
+    </form>
     {% endif %}
 
     <!-- Bouton danger : Supprimer -->
@@ -62,33 +75,19 @@
   </div>
 </div>
 
-<section class="cardiac-drift-card" data-tone="{{ cardiac_drift.tone }}" aria-label="Dérive cardiaque ajustée au terrain">
-  <div>
-    <span class="tile-k">Dérive cardiaque</span>
-    <strong class="cardiac-drift-value">{% if cardiac_drift.available %}{{ '%+.1f'|format(cardiac_drift.percent) }} %{% else %}—{% endif %}</strong>
-  </div>
-  <div class="cardiac-drift-copy">
-    <strong>{{ cardiac_drift.label }}</strong>
-    <p>{{ cardiac_drift.reason }}</p>
-  </div>
-  <div class="cardiac-drift-meta">
-    {% if cardiac_drift.available %}
-      {{ cardiac_drift.comparable_minutes }} min comparées<br>Confiance {{ cardiac_drift.confidence }}
-    {% else %}
-      Seuil : 45 min<br>Terrain comparable requis
-    {% endif %}
-  </div>
-</section>
-
 <!-- ╔══════════════════════════════╗ -->
 <!--      🏃 Informations activité    -->
 <!-- ╚══════════════════════════════╝ -->
 <div class="card activity-summary-hero" style="position:relative; padding:18px; margin-bottom:16px;">
 
-  <h2 style="margin:0 0 8px 0; font-size:1.1rem; font-weight:600;">
+  <span class="activity-story-kicker">Analyse de la sortie</span>
+  <h1>
     {{ activity.name or "Activité sans nom" }}
-  </h2>
-  <a href="https://www.strava.com/activities/{{ activity.strava_activity_id }}" target="_blank" rel="noopener noreferrer" style="display:inline-block; margin:0 0 12px; color:#FC5200; font-weight:700; text-decoration:underline;">View on Strava</a>
+  </h1>
+  <p class="activity-story-meta">{{ activity.start_date.strftime('%d/%m/%Y · %H:%M') }}{% if activity.sport or activity.activity_type %} · {{ activity.activity_type or activity.sport }}{% endif %}</p>
+  <a href="https://www.strava.com/activities/{{ activity.strava_activity_id }}" target="_blank" rel="noopener noreferrer">Voir sur Strava ↗</a>
+  {% if report_error %}<p role="alert">Data Report non publié : {{ report_error }}</p>{% endif %}
+  {% if request.query_params.get('report_removed') %}<p role="status">Data Report retiré de Strava. L’enrichissement automatique est désactivé pour cette activité.</p>{% endif %}
 
   <div class="activity-stats-grid">
     <div><div class="tile-k">Distance</div><div class="tile-v">{{ dist_km }} km</div></div>
@@ -97,83 +96,78 @@
       <div class="tile-v">
         {% set h = duration_sec // 3600 %}
         {% set m = (duration_sec % 3600) // 60 %}
-        {{ h }}h{{ m }}
+        {{ h }}h{{ '%02d'|format(m) }}
       </div>
     </div>
-    <div><div class="tile-k">FC moy</div><div class="tile-v">{{ fc }}</div></div>
+    {% if fc is not none %}<div><div class="tile-k">FC moyenne</div><div class="tile-v">{{ fc }} bpm</div></div>{% endif %}
+    {% if activity.distance and duration_sec > 0 %}
+    <div><div class="tile-k">{% if is_running_activity %}Allure{% else %}Vitesse{% endif %} moyenne</div><div class="tile-v">{{ activity_average_pace if is_running_activity else activity_average_speed }}</div><small class="metric-note">Sur la durée totale</small></div>
+    {% endif %}
 
     {% set energy = activity_analytics.energy %}
     <div title="Dépense de locomotion estimée avec le poids et le relief, sur les portions enregistrées. Ce chiffre n’est pas un objectif d’apport alimentaire."><div class="tile-k">Énergie estimée</div><div class="tile-v">{% if energy.available %}≈ {{ energy.kcal|round|int }} kcal{% else %}—{% endif %}</div><small class="metric-note">{% if energy.available %}{{ energy.coverage_percent|round|int }} % du temps couvert{% else %}Estimation indisponible{% endif %}</small></div>
 
     {% if gly_avg %}
-      <div><div class="tile-k">Gly moy</div><div class="tile-v">{{ gly_avg|round(0) }} mg/dL</div></div>
+      <div><div class="tile-k">Glycémie moy.</div><div class="tile-v">{{ gly_avg|round|int }} mg/dL</div></div>
     {% endif %}
   </div>
 </div>
 
-{% if not glucose_source_connected and not has_glucose %}
-<section class="glucose-discovery" aria-label="Ajouter un suivi de glycémie à cette activité">
-  <h2>Voir cette activité avec la glycémie</h2>
-  <p>Avec une source CGM compatible, Running Data Plan peut rapprocher le glucose du parcours, des zones cardio, de l’allure et de la VAM. Consulte les exemples et les étapes de connexion.</p>
-  <a href="/suivi-glycemie-sport">Découvrir le suivi glycémique →</a>
-</section>
-{% endif %}
-
-<!-- ╔══════════════════════════════╗ -->
-<!--      ⬅️ Menu latéral / contenu  -->
-<!-- ╚══════════════════════════════╝ -->
-<div class="activity-layout">
-
-  <!-- 🧭 Colonne gauche : petit menu "à la Strava" -->
-  <aside class="card activity-sidebar">
-    {% set base_url = request.url.path %}
-
-    <a href="{{ base_url }}?tab=overview"
-       class="activity-tab-link {% if tab == 'overview' %}is-active{% endif %}">
-      Vue d’ensemble
-    </a>
-
-    <a href="{{ base_url }}?tab=segments"
-       class="activity-tab-link {% if tab == 'segments' %}is-active{% endif %}">
-      {% if is_running_activity %}
-        Marche / course
-      {% else %}
-        Cadence
-      {% endif %}
-    </a>
-
-    <a href="{{ base_url }}?tab=climbs"
-       class="activity-tab-link {% if tab == 'climbs' %}is-active{% endif %}">
-      Montées
-    </a>
-
-    <a href="{{ base_url }}?tab=cardio"
-       class="activity-tab-link {% if tab == 'cardio' %}is-active{% endif %}">
-      Cardio
-    </a>
-
-    <a href="{{ base_url }}?tab=glycemia"
-       class="activity-tab-link {% if tab == 'glycemia' %}is-active{% endif %}">
-      Glycémie
-    </a>
-
-    <a href="{{ base_url }}?tab=vam"
-       class="activity-tab-link {% if tab == 'vam' %}is-active{% endif %}">
-      VAM
-    </a>
-
-    <a href="{{ base_url }}?tab=splits"
-       class="activity-tab-link {% if tab == 'splits' %}is-active{% endif %}">
-      Splits
-    </a>
-
-  </aside>
-
-  <!-- 🧩 Colonne droite : contenu selon l’onglet -->
-  <main>
-
-    {# ════════════ ONGLET 1 : VUE D’ENSEMBLE ════════════ #}
-    <div class="activity-tab {% if tab == 'overview' %}is-active{% endif %}" data-tab="overview">
+<div class="activity-story">
+    {% macro chapter(title, description) %}
+      <details class="activity-chapter">
+        <summary><span>{{ title }}<small>{{ description }}</small></span></summary>
+        {{ caller() }}
+      </details>
+    {% endmacro %}
+    <script type="application/json" id="activity-analysis-data">{{ detailed_analysis|tojson }}</script>
+    <section id="activity-review" aria-labelledby="review-title">
+      <nav aria-label="Explorer la sortie">
+        <a href="#explorer">Explorateur</a>
+        <a href="#effort-comparisons">Évolution de l’effort</a>
+        <a href="#review-parts">Tronçons</a><a href="#activity-analysis">Tendances</a>
+        <a href="#activity-overview">Parcours</a>
+        <a href="#activity-glycemia">Glycémie</a><a href="#activity-cards">Cartes</a>
+      </nav>
+      <section id="explorer" aria-labelledby="review-title">
+        <div class="exp-head">
+          <h2 id="review-title">Explorateur de parcours</h2>
+          <div class="exp-actions">
+            <button type="button" data-range="first">1ʳᵉ moitié</button>
+            <button type="button" data-range="last">2ᵉ moitié</button>
+            <button type="button" data-range="all">Tout le parcours</button>
+          </div>
+        </div>
+        <p class="exp-help">Fais glisser sur les courbes pour isoler une portion. Toutes les lignes suivent la même distance.</p>
+        <div class="exp-layout">
+          <div class="exp-main">
+            <div id="exp-plot"></div>
+            <div id="exp-axis"></div>
+            <div class="exp-handles">
+              <label>Début <output></output><input type="range" min="0" max="1000" value="0"></label>
+              <label>Fin <output></output><input type="range" min="0" max="1000" value="1000"></label>
+            </div>
+          </div>
+          <aside>
+            <div id="exp-values" aria-live="polite"></div>
+            <button type="button" id="exp-pin">Garder comme référence A</button>
+            <a href="#activity-cards">Créer une carte de cette sélection ↓</a>
+            <p id="exp-hint" class="exp-help">Garde une référence, puis sélectionne une autre portion pour comparer.</p>
+          </aside>
+        </div>
+      </section>
+      <div id="review-summary"></div>
+    </section>
+    {% call chapter('Évolution de l’effort', 'Kilomètres, VAM à cardio comparable, cadence et glycémie selon la pente') %}
+      <div id="effort-comparisons" class="activity-analysis-content"></div>
+    {% endcall %}
+    {% call chapter('Tronçons et terrains', 'Découpage en 5, 10 ou 20 parties et comparaison des pentes') %}
+      <div id="review-results" class="activity-analysis-content"></div>
+    {% endcall %}
+    {% set overview_content %}
+    <section class="activity-story-section" id="activity-overview" aria-labelledby="activity-overview-title">
+      <header class="activity-story-intro"><span class="activity-story-kicker">Parcours</span><h2 id="activity-overview-title">Trace, relief et répartition du terrain</h2></header>
+      <div class="activity-story-content">
       <div class="card" style="padding:0; overflow:hidden;">
         <div class="overview-layout" style="
           display:grid;
@@ -204,7 +198,7 @@
                     type: 'FeatureCollection',
                     features: route.slice(1).map((item, index) => ({
                       type: 'Feature',
-                      properties: { color: glucoseColor(item.glucose_mgdl) },
+                      properties: { color: glucoseColor(route[index].glucose_mgdl == null ? null : item.glucose_mgdl) },
                       geometry: { type: 'LineString', coordinates: [coordinate(route[index]), coordinate(item)] },
                     })),
                   };
@@ -240,43 +234,6 @@
               <p class="muted">Pas de GPS.</p>
             {% endif %}
           </div>
-          <div class="overview-divider" style="background:#e5e7eb;"></div>
-          <div class="overview-vam" style="padding:16px;">
-            <h3 style="margin-top:0; margin-bottom:10px; font-size:0.9rem;">
-              VAM (m/h) par % de pente et zone cardio
-            </h3>
-            <div class="table-responsive">
-              <table class="vam-table" style="width:100%; border-collapse:collapse; font-size:0.75rem;">
-                <thead>
-                  <tr style="border-bottom:1px solid #e5e7eb;">
-                    <th style="text-align:left;">Pente</th>
-                    {% for z in hr_zones %}
-                    <th style="text-align:right;">{{ z }}</th>
-                    {% endfor %}
-                  </tr>
-                </thead>
-                <tbody>
-                {% for slope_id, slope_label in slopes_order %}
-                  {% if not slope_id.startswith('Sneg') %}
-                  <tr style="border-bottom:1px solid #f3f4f6;">
-                    <td style="padding:4px 0;">{{ slope_label }}</td>
-                    {% for z in hr_zones %}
-                    {% set v = vam_by_slope_zone[slope_id][z] %}
-                    <td style="text-align:right; padding:4px 0;">
-                      {% if v is not none %}
-                        {{ v|round(0) }}
-                      {% else %}
-                        –
-                      {% endif %}
-                    </td>
-                    {% endfor %}
-                  </tr>
-                  {% endif %}
-                {% endfor %}
-                </tbody>
-              </table>
-            </div>
-          </div>
         </div>
       </div>
 
@@ -286,7 +243,7 @@
         <article class="terrain-summary-card" data-terrain="{{ terrain.key }}">
           <h4>{{ terrain.label }}</h4>
           <p>
-            {{ terrain.distance_km if terrain.distance_km is not none else '–' }} km · allure {{ terrain.pace }}<br>
+            {{ terrain.distance_km if terrain.distance_km is not none else '–' }} km · {% if is_running_activity %}allure{% else %}vitesse{% endif %} {{ terrain.pace }}<br>
             VAM {% if terrain.vam is not none %}{% if terrain.vam > 0 %}+{% endif %}{{ terrain.vam }} m/h{% else %}–{% endif %}
             {% if terrain.hr is not none %} · {{ terrain.hr }} bpm{% endif %}
             {% if terrain.glucose is not none %} · {{ terrain.glucose }} mg/dL{% endif %}
@@ -301,13 +258,13 @@
       <div class="card activity-slope-profile-card" style="margin-top:16px; padding:16px;">
         <h3 style="margin:0 0 6px 0; font-size:0.95rem;">Profil de dénivelé & pente</h3>
         <p class="muted" style="margin:0 0 12px 0; font-size:0.8rem;">
-          Couleurs par pente · survole pour lire les valeurs.
+          Couleurs par pente · survole pour lire les valeurs. Le repère suit le même point sur les profils de distance.
         </p>
         <div class="slope-profile-legend" aria-label="Légende des pentes">
           <span><i style="background:#419fce"></i>&lt; −15 %</span><span><i style="background:#83cceb"></i>−15 à −5 %</span><span><i style="background:#dfe68d"></i>−5 à 5 %</span><span><i style="background:#f4c446"></i>5 à 15 %</span><span><i style="background:#f38b2d"></i>15 à 30 %</span><span><i style="background:#e94c34"></i>&gt; 30 %</span>
         </div>
         <div style="height:260px;">
-          <canvas id="overviewAltitudeChart" height="240"></canvas>
+          <canvas id="overviewAltitudeChart" height="240" role="img" aria-label="Profil de dénivelé et pente en fonction de la distance"></canvas>
         </div>
       </div>
 
@@ -383,7 +340,11 @@
                       const details = [];
                       if (raw.pace) {
                         const seconds = Math.round(raw.pace);
+                        {% if is_running_activity %}
                         details.push(`Allure ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}/km`);
+                        {% else %}
+                        details.push(`Vitesse ${(3600 / raw.pace).toFixed(1)} km/h`);
+                        {% endif %}
                       }
                       if (raw.vam !== null) details.push(`VAM ${raw.vam >= 0 ? '+' : ''}${raw.vam} m/h`);
                       if (raw.hr !== null) details.push(`FC ${raw.hr} bpm`);
@@ -412,15 +373,18 @@
         })();
       </script>
       {% endif %}
-    </div>
+      </div>
+    </section>
+    {% endset %}
 
-
-    {# ════════════ ONGLET 2 : SEGMENTS ════════════ #}
-    <div class="activity-tab {% if tab == 'segments' %}is-active{% endif %}" data-tab="segments">
+    {% set segments_content %}
+    <section class="activity-story-section activity-story-section--reverse" id="activity-segments" aria-labelledby="activity-segments-title">
+      <header class="activity-story-intro"><span class="activity-story-kicker">Segments</span><h2 id="activity-segments-title">Cadence et progression par pente</h2></header>
+      <div class="activity-story-content">
 
       {# Sélecteur du nombre de tronçons spécifique à l’onglet SEGMENTS #}
       <form method="get"
-            action="{{ request.url.path }}"
+            action="{{ request.url.path }}#activity-segments"
             style="
               margin:0 0 16px 0;
               display:flex;
@@ -488,7 +452,7 @@
 
             <!-- Allure moyenne -->
             <tr style="border-bottom:1px solid #f3f4f6;">
-              <td>Allure moy</td>
+              <td>{% if is_running_activity %}Allure{% else %}Vitesse{% endif %} moy</td>
               {% for seg in segments_km_labels %}
                 {% set idx = loop.index0 %}
                 {% set pace = pace_by_segment[idx] %}
@@ -540,6 +504,7 @@
       </div>
 
       <!-- Cadence & Mouvement -->
+      {% if analysis_sport in ('run', 'ride') %}
       <div class="activity-section-panel">
 
         <h3 style="margin:0 0 10px 0;">
@@ -604,15 +569,25 @@
           </tbody>
         </table>
         </div>
+        {% endif %}
 
       </div>
 
-    </div> {# fin onglet segments #}
+      </div>
+    </section>
+    {% endset %}
 
 
 
     {# ════════════ ONGLET 3 : MONTÉES ════════════ #}
-    <div class="activity-tab {% if tab == 'climbs' %}is-active{% endif %}" data-tab="climbs">
+    {% set climbs_content %}
+    <section class="activity-story-section activity-story-section--reverse" id="activity-climbs" aria-labelledby="activity-climbs-title">
+      <header class="activity-story-intro"><span class="activity-story-kicker">Montées</span><h2 id="activity-climbs-title">Ascensions et meilleurs dénivelés glissants</h2>
+        <div class="activity-window-list"><span>Meilleur D+ glissant</span><small>Sur une fenêtre maximale de chaque durée.</small>
+          {% for window in activity_dplus_windows.values() %}<div><span>{{ window.label }}</span><strong>{% if activity_elevation_available %}+{{ window.gain|round|int }} m{% if window.vam is not none %} · {{ window.vam|round|int }} m/h{% endif %}{% else %}—{% endif %}</strong></div>{% endfor %}
+        </div>
+      </header>
+      <div class="activity-story-content">
 
       <!-- Montées remarquables -->
       <div id="climbs-section"
@@ -621,7 +596,7 @@
           <h3 style="margin:0 0 10px 0;">
             Montées remarquables de la sortie
             <span style="font-weight:400; font-size:0.8em; opacity:0.9;">
-              (Clique sur une ligne pour voir la montée)
+              (Sélectionne le kilomètre de départ pour voir la montée)
             </span>
           </h3>
         {% if climbs and climbs|length > 0 %}
@@ -643,17 +618,14 @@
                 <th style="padding:4px 2px; text-align:center; font-weight:600;">Pente</th>
                 <th style="padding:4px 2px; text-align:center; font-weight:600;">FC</th>
                 <th style="padding:4px 2px; text-align:center; font-weight:600;">VAM</th>
-                <th style="padding:4px 2px; text-align:center; font-weight:600;">Allure</th>
+                <th style="padding:4px 2px; text-align:center; font-weight:600;">{% if is_running_activity %}Allure{% else %}Vitesse{% endif %}</th>
               </tr>
             </thead>
 
             <tbody>
               {% for c in climbs %}
-                <tr class="activity-hover-row"
-                  onclick="window.location='{{ request.url.path }}?tab=climbs&segments={{ current_seg_count }}&climb_start={{ c.start_idx }}&climb_end={{ c.end_idx }}#climbs-section';"
-                  style="cursor:pointer; border-bottom:1px solid #f3f4f6;"
-                >
-                  <td style="text-align:center; padding:4px 2px;">{{ c.km_debut|round(1) }}</td>
+                <tr class="activity-hover-row" style="border-bottom:1px solid #f3f4f6;">
+                  <td style="text-align:center; padding:4px 2px;"><a href="{{ request.url.path }}?tab=climbs&amp;segments={{ current_seg_count }}&amp;climb_start={{ c.start_idx }}&amp;climb_end={{ c.end_idx }}#climbs-section" aria-label="Voir la montée du km {{ c.km_debut|round(1) }} au km {{ c.km_fin|round(1) }}">{{ c.km_debut|round(1) }}</a></td>
                   <td style="text-align:center; padding:4px 2px;">{{ c.km_fin|round(1) }}</td>
                   <td style="text-align:center; padding:4px 2px;">{{ (c.longueur_m / 1000.0)|round(1) }}</td>
 
@@ -723,7 +695,7 @@
               –
             {% endif %}
             &nbsp;|&nbsp;
-            Allure moy :
+            {% if is_running_activity %}Allure{% else %}Vitesse{% endif %} moy :
             {% if selected_climb.avg_pace %}
               {{ selected_climb.avg_pace }}
             {% else %}
@@ -904,24 +876,35 @@
         </script>
       {% endif %}
 
-    </div> {# fin onglet climbs #}
+      </div>
+    </section>
+    {% endset %}
 
 
     {# ════════════ ONGLET 4 : CARDIO ════════════ #}
-    <div class="activity-tab {% if tab == 'cardio' %}is-active{% endif %}" data-tab="cardio">
+    {% set cardio_content %}
+    <section class="activity-story-section" id="activity-cardio" aria-labelledby="activity-cardio-title">
+      <header class="activity-story-intro"><span class="activity-story-kicker">Cardio</span><h2 id="activity-cardio-title">Intensité et temps par zone</h2>
+        <div class="cardiac-drift-card" data-tone="{{ cardiac_drift.tone }}" aria-label="Dérive cardiaque ajustée au terrain">
+          <div><span class="tile-k">Dérive cardiaque</span><strong class="cardiac-drift-value">{% if cardiac_drift.available %}{{ '%+.1f'|format(cardiac_drift.percent) }} %{% else %}—{% endif %}</strong></div>
+          <div class="cardiac-drift-copy"><strong>{{ cardiac_drift.label }}</strong><p>{{ cardiac_drift.reason }}</p></div>
+          <div class="cardiac-drift-meta">{% if cardiac_drift.available %}{{ cardiac_drift.comparable_minutes }} min comparées · Confiance {{ cardiac_drift.confidence }}{% else %}Seuil : 45 min · Terrain comparable requis{% endif %}</div>
+        </div>
+      </header>
+      <div class="activity-story-content">
       {% if profile_chart_points_js and profile_chart_points_js != '[]' %}
       <section class="card activity-slope-profile-card" style="margin-top:0; padding:16px;">
         <h3 style="margin:0 0 6px;font-size:.95rem;">Profil de dénivelé & zones cardio</h3>
         <p class="muted" style="margin:0 0 12px;">Chaque tronçon du profil est coloré selon la zone cardio enregistrée au même endroit.</p>
         <div class="slope-profile-legend" aria-label="Légende des zones cardio"><span><i style="background:#b7b2aa"></i>indisponible</span><span><i style="background:#83cceb"></i>Zone 1</span><span><i style="background:#6f925f"></i>Zone 2</span><span><i style="background:#d3b44e"></i>Zone 3</span><span><i style="background:#f38b2d"></i>Zone 4</span><span><i style="background:#e94c34"></i>Zone 5</span></div>
-        <div style="height:260px;"><canvas id="heartRateElevationProfile" height="240"></canvas></div>
+        <div style="height:260px;"><canvas id="heartRateElevationProfile" height="240" role="img" aria-label="Profil de dénivelé et zones cardio en fonction de la distance"></canvas></div>
       </section>
 
       <script>
         (()=>{
           const data=window.activityProfileData,canvas=document.getElementById('heartRateElevationProfile');if(!canvas||!data||data.length<2||typeof Chart==='undefined')return;
           const colors={'Zone 1':'#83cceb','Zone 2':'#6f925f','Zone 3':'#d3b44e','Zone 4':'#f38b2d','Zone 5':'#e94c34'},color=zone=>colors[zone]||'#b7b2aa';
-          const area={id:'heartRateElevationArea',beforeDatasetsDraw(chart){const {ctx,scales}=chart,points=chart.getDatasetMeta(0).data;if(!points||points.length<2)return;const baseY=scales.y.getPixelForValue(scales.y.min);ctx.save();ctx.globalAlpha=.28;for(let index=0;index<points.length-1;index++){const point=points[index],next=points[index+1],zone=data[index+1].hr_zone||data[index].hr_zone;ctx.fillStyle=color(zone);ctx.beginPath();ctx.moveTo(point.x,baseY);ctx.lineTo(point.x,point.y);ctx.lineTo(next.x,next.y);ctx.lineTo(next.x,baseY);ctx.closePath();ctx.fill()}ctx.restore()}};
+          const area={id:'heartRateElevationArea',beforeDatasetsDraw(chart){const {ctx,scales}=chart,points=chart.getDatasetMeta(0).data;if(!points||points.length<2)return;const baseY=scales.y.getPixelForValue(scales.y.min);ctx.save();ctx.globalAlpha=.28;for(let index=0;index<points.length-1;index++){const point=points[index],next=points[index+1],zone=data[index].hr_zone&&data[index+1].hr_zone?data[index+1].hr_zone:null;ctx.fillStyle=color(zone);ctx.beginPath();ctx.moveTo(point.x,baseY);ctx.lineTo(point.x,point.y);ctx.lineTo(next.x,next.y);ctx.lineTo(next.x,baseY);ctx.closePath();ctx.fill()}ctx.restore()}};
           lazyChart(canvas.getContext('2d'),{type:'line',data:{datasets:[{data,borderColor:'#50677a',backgroundColor:'transparent',borderWidth:2,pointRadius:0,fill:false,tension:.12}]},options:{responsive:true,maintainAspectRatio:false,animation:false,interaction:{mode:'index',intersect:false},plugins:{legend:{display:false},tooltip:{callbacks:{title:items=>`${items[0].raw.x.toFixed(2)} km · ${Math.round(items[0].raw.y)} m`,label:item=>item.raw.hr==null?'Fréquence cardiaque indisponible':`${item.raw.hr} bpm · ${item.raw.hr_zone||'zone indisponible'}`}}},scales:{x:{type:'linear',title:{display:true,text:'Distance (km)',color:'#5f5b54'},ticks:{color:'#6f6b64'},grid:{color:'rgba(173,166,154,.25)'}},y:{title:{display:true,text:'Altitude (m)',color:'#5f5b54'},ticks:{color:'#6f6b64'},grid:{color:'rgba(173,166,154,.25)'}}}},plugins:[area]});
         })();
       </script>
@@ -945,7 +928,7 @@
                 <tr style="border-bottom:1px solid #f3f4f6;">
                   <td style="padding:6px 4px;">{{ zone.zone }}</td>
                   <td style="text-align:center; padding:6px 4px;">{{ zone.time_str }}</td>
-                  <td style="text-align:right; padding:6px 4px;">{{ zone.percent }}%</td>
+                  <td class="zone-share"><meter min="0" max="100" value="{{ zone.percent }}" aria-label="Part de {{ zone.zone }}"></meter> {{ zone.percent }}%</td>
                 </tr>
                 {% endfor %}
               </tbody>
@@ -958,10 +941,7 @@
         {% endif %}
       </div>
       {% if activity_type_summary %}
-      <div class="card" style="margin-top:12px; padding:14px;
-                  background:{{ activity_type_summary.bg_color }};
-                  color:{{ activity_type_summary.fg_color }};
-                  border-radius:4px;">
+      <div class="activity-insight">
         <div style="font-weight:600; margin-bottom:4px;">
           {{ activity_type_summary.label }}
         </div>
@@ -970,20 +950,25 @@
         </div>
       </div>
       {% endif %}
-    </div>
+      </div>
+    </section>
+    {% endset %}
 
     {# ════════════ ONGLET 5 : GLYCÉMIE ════════════ #}
+    {% set glycemia_content %}
+    <section class="activity-story-section activity-story-section--reverse" id="activity-glycemia" aria-labelledby="activity-glycemia-title">
+      <header class="activity-story-intro"><span class="activity-story-kicker">Glycémie</span><h2 id="activity-glycemia-title">Glycémie, relief et intensité</h2></header>
+      <div class="activity-story-content">
     {% if has_glucose %}
-    <div class="activity-tab {% if tab == 'glycemia' %}is-active{% endif %}" data-tab="glycemia">
 
       {% if profile_chart_points_js and profile_chart_points_js != '[]' %}
       <section class="card activity-slope-profile-card" style="margin-top:0; padding:16px;" aria-labelledby="glucose-elevation-title">
         <h3 id="glucose-elevation-title" style="margin:0 0 6px 0; font-size:0.95rem;">Profil de dénivelé & glycémie</h3>
         <p class="muted" style="margin:0 0 12px 0; font-size:0.8rem;">Chaque bande verticale correspond à la glycémie mesurée au même endroit, par paliers d’environ 20 mg/dL. Survole le profil pour lire la distance, l’altitude et la mesure.</p>
         <div class="slope-profile-legend" aria-label="Légende des plages de glycémie">
-          <span><i style="background:#7f1d1d"></i>&lt; 50</span><span><i style="background:#dc2626"></i>50–70</span><span><i style="background:#ea580c"></i>70–90</span><span><i style="background:#65a30d"></i>90–110</span><span><i style="background:#22a45d"></i>110–130</span><span><i style="background:#6f9f45"></i>130–150</span><span><i style="background:#d4ad28"></i>150–170</span><span><i style="background:#e6bd20"></i>170–180</span><span><i style="background:#facc15"></i>180–200</span><span><i style="background:#f5b914"></i>200–220</span><span><i style="background:#eaa20e"></i>&gt; 220 mg/dL</span>
+          <span><i style="background:#aaa7a0"></i>indisponible</span><span><i style="background:#7f1d1d"></i>&lt; 50</span><span><i style="background:#dc2626"></i>50–70</span><span><i style="background:#ea580c"></i>70–90</span><span><i style="background:#65a30d"></i>90–110</span><span><i style="background:#22a45d"></i>110–130</span><span><i style="background:#6f9f45"></i>130–150</span><span><i style="background:#d4ad28"></i>150–170</span><span><i style="background:#e6bd20"></i>170–180</span><span><i style="background:#facc15"></i>180–200</span><span><i style="background:#f5b914"></i>200–220</span><span><i style="background:#eaa20e"></i>&gt; 220 mg/dL</span>
         </div>
-        <div style="height:260px;"><canvas id="glucoseElevationProfile" height="240"></canvas></div>
+        <div style="height:260px;"><canvas id="glucoseElevationProfile" height="240" role="img" aria-label="Profil de dénivelé et glycémie en fonction de la distance"></canvas></div>
       </section>
 
       <script>
@@ -992,6 +977,7 @@
           const canvas = document.getElementById('glucoseElevationProfile');
           if (!canvas || !points || points.length < 2 || typeof Chart === 'undefined') return;
           const glucoseColor = rawValue => {
+            if (rawValue == null) return '#aaa7a0';
             const value = Number(rawValue);
             if (!Number.isFinite(value)) return '#aaa7a0';
             if (value < 50) return '#7f1d1d';
@@ -1014,7 +1000,7 @@
               const baseY=scales.y.getPixelForValue(scales.y.min);ctx.save();ctx.globalAlpha=.28;
               for(let index=0;index<rendered.length-1;index++){
                 const point=rendered[index],next=rendered[index+1],a=points[index].glucose,b=points[index+1].glucose;
-                const glucose=a == null ? b : b == null ? a : (Number(a)+Number(b))/2;
+                const glucose=a == null || b == null ? null : (Number(a)+Number(b))/2;
                 ctx.fillStyle=glucoseColor(glucose);ctx.beginPath();ctx.moveTo(point.x,baseY);ctx.lineTo(point.x,point.y);ctx.lineTo(next.x,next.y);ctx.lineTo(next.x,baseY);ctx.closePath();ctx.fill();
               }
               ctx.restore();
@@ -1053,6 +1039,7 @@
 
         {% if profile_chart_points_js and profile_chart_points_js != '[]' %}
         <div class="slope-profile-legend" aria-label="Légende glycémique commune aux graphiques">
+          <span><i style="background:#aaa7a0"></i>indisponible</span>
           <span><i style="background:#7f1d1d"></i>&lt; 50</span><span><i style="background:#dc2626"></i>50–70</span><span><i style="background:#ea580c"></i>70–90</span><span><i style="background:#65a30d"></i>90–110</span><span><i style="background:#22a45d"></i>110–130</span><span><i style="background:#6f9f45"></i>130–150</span><span><i style="background:#d4ad28"></i>150–170</span><span><i style="background:#e6bd20"></i>170–180</span><span><i style="background:#facc15"></i>180–200</span><span><i style="background:#f5b914"></i>200–220</span><span><i style="background:#eaa20e"></i>&gt; 220 mg/dL</span>
         </div>
         <h4 style="margin:14px 0 4px;">Fréquence cardiaque × glycémie</h4><p class="muted">Évolution du cardio colorée selon la glycémie au même moment.</p><div class="glucose-cross-chart"><canvas id="glucoseHeartRateChart"></canvas></div>
@@ -1064,33 +1051,26 @@
             const paceLabel=value=>{const seconds=Math.round(Number(value));return Number.isFinite(seconds)&&seconds>0?`${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}/km`:'—'};
             const build=(id,key,label,unit,options={})=>{
               const canvas=document.getElementById(id);if(!canvas)return;
-              const rawValues=source.map(point=>{const value=point[key] == null ? NaN : Number(point[key]);return Number.isFinite(value)&&(!options.valid||options.valid(value))?value:null});
+              const rawValues=source.map(point=>{const raw=point[key] == null ? NaN : Number(point[key]);const value=options.convert?options.convert(raw):raw;return Number.isFinite(value)&&(!options.valid||options.valid(value))?value:null});
               const smoothed=rawValues.map((value,index)=>{if(value===null)return null;const nearby=rawValues.slice(Math.max(0,index-3),index+4).filter(item=>item!==null);return nearby.length?nearby.reduce((sum,item)=>sum+item,0)/nearby.length:value});
               const data=source.map((point,index)=>({x:Number(point.x),y:smoothed[index],glucose:point.glucose})).filter(point=>Number.isFinite(point.x));
               if(data.filter(point=>point.y!==null).length<2){canvas.parentElement.innerHTML='<span class="glucose-cross-empty">Données insuffisantes</span>';return}
-              const area={id:`area-${id}`,beforeDatasetsDraw(chart){const {ctx,chartArea}=chart,rendered=chart.getDatasetMeta(0).data;if(!chartArea||rendered.length<2)return;ctx.save();ctx.globalAlpha=.28;for(let index=0;index<rendered.length-1;index++){const point=rendered[index],next=rendered[index+1];if(point.skip||next.skip)continue;const a=data[index].glucose,b=data[index+1].glucose,glucose=a==null?b:b==null?a:(Number(a)+Number(b))/2;ctx.fillStyle=color(glucose);ctx.beginPath();ctx.moveTo(point.x,chartArea.bottom);ctx.lineTo(point.x,point.y);ctx.lineTo(next.x,next.y);ctx.lineTo(next.x,chartArea.bottom);ctx.closePath();ctx.fill()}ctx.restore()}};
+              const area={id:`area-${id}`,beforeDatasetsDraw(chart){const {ctx,chartArea}=chart,rendered=chart.getDatasetMeta(0).data;if(!chartArea||rendered.length<2)return;ctx.save();ctx.globalAlpha=.28;for(let index=0;index<rendered.length-1;index++){const point=rendered[index],next=rendered[index+1];if(point.skip||next.skip)continue;const a=data[index].glucose,b=data[index+1].glucose,glucose=a==null||b==null?null:(Number(a)+Number(b))/2;ctx.fillStyle=color(glucose);ctx.beginPath();ctx.moveTo(point.x,chartArea.bottom);ctx.lineTo(point.x,point.y);ctx.lineTo(next.x,next.y);ctx.lineTo(next.x,chartArea.bottom);ctx.closePath();ctx.fill()}ctx.restore()}};
               lazyChart(canvas.getContext('2d'),{type:'line',data:{datasets:[{data,borderColor:'rgba(69,67,63,.52)',borderWidth:1.3,pointRadius:0,tension:.16,spanGaps:false}]},options:{responsive:true,maintainAspectRatio:false,animation:false,interaction:{mode:'nearest',intersect:false},plugins:{legend:{display:false},tooltip:{callbacks:{title:items=>`${items[0].raw.x.toFixed(2)} km`,label:item=>`${label} ${options.pace?paceLabel(item.raw.y):Math.round(item.raw.y)+' '+unit}`,afterLabel:item=>item.raw.glucose==null?'Glycémie indisponible':`Glycémie ${Math.round(item.raw.glucose)} mg/dL`}}},scales:{x:{type:'linear',title:{display:true,text:'Distance (km)'},grid:{color:'rgba(173,166,154,.2)'}},y:{reverse:Boolean(options.reverse),title:{display:true,text:unit},ticks:options.pace?{callback:value=>paceLabel(value)}:{},grid:{color:'rgba(173,166,154,.2)'}}}},plugins:[area]});
             };
             build('glucoseHeartRateChart','hr','FC','bpm',{valid:value=>value>=40&&value<=240});
+            {% if is_running_activity %}
             build('glucosePaceChart','pace','Allure','Allure (min/km)',{pace:true,reverse:true,valid:value=>value>=120&&value<=2400});
+            {% else %}
+            build('glucosePaceChart','pace','Vitesse','km/h',{convert:value=>value>0?3600/value:NaN,valid:value=>value>0&&value<=150});
+            {% endif %}
             build('glucoseVamChart','vam','VAM','m/h',{valid:value=>value>=-4000&&value<=4000});
           });
         </script>
         {% endif %}
 
-        <div style="
-          display:grid;
-          grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-          gap:12px;
-          margin:8px 0 16px 0;
-        ">
           {% if glucose_profile_summary %}
-          <div style="
-            border-radius:6px;
-            padding:12px;
-            background:{{ glucose_profile_summary.bg_color }};
-            color:{{ glucose_profile_summary.fg_color }};
-          ">
+          <div class="activity-insight">
             <div style="font-size:0.7rem; text-transform:uppercase; letter-spacing:.05em;">
               Profil glycémie
             </div>
@@ -1102,26 +1082,6 @@
             </div>
           </div>
           {% endif %}
-
-          {% if activity_type_summary %}
-          <div style="
-            border-radius:6px;
-            padding:12px;
-            background:{{ activity_type_summary.bg_color }};
-            color:{{ activity_type_summary.fg_color }};
-          ">
-            <div style="font-size:0.7rem; text-transform:uppercase; letter-spacing:.05em;">
-              Type d’effort
-            </div>
-            <div style="font-weight:600; font-size:1rem; margin-top:4px;">
-              {{ activity_type_summary.label }}
-            </div>
-            <div style="font-size:0.85rem; margin-top:6px;">
-              {{ activity_type_summary.detail }}
-            </div>
-          </div>
-          {% endif %}
-        </div>
 
         <div class="table-responsive" style="width:100%; overflow-x:auto;">
           <table style="width:100%; border-collapse:collapse; font-size:0.8rem;">
@@ -1178,7 +1138,7 @@
 
       </div>
       {% if profile_chart_points_js and profile_chart_points_js != '[]' %}
-      <section class="card activity-slope-profile-card" style="margin-top:16px; padding:16px;"><h3 style="margin:0 0 6px;font-size:.95rem;">Allure × glycémie</h3><p class="muted" style="margin:0 0 12px;">La hauteur représente l’allure ; les tronçons sous la courbe représentent la glycémie synchronisée.</p><div class="glucose-cross-chart"><canvas id="glucosePaceChart"></canvas></div></section>
+      <section class="card activity-slope-profile-card" style="margin-top:16px; padding:16px;"><h3 style="margin:0 0 6px;font-size:.95rem;">{% if is_running_activity %}Allure{% else %}Vitesse{% endif %} × glycémie</h3><p class="muted" style="margin:0 0 12px;">La hauteur représente {% if is_running_activity %}l’allure{% else %}la vitesse{% endif %} ; les tronçons sous la courbe représentent la glycémie synchronisée.</p><div class="glucose-cross-chart"><canvas id="glucosePaceChart"></canvas></div></section>
       <section class="card activity-slope-profile-card" style="margin-top:16px; padding:16px;"><h3 style="margin:0 0 6px;font-size:.95rem;">VAM × glycémie</h3><p class="muted" style="margin:0 0 12px;">La hauteur représente la vitesse verticale ; les tronçons sous la courbe représentent la glycémie.</p><div class="glucose-cross-chart"><canvas id="glucoseVamChart"></canvas></div></section>
       {% endif %}
       {% endif %}
@@ -1193,27 +1153,36 @@
       </div>
       {% endif %}
 
-    </div>
+    {% elif not glucose_source_connected %}
+      <p>Aucune mesure de glycémie disponible pour cette sortie.</p>
+      <a class="activity-discovery-link" href="/suivi-glycemie-sport">Découvrir le suivi glycémique →</a>
+    {% else %}
+      <p>Aucune mesure de glycémie disponible pour cette sortie.</p>
     {% endif %}
-
+      </div>
+    </section>
+    {% endset %}
 
     {# ════════════ ONGLET 6 : VITESSE ASCENSIONNELLE ════════════ #}
+    {% set vam_content %}
+    <section class="activity-story-section" id="activity-vam" aria-labelledby="activity-vam-title">
+      <header class="activity-story-intro"><span class="activity-story-kicker">Vitesse ascensionnelle</span><h2 id="activity-vam-title">VAM par pente et intensité</h2></header>
+      <div class="activity-story-content">
     {% if has_vam %}
-    <div class="activity-tab {% if tab == 'vam' %}is-active{% endif %}" data-tab="vam">
 
       {% if profile_chart_points_js and profile_chart_points_js != '[]' %}
       <section class="card activity-slope-profile-card" style="margin-top:0; padding:16px;">
         <h3 style="margin:0 0 6px;font-size:.95rem;">Profil de dénivelé & vitesse ascensionnelle</h3>
         <p class="muted" style="margin:0 0 12px;">Chaque tronçon du profil est coloré selon la VAM mesurée au même endroit.</p>
         <div class="slope-profile-legend" aria-label="Légende des zones de vitesse ascensionnelle"><span><i style="background:#b7b2aa"></i>descente ou indisponible</span><span><i style="background:#91a889"></i>&lt; 300</span><span><i style="background:#6f925f"></i>300–600</span><span><i style="background:#d0a13e"></i>600–900</span><span><i style="background:#df7945"></i>900–1200</span><span><i style="background:#c65343"></i>&gt; 1200 m/h</span></div>
-        <div style="height:260px;"><canvas id="vamElevationProfile" height="240"></canvas></div>
+        <div style="height:260px;"><canvas id="vamElevationProfile" height="240" role="img" aria-label="Profil de dénivelé et vitesse ascensionnelle en fonction de la distance"></canvas></div>
       </section>
 
       <script>
         (()=>{
           const data=window.activityProfileData,canvas=document.getElementById('vamElevationProfile');if(!canvas||!data||data.length<2||typeof Chart==='undefined')return;
-          const color=value=>{value=Number(value);if(!Number.isFinite(value)||value<0)return'#b7b2aa';if(value<300)return'#91a889';if(value<600)return'#6f925f';if(value<900)return'#d0a13e';if(value<1200)return'#df7945';return'#c65343'};
-          const area={id:'vamElevationArea',beforeDatasetsDraw(chart){const {ctx,scales}=chart,points=chart.getDatasetMeta(0).data;if(!points||points.length<2)return;const baseY=scales.y.getPixelForValue(scales.y.min);ctx.save();ctx.globalAlpha=.28;for(let index=0;index<points.length-1;index++){const point=points[index],next=points[index+1],a=data[index].vam,b=data[index+1].vam,value=a==null?b:b==null?a:(Number(a)+Number(b))/2;ctx.fillStyle=color(value);ctx.beginPath();ctx.moveTo(point.x,baseY);ctx.lineTo(point.x,point.y);ctx.lineTo(next.x,next.y);ctx.lineTo(next.x,baseY);ctx.closePath();ctx.fill()}ctx.restore()}};
+          const color=value=>{if(value==null)return'#b7b2aa';value=Number(value);if(!Number.isFinite(value)||value<0)return'#b7b2aa';if(value<300)return'#91a889';if(value<600)return'#6f925f';if(value<900)return'#d0a13e';if(value<1200)return'#df7945';return'#c65343'};
+          const area={id:'vamElevationArea',beforeDatasetsDraw(chart){const {ctx,scales}=chart,points=chart.getDatasetMeta(0).data;if(!points||points.length<2)return;const baseY=scales.y.getPixelForValue(scales.y.min);ctx.save();ctx.globalAlpha=.28;for(let index=0;index<points.length-1;index++){const point=points[index],next=points[index+1],a=data[index].vam,b=data[index+1].vam,value=a==null||b==null?null:(Number(a)+Number(b))/2;ctx.fillStyle=color(value);ctx.beginPath();ctx.moveTo(point.x,baseY);ctx.lineTo(point.x,point.y);ctx.lineTo(next.x,next.y);ctx.lineTo(next.x,baseY);ctx.closePath();ctx.fill()}ctx.restore()}};
           lazyChart(canvas.getContext('2d'),{type:'line',data:{datasets:[{data,borderColor:'#50677a',backgroundColor:'transparent',borderWidth:2,pointRadius:0,fill:false,tension:.12}]},options:{responsive:true,maintainAspectRatio:false,animation:false,interaction:{mode:'index',intersect:false},plugins:{legend:{display:false},tooltip:{callbacks:{title:items=>`${items[0].raw.x.toFixed(2)} km · ${Math.round(items[0].raw.y)} m`,label:item=>item.raw.vam==null?'VAM indisponible':`VAM ${item.raw.vam>=0?'+':''}${Math.round(item.raw.vam)} m/h`}}},scales:{x:{type:'linear',title:{display:true,text:'Distance (km)',color:'#5f5b54'},ticks:{color:'#6f6b64'},grid:{color:'rgba(173,166,154,.25)'}},y:{title:{display:true,text:'Altitude (m)',color:'#5f5b54'},ticks:{color:'#6f6b64'},grid:{color:'rgba(173,166,154,.25)'}}}},plugins:[area]});
         })();
       </script>
@@ -1228,7 +1197,7 @@
           </h3>
 
           <!-- Menu déroulant de filtre par zone cardio -->
-          <form method="get"
+          <form method="get" action="{{ request.url.path }}#activity-vam"
                 style="margin:0; font-size:0.85rem; display:flex; align-items:center; gap:6px;">
             <input type="hidden" name="tab" value="vam">
             <input type="hidden" name="segments" value="{{ current_seg_count }}">
@@ -1283,7 +1252,6 @@
 
         <p class="activity-legend-note">
           Zones VAM utilisées : &lt;300, 300–600, 600–900, 900–1200, &gt;1200 m/h
-          (ajustables dans le code).
           <br>
           {% if vam_hr_filter == 'ALL' %}
             Filtre actuel : <strong>toutes zones cardiaques</strong>.
@@ -1293,11 +1261,28 @@
         </p>
       </div>
 
-    </div>
+    {% else %}
+      <p>Vitesse ascensionnelle indisponible pour cette sortie.</p>
     {% endif %}
+      <div class="activity-inline-panel overview-vam">
+        <h3>VAM (m/h) par pente et zone cardio</h3>
+        <p>Sur chaque ligne, le bleu le plus soutenu indique la VAM la plus élevée à cette pente.</p>
+        <div class="table-responsive"><table class="vam-table">
+          <thead><tr><th>Pente</th>{% for z in hr_zones %}<th>{{ z }}</th>{% endfor %}</tr></thead>
+          <tbody>{% for slope_id, slope_label in slopes_order %}{% if not slope_id.startswith('Sneg') %}
+            <tr><td>{{ slope_label }}</td>{% for z in hr_zones %}{% set v = vam_by_slope_zone[slope_id][z] %}<td>{% if v is not none %}<span data-vam="{{ v }}">{{ v|round|int }}</span>{% else %}–{% endif %}</td>{% endfor %}</tr>
+          {% endif %}{% endfor %}</tbody>
+        </table></div>
+      </div>
+      </div>
+    </section>
+    {% endset %}
 
 {# ════════════ ONGLET 6 : SPLITS ════════════ #}
-<div class="activity-tab {% if tab == 'splits' %}is-active{% endif %}" data-tab="splits">
+{% set splits_content %}
+<section class="activity-story-section" id="activity-splits" aria-labelledby="activity-splits-title">
+  <header class="activity-story-intro"><span class="activity-story-kicker">Splits</span><h2 id="activity-splits-title">Temps de passage et dénivelé cumulé</h2></header>
+  <div class="activity-story-content">
 
   <div class="card"
       style="margin-top:0; border-radius:4px; padding:16px;">
@@ -1308,7 +1293,7 @@
       </h3>
 
       <!-- Sélecteur de taille de splits -->
-      <form method="get"
+      <form method="get" action="{{ request.url.path }}#activity-splits"
             style="margin:0; font-size:0.85rem; display:flex; align-items:center; gap:6px;">
         <input type="hidden" name="tab" value="splits">
 
@@ -1334,7 +1319,7 @@
         <tr style="border-bottom:1px solid #e5e7eb;">
           <th style="text-align:right;">Dist.</th>
           <th style="text-align:right;">Temps</th>
-          <th style="text-align:right;">Allure</th>
+          <th style="text-align:right;">{% if is_running_activity %}Allure{% else %}Vitesse{% endif %}</th>
           <th style="text-align:right;">FC moy</th>
           <th style="text-align:right;">Cad moy</th>
           <th style="text-align:right;">Gly moy</th>
@@ -1421,14 +1406,60 @@
 
   </div>
 
-</div>
+  </div>
+</section>
+{% endset %}
 
-
-
-
-
-
-  </main>
+{% call chapter('Tendances dans le temps', 'Médianes, extrêmes, distributions et mesures brutes') %}
+<section class="activity-story-section" id="activity-analysis" aria-labelledby="activity-analysis-title">
+  <header class="activity-story-intro">
+    <span class="activity-story-kicker">ANALYSE DÉTAILLÉE</span>
+    <h2 id="activity-analysis-title">Tendances et variabilité dans le temps</h2>
+    <p>Relief, effort et glycémie sur une même chronologie. Les analyses utilisent uniquement les mesures disponibles.</p>
+  </header>
+  <div id="activity-analysis-content" class="activity-analysis-content">
+    <p role="status">Préparation de l’analyse…</p>
+  </div>
+</section>
+{% endcall %}
+{% call chapter('Parcours', 'Carte, profil et nature du terrain') %}{{ overview_content|safe }}{% endcall %}
+{% call chapter('Montées et VAM', 'Ascensions, meilleurs dénivelés et vitesse par zone cardio') %}
+  {{ climbs_content|safe }}
+  {{ vam_content|safe }}
+{% endcall %}
+{% call chapter('Cardio', 'Répartition des intensités et profil d’effort') %}{{ cardio_content|safe }}{% endcall %}
+{% call chapter('Glycémie', 'Distribution et croisements avec le relief, le rythme et le cardio') %}{{ glycemia_content|safe }}{% endcall %}
+{% call chapter('Temps de passage et segments', 'Splits, dénivelé cumulé et cadence par pente') %}
+  {{ splits_content|safe }}
+  {{ segments_content|safe }}
+{% endcall %}
+{% call chapter('Cartes à partager', 'Créer un visuel de la sortie, d’une sélection ou de la comparaison A/B') %}
+<section class="activity-story-section" id="activity-cards" aria-labelledby="activity-cards-title">
+  <header class="activity-story-intro">
+    <span class="activity-story-kicker">Cartes à partager</span>
+    <h2 id="activity-cards-title">Raconte ta sortie</h2>
+    <p>Choisis ton format et vérifie l’aperçu avant de télécharger. Rien n’est publié automatiquement.</p>
+  </header>
+  <div class="social-editor">
+    <canvas id="social-preview"></canvas>
+    <div class="social-controls">
+      <label>Contenu<select id="social-mode"><option value="all">Sortie entière</option><option value="focus" disabled>Portion sélectionnée</option><option value="duel" disabled>Comparaison A / B</option></select></label>
+      <a href="#explorer">Modifier les portions dans l’explorateur ↑</a>
+      <label>Format<select id="social-format"><option value="1350">Publication · 4:5</option><option value="1920">Story · 9:16</option><option value="1080">Carré · 1:1</option></select></label>
+      <label>Titre personnalisé<input id="social-title" maxlength="45" placeholder="Ma sortie" autocomplete="off"></label>
+      <label class="social-check"><input type="checkbox" id="social-identity" autocomplete="off"> Ajouter le nom et la date de l’activité</label>
+      <label class="social-check"><input type="checkbox" id="social-health" autocomplete="off"> Inclure le cardio et la glycémie</label>
+      <small>Ces deux options s’appliquent aussi aux cartes détaillées ci-dessous.</small>
+      <button type="button" id="social-download" disabled>Télécharger mon visuel</button>
+      <button type="button" id="social-copy" disabled>Copier la légende</button>
+      <small id="social-status" role="status"></small>
+    </div>
+  </div>
+  <label class="trend-controls">Carte détaillée · 4:5 <select id="activity-card-choice"></select></label>
+  <p id="activity-cards-status" class="activity-analysis-note" role="status">Préparation des cartes…</p>
+  <div id="activity-cards-gallery" class="activity-cards-gallery"></div>
+</section>
+{% endcall %}
 </div>
 </div>
 

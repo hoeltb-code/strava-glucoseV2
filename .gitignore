@@ -16,7 +16,10 @@ app/tokens.json
 # ---- Node / libre_node ----
 libre_node/node_modules/
 libre_node/package-lock.json
+node_modules/
 
 # ---- Fichiers de backup / temporaires ----
 .DS_Store
 *.log
+exports/gps-3d-studio/
+exports/gps-3d-organizer/

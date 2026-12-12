@@ -69,7 +69,7 @@ class DataAnalyticsTests(unittest.TestCase):
         self.assertAlmostEqual(r['kcal'],terrain_energy(70,10,500,.06)['kcal'])
         self.assertIn('Montée +10 %',strava_energy_block(r,'terrain'))
         self.assertFalse(activity_energy(points,70,sport='ride')['available'])
-        block=strava_energy_block(r)+'\nPour tous les fans de data —> Join us : https://example.com/'
+        block='━━ RUNNING DATA REPORT ━━\n'+strava_energy_block(r)+'\n━━ FIN DATA REPORT ━━'
         result=merge_desc('Mon texte\n\n'+block+'\n\nTexte préservé',block)
         self.assertEqual(result.count('🔥'),1)
         self.assertIn('Texte préservé',result)
@@ -77,7 +77,7 @@ class DataAnalyticsTests(unittest.TestCase):
     def test_reference_personal_threshold_median_privacy(self):
         profile={'zones':{'Z':{'s1':{'pace_duration_sec':300,'num_points':20},'s2':{'duration_sec':299,'num_points':100}}}}
         own={'s1':{'Z':350},'s2':{'Z':100}}
-        cohort={'zones':{'Z':{'s1':{'count':8,'p50':400},'s2':{'count':8,'p50':500},'s3':{'count':7,'p50':600}}}}
+        cohort={'zones':{'Z':{'s1':{'count':50,'p50':400},'s2':{'count':50,'p50':500},'s3':{'count':49,'p50':600}}}}
         r=reference_model(profile,own,cohort,['s1','s2','s3'],['Z'])
         self.assertEqual(r['lookup'],{'s1':{'Z':350.},'s2':{'Z':500.}})
         self.assertEqual(r['counts'],{'personal':1,'median':1,'missing':1})

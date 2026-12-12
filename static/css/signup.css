@@ -1,19 +1,21 @@
-.signup-page { display:grid; grid-template-columns:minmax(0,1fr) minmax(350px,.94fr); gap:clamp(32px,6vw,88px); align-items:center; max-width:1080px; margin:12px auto 40px; }
-.signup-intro { min-width:0; padding:12px 0; }
-.signup-back { display:inline-flex; min-height:40px; align-items:center; margin-bottom:22px; color:#5d6b80; font-size:.8rem; }
-.signup-page .signup-eyebrow { margin:0 0 14px; color:#4259d8; font:750 .68rem/1.5 Manrope,sans-serif; letter-spacing:.09em; text-transform:uppercase; }
-.signup-page h1 { margin:0; font-size:clamp(2.2rem,4.2vw,3.8rem); font-weight:800; line-height:1.07; letter-spacing:-.055em; }
-.signup-lead { margin:18px 0 22px; max-width:38ch; font-size:1rem; line-height:1.65; color:#5d6b80; }
-.signup-illustration { position:relative; max-width:450px; overflow:hidden; border:1px solid #e1ece8; border-radius:22px; background:#edf4f5; }
-.signup-illustration svg { display:block; width:100%; height:auto; }
-.signup-illustration > span { position:absolute; bottom:13px; left:18px; padding:5px 10px; background:#ffffffdc; color:#345363; border-radius:99px; font-size:.66rem; }
-.signup-benefits { display:grid; gap:16px; padding:0; margin:25px 0 0; list-style:none; }
-.signup-benefits li { display:flex; gap:13px; align-items:center; }
-.signup-benefits li > span { display:grid; place-items:center; width:32px; height:32px; flex:none; background:#edf0ff; color:#4259d8; border-radius:10px; font-size:.68rem; font-weight:750; }
-.signup-benefits strong { display:block; font-size:.86rem; }
-.signup-benefits small { display:block; margin-top:2px; color:#5d6b80; font-size:.76rem; line-height:1.5; }
-.signup-card { min-width:0; padding:clamp(24px,3vw,36px); border:1px solid #e0e6ef; border-radius:24px; background:#fff; box-shadow:0 12px 36px #17243b07; }
-.signup-card-heading h2 { margin:0; font-size:1.85rem; font-weight:800; letter-spacing:-.045em; }
+body:has(.signup-page) { background:#f4f6fa; }
+.signup-page { display:grid; grid-template-columns:minmax(0,1fr) minmax(350px,.94fr); gap:20px; align-items:start; max-width:1080px; margin:12px auto 40px; color:#152138; }
+.signup-intro,.signup-card { min-width:0; padding:clamp(24px,3vw,36px); border:1px solid #e1e6ef; border-radius:16px; background:#fff; box-shadow:0 1px 3px #1521380d; }
+.signup-back { display:inline-flex; min-height:40px; align-items:center; margin-bottom:22px; color:#4054db; font-size:.8rem; font-weight:600; }
+.signup-page .signup-eyebrow { display:flex; align-items:center; gap:9px; margin:0 0 14px; color:#4054db; font:700 .68rem/1.5 Manrope,sans-serif; letter-spacing:.09em; text-transform:uppercase; }
+.signup-page .signup-eyebrow::before { content:""; flex:none; width:25px; height:18px; background:url("/static/images/rdp-triangles.png") center/contain no-repeat; }
+.signup-page h1 { margin:0; color:#152138; font-size:clamp(2.2rem,4vw,3.4rem); font-weight:600; line-height:1.12; letter-spacing:-.02em; }
+.signup-lead { margin:18px 0 0; max-width:38ch; font-size:1rem; line-height:1.65; color:#64748b; }
+.signup-benefits { display:grid; gap:10px; padding:0; margin:28px 0 0; list-style:none; }
+.signup-benefits li { position:relative; display:flex; gap:13px; align-items:center; overflow:hidden; padding:15px; border-radius:12px; background:#e9edff; }
+.signup-benefits li:nth-child(2) { background:#e5edf5; }
+.signup-benefits li:nth-child(3) { background:#f4f6fa; }
+.signup-benefits li::after { content:""; position:absolute; right:-8px; bottom:-4px; width:75px; height:53px; background:url("/static/images/rdp-triangles.png") center/contain no-repeat; opacity:.1; pointer-events:none; }
+.signup-benefits li > span { display:grid; place-items:center; width:32px; height:32px; flex:none; background:#fff; color:#4054db; border-radius:9px; font-size:.68rem; font-weight:700; }
+.signup-benefits li > div { position:relative; }
+.signup-benefits strong { display:block; color:#152138; font-size:.9rem; }
+.signup-benefits small { display:block; margin-top:2px; color:#64748b; font-size:.76rem; line-height:1.5; }
+.signup-card-heading h2 { margin:0; color:#152138; font-size:1.85rem; font-weight:600; letter-spacing:-.02em; }
 .signup-card-heading > p:last-child { margin:8px 0 26px; font-size:.83rem; color:#5d6b80; }
 .signup-card a { color:#354bbf; font-weight:650; }
 .signup-form { display:grid; gap:18px; }
@@ -32,7 +34,7 @@
 .signup-optional summary { color:#344761; font-size:.8rem; font-weight:650; cursor:pointer; }
 .signup-optional summary span { margin-left:8px; }
 .signup-optional-fields { display:grid; grid-template-columns:1fr 1fr; gap:12px; padding-top:16px; }
-.signup-page .signup-submit { display:flex; align-items:center; justify-content:center; gap:14px; min-height:50px; width:100%; padding:13px 18px; border:0; border-radius:12px; background:#4259d8; color:#fff; font:750 .9rem/1.5 Manrope,sans-serif; text-transform:none; letter-spacing:0; box-shadow:0 4px 12px #4259d81a; }
+.signup-page .signup-submit { display:flex; align-items:center; justify-content:center; gap:14px; min-height:50px; width:100%; padding:13px 18px; border:0; border-radius:12px; background:#4054db; color:#fff; font:600 .9rem/1.5 Manrope,sans-serif; text-transform:none; letter-spacing:0; box-shadow:none; }
 .signup-page .signup-submit:hover { background:#3045b4; transform:none; }
 .signup-next { margin:0; text-align:center; color:#5d6b80; font-size:.72rem; line-height:1.65; }
 .signup-terms { margin:22px 0 0; padding-top:18px; border-top:1px solid #e8edf4; text-align:center; font-size:.7rem; line-height:1.5; }
@@ -42,13 +44,13 @@
 @media(max-width:760px) {
   body:has(.signup-page) { padding-top:0; }
   .signup-page { grid-template-columns:1fr; gap:22px; max-width:500px; margin:0 auto 24px; }
-  .signup-intro { padding:0 6px; }
+  .signup-intro { padding:22px 20px; }
   .signup-back { margin-bottom:15px; }
   .signup-page .signup-eyebrow { margin-bottom:9px; }
   .signup-page h1 { font-size:2rem; }
   .signup-lead { margin:12px 0 0; font-size:.9rem; }
-  .signup-illustration,.signup-benefits { display:none; }
-  .signup-card { padding:24px 20px; border-radius:20px; }
+  .signup-benefits { display:none; }
+  .signup-card { padding:24px 20px; }
   .signup-card-heading h2 { font-size:1.6rem; }
   .signup-card-heading > .signup-eyebrow { display:none; }
   .signup-page .signup-field input { font-size:16px; }

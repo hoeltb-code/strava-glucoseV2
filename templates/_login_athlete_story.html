@@ -1,0 +1,91 @@
+{% macro feature(label, title, description, tone) %}
+<article class="athlete-feature athlete-feature--{{ tone }}">
+  <span class="athlete-feature-label">{{ label }}</span>
+  <h3>{{ title }}</h3>
+  <p>{{ description }}</p>
+</article>
+{% endmacro %}
+
+<div class="login-story">
+  <section class="login-section">
+    <div class="login-section-copy">
+      <span class="login-step">01 · Analyser</span>
+      <h2>Chaque effort raconte une histoire.</h2>
+      <p>Retrouve les données de ta sortie et comprends ton effort sur le terrain.</p>
+    </div>
+    <div class="athlete-analysis">
+      <div class="athlete-features" aria-label="Analyse de l’activité">
+        {{ feature('INTENSITÉ', 'Zones cardio', 'Situe tes efforts et tes moments de récupération.', 'blue') }}
+        {{ feature('TERRAIN', 'Relief & pente', 'Replace chaque effort dans le contexte du parcours.', 'light') }}
+        {{ feature('RYTHME', 'Allure & distance', 'Observe comment ta sortie évolue au fil des kilomètres.', 'slate') }}
+      </div>
+      <figure class="athlete-chart" id="athlete-elevation-example">
+        <figcaption>
+          <div><span class="athlete-feature-label">EXEMPLE RÉEL</span><h3>Le relief d’une sortie</h3></div>
+          <p>Profil issu d’un GPX · altitude en mètres</p>
+        </figcaption>
+        <svg viewBox="0 0 760 250" role="img" aria-label="Profil d’altitude réel en fonction de la distance" hidden></svg>
+        <p class="athlete-chart-status" role="status">Active JavaScript pour afficher le profil.</p>
+        <div class="athlete-chart-control" hidden>
+          <label for="athlete-chart-point">Explorer le parcours</label>
+          <input id="athlete-chart-point" type="range" min="0" max="0" value="0" step="1">
+          <output for="athlete-chart-point"></output>
+        </div>
+      </figure>
+    </div>
+  </section>
+
+  <section class="login-section reverse">
+    <div class="login-section-copy">
+      <span class="login-step">02 · Performance</span>
+      <h2>Maîtrise tes ascensions.</h2>
+      <p>Compare tes efforts en montée et découvre les terrains qui te correspondent.</p>
+    </div>
+    <div class="athlete-features" aria-label="Performance en montée">
+      {{ feature('VITESSE ASCENSIONNELLE', 'VAM', 'Lis ta progression verticale pendant les montées.', 'dark') }}
+      {{ feature('RELIEF', 'Pente', 'Mets ta performance en perspective avec le terrain.', 'blue') }}
+      {{ feature('PROGRESSION', 'Tes repères', 'Compare tes ascensions et retrouve tes références.', 'light') }}
+    </div>
+  </section>
+
+  <section class="login-section">
+    <div class="login-section-copy">
+      <span class="login-step">03 · Explorer</span>
+      <h2>Le détail fait la différence.</h2>
+      <p>Explore les montées de ton parcours et retrouve les indicateurs qui comptent.</p>
+    </div>
+    <div class="athlete-features" aria-label="Détails des ascensions">
+      {{ feature('SUR LE PARCOURS', 'Situer la montée', 'Repère chaque ascension dans ta sortie.', 'light') }}
+      {{ feature('LE TERRAIN', 'Distance & dénivelé', 'Comprends la longueur et le relief de chaque montée.', 'slate') }}
+      {{ feature('TON EFFORT', 'Allure, VAM & cardio', 'Retrouve tes indicateurs pour aller plus loin.', 'blue') }}
+    </div>
+  </section>
+
+  <section class="login-section reverse">
+    <div class="login-section-copy">
+      <span class="login-step">04 · Glycémie</span>
+      <h2>L’effort sous un autre angle.</h2>
+      <p>En option, relie tes mesures CGM au terrain et à ton cardio.</p>
+      <a class="login-glucose-link" href="/suivi-glycemie-sport">Découvrir la glycémie et les capteurs →</a>
+      <p class="athlete-health-notice">Analyse sportive rétrospective : elle ne remplace ni les alarmes du capteur ni les recommandations de ton équipe soignante.</p>
+    </div>
+    <div class="athlete-features" aria-label="Glycémie et sport">
+      {{ feature('EN OPTION', 'Tes mesures CGM', 'Replace la glycémie dans le contexte de ton activité.', 'blue') }}
+      {{ feature('MISE EN PERSPECTIVE', 'Terrain & cardio', 'Relie les mesures au déroulement de ton effort.', 'light') }}
+      {{ feature('CONNEXIONS', 'Tes sources', 'Dexcom, FreeStyle Libre, Nightscout et CareLink.', 'slate') }}
+    </div>
+  </section>
+
+  <section class="login-section">
+    <div class="login-section-copy">
+      <span class="login-step">05 · Planifier</span>
+      <h2>Ne laisse rien au hasard.</h2>
+      <p>Transforme ton parcours, ton historique et ton objectif en plan de course personnel.</p>
+    </div>
+    <div class="athlete-features" aria-label="Préparation de course">
+      {{ feature('TON PARCOURS', 'Course ou GPX', 'Choisis une course ou importe ton propre parcours.', 'slate') }}
+      {{ feature('TA STRATÉGIE', 'Allures & passages', 'Prépare tes repères sur les différents tronçons.', 'dark') }}
+      {{ feature('LE JOUR J', 'Ravitos & nutrition', 'Anticipe les arrêts et prépare ta stratégie nutritionnelle.', 'light') }}
+    </div>
+  </section>
+</div>

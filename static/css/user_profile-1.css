@@ -243,3 +243,91 @@
       padding-inline:8px;
     }
   }
+
+    .profile-page {
+      --profile-panel-border:#e3e8f1;
+      color:#152138;
+      font-family:"Exo 2",system-ui,sans-serif;
+    }
+    .profile-page :is(h1,h2,h3,h4,button,input,select,textarea) { font-family:inherit; }
+    .profile-page .profile-hero,
+    .profile-page .settings-panel > .card {
+      position:relative;
+      overflow:hidden;
+      padding:clamp(22px,3vw,36px) !important;
+      border:1px solid #e3e8f1 !important;
+      border-radius:16px !important;
+      background:#fff !important;
+      box-shadow:0 4px 20px rgba(21,33,56,.035);
+    }
+    .profile-page .profile-hero::after,
+    .profile-page .settings-panel > .card::after {
+      content:"";
+      position:absolute;
+      right:20px;
+      bottom:16px;
+      width:120px;
+      height:75px;
+      background:url("/static/images/rdp-triangles.png") center / contain no-repeat;
+      opacity:.045;
+      pointer-events:none;
+    }
+    .profile-page .settings-panel:nth-child(even) > .card::after { right:auto; left:20px; }
+    .profile-page .profile-hero > *,
+    .profile-page .settings-panel > .card > * { position:relative; }
+    .profile-page .profile-hero { margin:0 0 20px; }
+    .profile-page .profile-hero h1 {
+      margin:10px 0;
+      color:#152138;
+      font-size:clamp(1.9rem,3.8vw,3rem);
+      line-height:1.12;
+      letter-spacing:-.035em;
+    }
+    .profile-page .profile-hero p { margin:0; color:#64748b; line-height:1.55; }
+    .profile-page .profile-kicker { color:#4054db; font-size:.7rem; font-weight:800; letter-spacing:.09em; }
+    .profile-page .settings-shell { display:block; }
+    .profile-page .profile-layout { display:grid; gap:20px; }
+    .profile-page .settings-panel { min-width:0; scroll-margin-top:100px; }
+    .profile-page .settings-panel > .card + .card { margin-top:20px; }
+    .profile-page .settings-panel .settings-panel-title {
+      margin:10px 0;
+      color:#152138;
+      font-size:clamp(1.5rem,2.4vw,2rem);
+      line-height:1.15;
+      letter-spacing:-.035em;
+    }
+    .profile-page .settings-panel .settings-panel-intro,
+    .profile-page .profile-hint { color:#64748b; font-size:.88rem; line-height:1.6; }
+    .profile-page .profile-subtitle { margin:0 0 6px; color:#152138; font-size:1.1rem; }
+    .profile-page .profile-hint { margin:0 0 16px; }
+    .profile-page .settings-panel label:not(.dropzone-panel) { color:#344761; }
+    .profile-page .settings-panel input:not([type=checkbox]):not([type=hidden]):not([type=file]),
+    .profile-page .settings-panel select { max-width:100%; min-width:0; box-sizing:border-box; }
+    .profile-page .profile-saved { padding:12px 14px; border-radius:10px; background:#edf7ef; color:#28633b; font-size:.88rem; }
+    .profile-page .cgm-source-pill { background:#edf0ff; border-color:#dbe1fa; color:#344761; }
+    .profile-page .cgm-start-card { background:#f7f9fd; border-color:#e3e8f1; }
+    .profile-page .cgm-start-actions a:first-child { background:#4054db; border-color:#4054db; color:#fff; }
+    .profile-page .provider-accordion { margin-top:10px; border-color:#e3e8f1; scroll-margin-top:100px; }
+    .profile-page .provider-accordion summary::after { content:"+"; color:#4054db; font-size:1.3rem; }
+    .profile-page .provider-accordion[open] summary::after { content:"−"; }
+    .profile-page .provider-body { border-color:#e3e8f1; }
+    .profile-page .dropzone-panel { display:block; background:#f7f9fd; border-color:#cdd7ea; }
+    .profile-page .dropzone-panel:hover,
+    .profile-page .dropzone-panel.is-dragging,
+    .profile-page .dropzone-panel:has(+ .profile-file-input:focus-visible) { background:#edf0ff; border-color:#4054db; }
+    .profile-page .profile-file-input {
+      position:absolute;
+      width:1px;
+      height:1px;
+      padding:0;
+      overflow:hidden;
+      clip-path:inset(50%);
+    }
+    .profile-page .settings-panel .danger-card { border-color:#efd6d8 !important; background:#fffafb !important; }
+    .profile-page .danger-card p { color:#64748b; line-height:1.55; font-size:.88rem; }
+    .profile-page .plan-credits-card { border-color:#e3e8f1; border-left-color:#4054db; }
+    @media (max-width:820px) {
+      .profile-page .profile-hero, .profile-page .settings-panel > .card { padding:22px !important; }
+      .profile-page .settings-panel-actions { justify-content:stretch; }
+      .profile-page .settings-panel-actions button { width:100%; }
+    }

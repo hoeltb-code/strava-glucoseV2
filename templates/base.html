@@ -37,13 +37,15 @@
 
 
   <!-- 🎨 Typographie éditoriale et lisible -->
-  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet"/>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500;700&family=Exo+2:ital,wght@0,400..800;1,600&family=Manrope:wght@400;500;600;700;800&family=Russo+One&display=swap" rel="stylesheet"/>
 
-  <link rel="stylesheet" href="/static/css/base-1.css?v=3">
+  <link rel="stylesheet" href="/static/css/base-1.css?v=8">
 
   {% block extra_head %}{% endblock %}
   <link rel="stylesheet" href="/static/css/data-design.css?v=3">
-  <link rel="stylesheet" href="/static/css/site-refresh.css?v=1">
+  {% if not request.url.path.startswith('/ui/gps-3d-studio') %}
+  <link rel="stylesheet" href="/static/css/site-refresh.css?v=3">
+  {% endif %}
 </head>
 
 <body>
@@ -54,22 +56,29 @@
     'activities':'M3 13h4l3-8 4 15 3-7h4',
     'profile':'M20 21v-2a7 7 0 0 0-14 0v2M17 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
     'data':'M4 20V10m8 10V4m8 16v-7',
-    'admin':'M12 3 3 7v5c0 5 9 9 9 9s9-4 9-9V7Z'
+    'admin':'M12 3 3 7v5c0 5 9 9 9 9s9-4 9-9V7Z',
+    'train':'M5 17V6a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v11H5Zm0-7h14M8 20l-2 2m10-2 2 2M8 14h.01M16 14h.01'
   } %}
   <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="{{ paths[kind] }}"/></svg>
   {%- endmacro %}
   {% set session_user_id = request.session.get('user_id') %}
   {% set current_path = request.url.path %}
+  {% if current_path == '/ui/gps-3d-studio-organizer' or current_path in ['/', '/ui/login', '/ui/signup', '/ui/forgot-password', '/ui/reset-password', '/conditions-utilisation', '/aide', '/suivi-glycemie-sport', '/installer-application', '/capteurs/dexcom-one-plus', '/guides', '/courses', '/marathons', '/demo/utmb-3d', '/demo/parcours-3d'] or current_path.startswith(('/guides/', '/courses/', '/marathons/', '/aide/', '/en/help/')) %}
+    {% set visibility_label = 'Page publique' %}
+  {% elif current_path == '/ui' or current_path == '/assistance' or current_path.startswith(('/ui/user/', '/ui/gps-3d-studio', '/ui/train-rando', '/admin/')) %}
+    {% set visibility_label = 'Page privée' %}
+  {% else %}
+    {% set visibility_label = 'Accès à vérifier' %}
+  {% endif %}
   <header class="{% if session_user_id %}is-authenticated{% endif %}">
     {% set home_href = '/ui/user/' ~ session_user_id if session_user_id else '/' %}
     <div class="brand">
       <a href="{{ home_href }}">
-        <span class="brand-home">🏠</span>
-        <img class="brand-mark" src="/static/images/running-data-plan-logo.png" alt="" width="500" height="500">
-        <span class="brand-text">Running Data Plan</span>
+        <img class="brand-logo" src="/static/images/running-data-plan-logo-horizontal.png" alt="Running Data Plan" width="1263" height="177">
       </a>
     </div>
     <div class="header-actions">
+      <span class="page-visibility">{{ visibility_label }}</span>
       {% if session_user_id %}
       <nav class="primary-nav" aria-label="Navigation principale">
         <a class="nav-link home-link {% if current_path == '/ui/user/' ~ session_user_id %}is-active{% endif %}" href="/ui/user/{{ session_user_id }}">
@@ -84,7 +93,10 @@
         <a class="nav-link {% if current_path.endswith('/runner-profile') %}is-active{% endif %}" href="/ui/user/{{ session_user_id }}/runner-profile">
           {{ nav_icon("data") }}<span class="nav-label">Mes données</span>
         </a>
-        {% if session_user_id == 1 %}
+        <a class="nav-link {% if current_path.startswith('/ui/train-rando') %}is-active{% endif %}" href="/ui/train-rando">
+          {{ nav_icon("train") }}<span class="nav-label">Train &amp; Rando</span>
+        </a>
+        {% if session_user_id == 1 or (not current_path.startswith('/ui/gps-3d-studio') and session_user_id == admin_user_id|default(1)) %}
         <a class="nav-link {% if current_path == '/ui' %}is-active{% endif %}" href="/ui">
           {{ nav_icon("admin") }}<span class="nav-label">Admin</span>
         </a>
@@ -119,6 +131,7 @@
 
   {% if session_user_id %}
   <nav class="mobile-bottom-nav" aria-label="Navigation principale mobile">
+    <span class="page-visibility page-visibility-mobile">{{ visibility_label }}</span>
     <a class="{% if current_path == '/ui/user/' ~ session_user_id %}is-active{% endif %}" href="/ui/user/{{ session_user_id }}">
       {{ nav_icon("home") }}<span class="label">Accueil</span>
     </a>
@@ -131,7 +144,10 @@
     <a class="{% if current_path.endswith('/runner-profile') %}is-active{% endif %}" href="/ui/user/{{ session_user_id }}/runner-profile">
       {{ nav_icon("data") }}<span class="label">Données</span>
     </a>
-    {% if session_user_id == 1 %}
+    <a class="{% if current_path.startswith('/ui/train-rando') %}is-active{% endif %}" href="/ui/train-rando">
+      {{ nav_icon("train") }}<span class="label">Train</span>
+    </a>
+    {% if session_user_id == 1 or (not current_path.startswith('/ui/gps-3d-studio') and session_user_id == admin_user_id|default(1)) %}
     <a class="{% if current_path == '/ui' %}is-active{% endif %}" href="/ui">
       {{ nav_icon("admin") }}<span class="label">Admin</span>
     </a>

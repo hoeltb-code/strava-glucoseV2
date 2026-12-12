@@ -103,7 +103,7 @@ def strava_energy_block(summary, style="compact"):
     if not summary.get("available"):
         return ""
     coverage = summary.get("coverage_percent") or 0
-    title = f"🔥 Énergie estimée : {round(summary['kcal'])} kcal · terrain couvert {round(coverage)} %"
+    title = f"🔥 Énergie de locomotion estimée (portions analysées) : {round(summary['kcal'])} kcal · terrain couvert {round(coverage)} %"
     if style == "compact":
         return title
     lines = [title]

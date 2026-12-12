@@ -74,7 +74,42 @@
     return { factor: invalid ? 1 : moving / baseMovingSeconds, targetSeconds, invalid };
   }
 
-  const api = { create, evaluate, targetAdjustment };
+  function planReference(distances, centers, lookup, allowGeneric) {
+    const required = Object.entries(distances).filter(([, km]) => km > 0);
+    const anchors = Object.entries(centers).map(([id, grade]) => ({ grade, ...lookup(id) }))
+      .filter(node => Number.isFinite(node.pace) && node.pace > 0).sort((a, b) => a.grade - b.grade);
+    const references = {};
+    let knownTime = 0, filledTime = 0, filledDistance = 0, distance = 0;
+    for (const [id, km] of required) {
+      distance += km;
+      const observed = lookup(id);
+      if (observed.pace > 0) {
+        references[id] = observed;
+        knownTime += observed.pace * km;
+        continue;
+      }
+      const grade = centers[id];
+      const low = anchors.findLast(node => node.grade < grade);
+      const high = anchors.find(node => node.grade > grade);
+      if (!low || !high || high.grade - low.grade > 12) continue;
+      const pace = low.pace + (high.pace - low.pace) * (grade - low.grade) / (high.grade - low.grade);
+      references[id] = { pace, source: 'interpolated' };
+      filledTime += Math.max(low.pace, high.pace) * km;
+      filledDistance += km;
+    }
+    if (required.length && Object.keys(references).length === required.length
+        && filledDistance <= distance * .10 && filledTime <= knownTime / 9) return { references, generic: false };
+    if (!allowGeneric || !required.length || required.some(([id]) => !(Math.abs(centers[id]) <= 25))) return null;
+    // Relative planning weights only. The chosen finish time supplies the scale.
+    return { generic: true, references: Object.fromEntries(required.map(([id]) => {
+      const grade = centers[id];
+      const weight = grade >= 0 ? 1 + .045 * grade + .0013 * grade ** 2
+        : .90 + .0018 * (grade + 7) ** 2;
+      return [id, { pace: 360 * weight, source: 'generic' }];
+    })) };
+  }
+
+  const api = { create, evaluate, targetAdjustment, planReference };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.PaceCurve = api;
 })(globalThis);

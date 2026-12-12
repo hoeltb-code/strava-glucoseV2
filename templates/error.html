@@ -3,8 +3,11 @@
   <head>
     <meta charset="utf-8" />
     <title>{{ title }}</title>
+    <link href="https://fonts.googleapis.com/css2?family=Exo+2:wght@400;700&display=swap" rel="stylesheet" />
+    <style>body { font-family: "Exo 2", Arial, sans-serif; } .page-visibility { display:inline-block; padding:5px 9px; border:1px solid #cfd7ed; border-radius:999px; background:#f2f5fc; color:#3045b4; font-size:.7rem; }</style>
   </head>
   <body>
+    <header><span class="page-visibility">{% if request.url.path.startswith(('/ui/user/', '/ui/enrich', '/admin/')) %}Page privée{% else %}Accès à vérifier{% endif %}</span></header>
     <h1>{{ title }}</h1>
     <p>{{ message }}</p>
     <p><a href="{{ back_url }}">⬅️ Retour</a></p>

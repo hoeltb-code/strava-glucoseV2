@@ -5,7 +5,7 @@
 # - Activity: activity_type, sport, max_vam_5m/15m/30m + *_start_ts
 # - Nouvelles tables : ActivityVamPeak, ActivityZoneSlopeAgg, UserSettings, UserVamPR
 # -----------------------------------------------------------------------------
-from datetime import datetime
+from datetime import datetime, timezone
 import uuid
 
 from sqlalchemy import (
@@ -26,6 +26,10 @@ from sqlalchemy import (
 from sqlalchemy.orm import relationship
 
 from app.database import Base
+
+
+def _utcnow_naive():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 # --- User ---------------------------------------------------------
@@ -53,6 +57,8 @@ class User(Base):
     height_cm = Column(Float, nullable=True)
     weight_kg = Column(Float, nullable=True)
     is_pro = Column(Boolean, nullable=False, default=False)
+    runner_comparison_opt_in = Column(Boolean, nullable=False, default=False)
+    runner_comparison_consent_at = Column(DateTime, nullable=True)
 
     # Source CGM active canonique : abbott / dexcom / medtronic_carelink / nightscout / none
     glucose_source_active = Column(String(32), nullable=True, default=None)
@@ -77,6 +83,14 @@ class User(Base):
     # glucose_points via backref sur GlucosePoint
 
 
+class ApplicationSetting(Base):
+    __tablename__ = "application_settings"
+
+    key = Column(String(64), primary_key=True)
+    value = Column(Text, nullable=False)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
 
 class StravaToken(Base):
     __tablename__ = "strava_tokens"
@@ -89,11 +103,96 @@ class StravaToken(Base):
     access_token = Column(Text, nullable=False)
     refresh_token = Column(Text, nullable=False)
     expires_at = Column(BigInteger, nullable=False)  # timestamp Unix
+    refresh_lock_owner = Column(String(64), nullable=True)
+    refresh_lock_until = Column(DateTime, nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     user = relationship("User", back_populates="strava_tokens")
+
+
+class StravaConnectionState(Base):
+    __tablename__ = "strava_connection_states"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, unique=True, index=True)
+    athlete_id = Column(BigInteger, nullable=False, unique=True, index=True)
+    granted_scopes = Column(String(255), nullable=True)
+    connected_at = Column(DateTime, nullable=False, default=_utcnow_naive)
+    last_activity_received_at = Column(DateTime, nullable=True)
+    last_sync_success_at = Column(DateTime, nullable=True)
+    last_webhook_at = Column(DateTime, nullable=True)
+    connection_status = Column(String(32), nullable=False, default="connected")
+    refresh_failure_count = Column(Integer, nullable=False, default=0)
+    last_refresh_failure_at = Column(DateTime, nullable=True)
+    last_refresh_error = Column(String(64), nullable=True)
+    updated_at = Column(DateTime, default=_utcnow_naive, onupdate=_utcnow_naive)
+
+
+class StravaWebhookEvent(Base):
+    __tablename__ = "strava_webhook_events"
+    __table_args__ = (
+        UniqueConstraint("event_key", name="uq_strava_webhook_event_key"),
+        Index("ix_strava_webhook_status_retry", "status", "next_attempt_at"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    event_key = Column(String(64), nullable=False)
+    subscription_id = Column(Integer, nullable=False)
+    object_type = Column(String(16), nullable=False)
+    object_id = Column(BigInteger, nullable=False)
+    owner_id = Column(BigInteger, nullable=False)
+    aspect_type = Column(String(16), nullable=False)
+    event_time = Column(BigInteger, nullable=False)
+    activity_private = Column(Boolean, nullable=True)
+    athlete_authorized = Column(Boolean, nullable=True)
+    status = Column(String(16), nullable=False, default="pending")
+    attempts = Column(Integer, nullable=False, default=0)
+    next_attempt_at = Column(DateTime, nullable=True)
+    received_at = Column(DateTime, nullable=False, default=_utcnow_naive)
+    processed_at = Column(DateTime, nullable=True)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    last_error = Column(String(64), nullable=True)
+
+
+class StravaApiRequestMetric(Base):
+    __tablename__ = "strava_api_request_metrics"
+    __table_args__ = (Index("ix_strava_api_metric_occurred", "occurred_at"),)
+
+    id = Column(Integer, primary_key=True)
+    occurred_at = Column(DateTime, nullable=False, default=_utcnow_naive)
+    method = Column(String(8), nullable=False)
+    endpoint = Column(String(64), nullable=False)
+    is_write = Column(Boolean, nullable=False, default=False)
+    status_code = Column(Integer, nullable=True)
+    duration_ms = Column(Integer, nullable=False)
+    rate_limit_limit = Column(String(32), nullable=True)
+    rate_limit_usage = Column(String(32), nullable=True)
+    read_rate_limit_limit = Column(String(32), nullable=True)
+    read_rate_limit_usage = Column(String(32), nullable=True)
+    error_class = Column(String(32), nullable=True)
+
+
+class StravaCleanupRun(Base):
+    __tablename__ = "strava_cleanup_runs"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    athlete_id = Column(BigInteger, nullable=True, index=True)
+    reason = Column(String(32), nullable=True)
+    mode = Column(String(16), nullable=False, default="dry_run")
+    athletes_examined = Column(Integer, nullable=False, default=0)
+    inactive_athletes = Column(Integer, nullable=False, default=0)
+    invalid_tokens = Column(Integer, nullable=False, default=0)
+    expired_access_tokens = Column(Integer, nullable=False, default=0)
+    activities_examined = Column(Integer, nullable=False, default=0)
+    derived_records_examined = Column(Integer, nullable=False, default=0)
+    accounts_cleaned = Column(Integer, nullable=False, default=0)
+    errors = Column(Integer, nullable=False, default=0)
+    last_error = Column(String(64), nullable=True)
+    started_at = Column(DateTime, nullable=False, default=_utcnow_naive)
+    completed_at = Column(DateTime, nullable=True)
 
 
 class LibreCredentials(Base):
@@ -202,6 +301,7 @@ class Activity(Base):
 
     # NEW: type Strava brut + type normalisé
     activity_type = Column(String(50), nullable=True)   # ex: 'Run','TrailRun','Ride',...
+    activity_type_source = Column(String(32), nullable=True)
     sport = Column(String(32), nullable=True)           # ex: 'run','ride','hike',...
 
     start_date = Column(DateTime, nullable=False)
@@ -344,6 +444,9 @@ class ActivityZoneSlopeAgg(Base):
     avg_cadence_spm = Column(Float, nullable=True)
     avg_velocity_m_s = Column(Float, nullable=True)
     avg_pace_s_per_km = Column(Float, nullable=True)
+    vam_observed_seconds = Column(Float, nullable=True)
+    cadence_observed_seconds = Column(Float, nullable=True)
+    velocity_observed_seconds = Column(Float, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("activity_id", "hr_zone", "slope_band"),
@@ -409,6 +512,32 @@ class RunnerProfileMonthly(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     user = relationship("User")
+
+
+class RunnerProfileArchiveMonth(Base):
+    __tablename__ = "runner_profile_archive_months"
+    __table_args__ = (
+        UniqueConstraint("user_id", "sport", "year_month", name="uq_runner_profile_archive_month"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    sport = Column(String(32), nullable=False)
+    year_month = Column(Date, nullable=False)
+    reconstructible = Column(Boolean, nullable=False, default=False)
+    stale = Column(Boolean, nullable=False, default=False)
+
+
+class RunnerProfileActivityExclusion(Base):
+    __tablename__ = "runner_profile_activity_exclusions"
+    __table_args__ = (
+        UniqueConstraint("user_id", "strava_activity_id", name="uq_runner_profile_activity_exclusion"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    strava_activity_id = Column(BigInteger, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 
 class RunnerProfileActivityContribution(Base):
@@ -485,6 +614,11 @@ class UserSettings(Base):
 
     desc_format = Column(String(32), default="gly_first")
     desc_include_energy = Column(Boolean, default=False)
+    report_include_glucose = Column(Boolean, nullable=False, default=False)
+    glucose_report_consent_at = Column(DateTime, nullable=True)
+    report_include_terrain = Column(Boolean, default=True)
+    report_include_pace = Column(Boolean, default=True)
+    report_include_cadence = Column(Boolean, default=True)
     desc_max_lines = Column(Integer, nullable=True)
 
     user = relationship("User", back_populates="settings")
@@ -499,6 +633,7 @@ class UserVamPR(Base):
     window_min = Column(Integer, nullable=False)         # 5, 15, 30
     vam_m_per_h = Column(Float, nullable=False)
     activity_id = Column(Integer, ForeignKey("activities.id"), nullable=True, index=True)
+    source_strava_activity_id = Column(BigInteger, nullable=True)
     start_ts = Column(DateTime, nullable=True)
     updated_at = Column(DateTime, default=datetime.utcnow)
 
@@ -507,6 +642,22 @@ class UserVamPR(Base):
     )
 
     user = relationship("User", back_populates="vam_prs")
+
+
+class UserVamArchivedPeak(Base):
+    __tablename__ = "user_vam_archived_peaks"
+    __table_args__ = (
+        UniqueConstraint("user_id", "source_activity_id", "sport", "window_min", name="uq_user_vam_archived_peak"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    source_activity_id = Column(BigInteger, nullable=False)
+    sport = Column(String(32), nullable=False)
+    window_min = Column(Integer, nullable=False)
+    vam_m_per_h = Column(Float, nullable=False)
+    start_ts = Column(DateTime, nullable=True)
+    method = Column(String(32), nullable=False)
 
 
 class GlucosePoint(Base):
@@ -540,6 +691,7 @@ class ActivityEnrichmentJob(Base):
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     strava_activity_id = Column(BigInteger, nullable=False, index=True)
+    strava_report_suppressed = Column(Boolean, nullable=False, default=False)
 
     status = Column(String(32), nullable=False, default="pending")
     trigger_source = Column(String(32), nullable=True)
@@ -582,6 +734,15 @@ class PasswordResetToken(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
     user = relationship("User")
+
+
+class AuthRateLimitBucket(Base):
+    __tablename__ = "auth_rate_limit_buckets"
+
+    key = Column(String(64), primary_key=True)
+    failure_count = Column(Integer, nullable=False, default=0)
+    window_started_at = Column(DateTime, nullable=False)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
 class CoursePlanDownload(Base):
@@ -647,6 +808,24 @@ class PlanPaymentAttempt(Base):
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     user = relationship("User")
+
+
+class AnonymizedPaymentRecord(Base):
+    """Accounting details retained after the owning account is erased."""
+
+    __tablename__ = "anonymized_payment_records"
+
+    id = Column(Integer, primary_key=True, index=True)
+    source_attempt_id = Column(Integer, nullable=False, unique=True, index=True)
+    course_name = Column(String(160), nullable=False)
+    amount_cents = Column(Integer, nullable=False)
+    currency = Column(String(3), nullable=False)
+    status = Column(String(32), nullable=False)
+    stripe_checkout_session_id = Column(String(255), nullable=True)
+    stripe_payment_intent_id = Column(String(255), nullable=True)
+    payment_confirmation_sent_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, nullable=False)
+    updated_at = Column(DateTime, nullable=False)
 
 
 class PlanCreditWallet(Base):

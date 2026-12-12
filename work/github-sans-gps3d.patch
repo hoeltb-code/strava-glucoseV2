@@ -1,0 +1,1601 @@
+diff --git a/.env.example b/.env.example
+--- a/.env.example
++++ b/.env.example
+@@ -1,5 +1,9 @@
+ # --- FastAPI secret key ---
+ SECRET_KEY=changeme
++
++# 0 en local pour ne lancer aucun polling/worker automatique.
++# Conserver 1 sur l'instance de production.
++ENABLE_BACKGROUND_WORKERS=0
+ 
+ # --- Base de données (local par défaut) ---
+ DATABASE_URL=sqlite:///./strava_glucose.db
+@@ -49,3 +53,6 @@
+ 
+ # --- Time zone ---
+ TZ=Europe/Paris
++
++# Plan de course : aperçu ouvert, vente contrôlée séparément
++PLAN_BUILDER_ENABLED=true
+diff --git a/app/logic.py b/app/logic.py
+--- a/app/logic.py
++++ b/app/logic.py
+@@ -1177,6 +1177,19 @@
+     t1 = getattr(current, "elapsed_time", None)
+     if t0 is None or t1 is None:
+         return False
++    # NaN comparisons otherwise pass all bounds checks and poison aggregates.
++    for point in (previous, current):
++        for field in ("elapsed_time", "distance", "altitude", "velocity"):
++            value = getattr(point, field, None)
++            if value is not None:
++                try:
++                    if not math.isfinite(float(value)):
++                        return False
++                except (TypeError, ValueError, OverflowError):
++                    return False
++        velocity = getattr(point, "velocity", None)
++        if running and velocity is not None and not 0 <= float(velocity) <= MAX_RUNNING_STREAM_SPEED_M_S:
++            return False
+     dt_sec = float(t1) - float(t0)
+     if dt_sec <= 0 or dt_sec > MAX_CONTINUOUS_STREAM_GAP_SEC:
+         return False
+@@ -3033,6 +3046,34 @@
+         models.RunnerProfileActivityContribution.strava_activity_id == strava_activity_id,
+     ).delete()
+     db.flush()
++
++
++def remove_archived_activity_contributions(
++    db: Session, *, user_id: int, strava_activity_id: int,
++) -> None:
++    """Remove an activity from the performance profile even after raw-data retention.
++
++    Rebuild every affected cache; the caller owns the transaction. Repeated
++    webhook deliveries are harmless and other athletes' contributions stay intact.
++    """
++    groups = _activity_contribution_months(db, user_id, strava_activity_id)
++    _delete_activity_contributions(db, user_id=user_id, strava_activity_id=strava_activity_id)
++    for sport, month in groups:
++        rebuild_runner_profile_month_from_contributions(db, user_id=user_id, sport=sport, month=month)
++
++
++def _activity_contribution_months(db: Session, user_id: int, strava_activity_id: int) -> set:
++    rows = db.query(
++        models.RunnerProfileActivityContribution.sport,
++        models.RunnerProfileActivityContribution.activity_start_date,
++    ).filter(
++        models.RunnerProfileActivityContribution.user_id == user_id,
++        models.RunnerProfileActivityContribution.strava_activity_id == strava_activity_id,
++    ).distinct().all()
++    return {
++        (canonicalize_sport_label(sport), _month_floor_date(_safe_dt(start)))
++        for sport, start in rows if start is not None
++    }
+ 
+ 
+ def _add_activity_contribution(
+@@ -4602,6 +4643,7 @@
+         activity.user_id, activity.id, sport, month,
+     )
+ 
++    previous_groups = _activity_contribution_months(db, activity.user_id, activity.strava_activity_id)
+     rebuild_activity_contributions(
+         db,
+         activity=activity,
+@@ -4613,6 +4655,11 @@
+         sport=sport,
+         month=month,
+     )
++    # A corrected activity date or sport must also invalidate its previous cache.
++    for previous_sport, previous_month in previous_groups - {(sport, month)}:
++        rebuild_runner_profile_month_from_contributions(
++            db, user_id=activity.user_id, sport=previous_sport, month=previous_month,
++        )
+     db.commit()
+     logger.info(
+         "[RPM] Maj profils mensuels OK user_id=%s activity_id=%s sport=%s month=%s",
+@@ -4756,7 +4803,7 @@
+ 
+     if rebuild_month_cache and month is not None:
+         month_start, month_end = _month_bounds(month)
+-        _delete_activity_contributions(
++        remove_archived_activity_contributions(
+             db,
+             user_id=activity.user_id,
+             strava_activity_id=strava_activity_id,
+diff --git a/app/main.py b/app/main.py
+--- a/app/main.py
++++ b/app/main.py
+@@ -2545,7 +2545,7 @@
+     "strava_update_error",
+     "activity_busy",
+ }
+-PLAN_BUILDER_ENABLED = False
++PLAN_BUILDER_ENABLED = settings.PLAN_BUILDER_ENABLED
+ 
+ class CachedStaticFiles(StaticFiles):
+     """Conserve les assets locaux dans le navigateur et le CDN pendant 24 h."""
+@@ -2819,6 +2819,9 @@
+ 
+ 
+ def _maybe_refresh_glucose_for_page_view(db, user: User, *, page_name: str) -> None:
++    if not settings.ENABLE_BACKGROUND_WORKERS:
++        print(f"[LOCAL] Refresh glucose automatique désactivé pour {page_name} (user={user.id}).")
++        return
+     record_glucose_page_view(user.id, page_name)
+     with PAGE_VIEW_REFRESH_LOCK:
+         if user.id in PAGE_VIEW_REFRESH_USERS:
+@@ -2846,6 +2849,9 @@
+     # 1) Créer les tables si elles n'existent pas (dont glucose_points)
+     init_db()
+     print("[DB] Tables vérifiées/créées.")
++    if not settings.ENABLE_BACKGROUND_WORKERS:
++        print("[LOCAL] Workers automatiques désactivés (CGM, maintenance, rétention, enrichissement).")
++        return
+     threading.Thread(target=maintenance_loop, daemon=True).start()
+     # 2) Démarrer le polling CGM dans un thread séparé
+     t = threading.Thread(target=run_polling_loop, daemon=True)
+@@ -6776,20 +6782,18 @@
+     try:
+         existing = db.query(User).filter(User.email == email).first()
+         if existing:
+-            html = """
+-            <html>
+-              <head>
+-                <meta charset="utf-8">
+-                <title>Création de compte - Erreur</title>
+-              </head>
+-              <body>
+-                <h1>Créer un compte</h1>
+-                <p style="color:red;">Un utilisateur avec cet email existe déjà.</p>
+-                <a href="/ui/signup">Réessayer</a> · <a href="/ui/login">Se connecter</a>
+-              </body>
+-            </html>
+-            """
+-            return HTMLResponse(content=html, status_code=400)
++            return templates.TemplateResponse(
++                "signup.html",
++                {
++                    "request": request,
++                    "signup_error": True,
++                    "form_values": {
++                        "email": email, "first_name": first_name,
++                        "last_name": last_name, "location": location,
++                    },
++                },
++                status_code=400,
++            )
+ 
+         password_hash = pwd_context.hash(password)
+         user = User(
+@@ -7881,6 +7885,8 @@
+         return guard
+     if not PLAN_BUILDER_ENABLED:
+         raise HTTPException(status_code=404, detail="Plan de course temporairement indisponible.")
++    if not _payment_pilot_allowed(user_id):
++        raise HTTPException(status_code=503, detail="La vente et la livraison des plans ne sont pas encore ouvertes pour ce compte. Ton aperçu reste disponible.")
+     user = db.query(User).filter(User.id == user_id).first()
+     if not user or not user.email:
+         raise HTTPException(status_code=404, detail="Adresse e-mail du compte introuvable.")
+@@ -9548,7 +9554,12 @@
+         return guard
+     dashboard_started_at = time.perf_counter()
+ 
+-    plan_builder_enabled = PLAN_BUILDER_ENABLED
++    plan_builder_enabled = PLAN_BUILDER_ENABLED and (
++        request.query_params.get("view") == "plan"
++        or request.query_params.get("mode") == "custom"
++        or bool(request.query_params.get("plan"))
++        or bool(request.query_params.get("payment_plan"))
++    )
+     custom_course_mode = plan_builder_enabled and request.query_params.get("mode") == "custom"
+ 
+     db = SessionLocal()
+@@ -10328,6 +10339,12 @@
+     # ---------------------------
+     # 🧠 Envoi au template
+     # ---------------------------
++    daily_glucose_summary = summarize_glucose(daily_glucose_chart, daily_glucose_day_start, daily_glucose_day_end)
++    daily_glucose_sparkline = sparkline([
++        {"x":point["x"], "y":point["y"]}
++        for point in glucose_chart_series(daily_glucose_chart, daily_glucose_day_start, daily_glucose_day_end)
++    ], glucose=True, height=100) if daily_glucose_chart else None
++
+     response = templates.TemplateResponse(
+         "user_dashboard.html",
+         {
+@@ -10363,6 +10380,9 @@
+             "dashboard_warning": dashboard_warning,
+             "custom_course_mode": custom_course_mode,
+             "plan_builder_enabled": plan_builder_enabled,
++            "plan_builder_available": PLAN_BUILDER_ENABLED,
++            "daily_glucose_summary": daily_glucose_summary,
++            "daily_glucose_sparkline": daily_glucose_sparkline,
+             "runner_identity": runner_identity,
+             "plan_payment_test_enabled": _payment_pilot_allowed(user_id),
+             "plan_credits": plan_credits,
+diff --git a/app/routers/webhooks.py b/app/routers/webhooks.py
+--- a/app/routers/webhooks.py
++++ b/app/routers/webhooks.py
+@@ -75,7 +75,7 @@
+         print(f"➡️ Webhook mappé sur user_id={user_id} (athlete_id={athlete_id})")
+ 
+         if aspect_type == "delete":
+-            from app.logic import delete_activity_live_data
++            from app.logic import delete_activity_live_data, remove_archived_activity_contributions
+ 
+             activity = (
+                 db.query(Activity)
+@@ -87,6 +87,10 @@
+             )
+             if activity:
+                 delete_activity_live_data(db, activity=activity, rebuild_month_cache=True)
++            else:
++                remove_archived_activity_contributions(
++                    db, user_id=user_id, strava_activity_id=int(activity_id),
++                )
+             db.query(ActivityEnrichmentJob).filter(
+                 ActivityEnrichmentJob.user_id == user_id,
+                 ActivityEnrichmentJob.strava_activity_id == int(activity_id),
+diff --git a/app/settings.py b/app/settings.py
+--- a/app/settings.py
++++ b/app/settings.py
+@@ -44,6 +44,8 @@
+     # === SÉCURITÉ / AUTRES ===
+     SECRET_KEY: str = Field(...)
+     TZ: str | None = "Europe/Paris"
++    # Désactive les boucles et threads automatiques sur une instance locale.
++    ENABLE_BACKGROUND_WORKERS: bool = Field(default=True)
+ 
+     # === SMTP / Email ===
+     SMTP_HOST: str | None = Field(default=None)
+@@ -64,6 +66,7 @@
+     # === PAIEMENTS STRIPE (désactivés par défaut) ===
+     STRIPE_SECRET_KEY: str | None = Field(default=None)
+     STRIPE_WEBHOOK_SECRET: str | None = Field(default=None)
++    PLAN_BUILDER_ENABLED: bool = Field(default=True)
+     PLAN_PAYMENTS_ENABLED: bool = Field(default=False)
+     PLAN_PAYMENT_TEST_USER_ID: int | None = Field(default=None)
+     PLAN_ADMIN_EMAIL: str | None = Field(default=None)
+diff --git a/static/css/base-1.css b/static/css/base-1.css
+--- a/static/css/base-1.css
++++ b/static/css/base-1.css
+@@ -598,4 +598,8 @@
+     .leaflet-control {
+       z-index: 0 !important;
+     }
+-  
+\ No newline at end of file
++
++/* Shared navigation glyphs and keyboard access. */
++.nav-icon { width:18px; height:18px; flex:none; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
++.skip-link { position:fixed; left:16px; top:-80px; z-index:2000; padding:12px 18px; background:#17243b; color:white; border-radius:10px; }
++.skip-link:focus { top:12px; color:white; }
+diff --git a/templates/base.html b/templates/base.html
+--- a/templates/base.html
++++ b/templates/base.html
+@@ -39,13 +39,25 @@
+   <!-- 🎨 Typographie éditoriale et lisible -->
+   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet"/>
+ 
+-  <link rel="stylesheet" href="/static/css/base-1.css?v=2">
++  <link rel="stylesheet" href="/static/css/base-1.css?v=3">
+ 
+   {% block extra_head %}{% endblock %}
+   <link rel="stylesheet" href="/static/css/data-design.css?v=3">
++  <link rel="stylesheet" href="/static/css/site-refresh.css?v=1">
+ </head>
+ 
+ <body>
++  <a class="skip-link" href="#main-content">Aller au contenu</a>
++  {% macro nav_icon(kind) -%}
++  {% set paths = {
++    'home':'M3 10 12 3l9 7M5 9v12h5v-7h4v7h5V9',
++    'activities':'M3 13h4l3-8 4 15 3-7h4',
++    'profile':'M20 21v-2a7 7 0 0 0-14 0v2M17 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
++    'data':'M4 20V10m8 10V4m8 16v-7',
++    'admin':'M12 3 3 7v5c0 5 9 9 9 9s9-4 9-9V7Z'
++  } %}
++  <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="{{ paths[kind] }}"/></svg>
++  {%- endmacro %}
+   {% set session_user_id = request.session.get('user_id') %}
+   {% set current_path = request.url.path %}
+   <header class="{% if session_user_id %}is-authenticated{% endif %}">
+@@ -61,20 +73,20 @@
+       {% if session_user_id %}
+       <nav class="primary-nav" aria-label="Navigation principale">
+         <a class="nav-link home-link {% if current_path == '/ui/user/' ~ session_user_id %}is-active{% endif %}" href="/ui/user/{{ session_user_id }}">
+-          <span class="nav-label">Accueil</span>
++          {{ nav_icon("home") }}<span class="nav-label">Accueil</span>
+         </a>
+         <a class="nav-link {% if '/activities' in current_path or '/activity/' in current_path %}is-active{% endif %}" href="/ui/user/{{ session_user_id }}/activities">
+-          <span class="nav-label">Activités</span>
++          {{ nav_icon("activities") }}<span class="nav-label">Activités</span>
+         </a>
+         <a class="nav-link {% if current_path.endswith('/profile') and not current_path.endswith('/runner-profile') %}is-active{% endif %}" href="/ui/user/{{ session_user_id }}/profile">
+-          <span class="nav-label">Compte</span>
++          {{ nav_icon("profile") }}<span class="nav-label">Compte</span>
+         </a>
+         <a class="nav-link {% if current_path.endswith('/runner-profile') %}is-active{% endif %}" href="/ui/user/{{ session_user_id }}/runner-profile">
+-          <span class="nav-label">Mes données</span>
++          {{ nav_icon("data") }}<span class="nav-label">Mes données</span>
+         </a>
+         {% if session_user_id == 1 %}
+         <a class="nav-link {% if current_path == '/ui' %}is-active{% endif %}" href="/ui">
+-          <span class="nav-label">Admin</span>
++          {{ nav_icon("admin") }}<span class="nav-label">Admin</span>
+         </a>
+         {% endif %}
+       </nav>
+@@ -85,7 +97,7 @@
+     </div>
+   </header>
+ 
+-  <div class="container">
++  <div class="container" id="main-content" tabindex="-1">
+     {% block content %}{% endblock %}
+   </div>
+ 
+@@ -108,20 +120,20 @@
+   {% if session_user_id %}
+   <nav class="mobile-bottom-nav" aria-label="Navigation principale mobile">
+     <a class="{% if current_path == '/ui/user/' ~ session_user_id %}is-active{% endif %}" href="/ui/user/{{ session_user_id }}">
+-      <span class="label">Accueil</span>
++      {{ nav_icon("home") }}<span class="label">Accueil</span>
+     </a>
+     <a class="{% if '/activities' in current_path or '/activity/' in current_path %}is-active{% endif %}" href="/ui/user/{{ session_user_id }}/activities">
+-      <span class="label">Sorties</span>
++      {{ nav_icon("activities") }}<span class="label">Sorties</span>
+     </a>
+     <a class="{% if current_path.endswith('/profile') and not current_path.endswith('/runner-profile') %}is-active{% endif %}" href="/ui/user/{{ session_user_id }}/profile">
+-      <span class="label">Compte</span>
++      {{ nav_icon("profile") }}<span class="label">Compte</span>
+     </a>
+     <a class="{% if current_path.endswith('/runner-profile') %}is-active{% endif %}" href="/ui/user/{{ session_user_id }}/runner-profile">
+-      <span class="label">Data</span>
++      {{ nav_icon("data") }}<span class="label">Données</span>
+     </a>
+     {% if session_user_id == 1 %}
+     <a class="{% if current_path == '/ui' %}is-active{% endif %}" href="/ui">
+-      <span class="label">Admin</span>
++      {{ nav_icon("admin") }}<span class="label">Admin</span>
+     </a>
+     {% endif %}
+   </nav>
+diff --git a/templates/runner_profile.html b/templates/runner_profile.html
+--- a/templates/runner_profile.html
++++ b/templates/runner_profile.html
+@@ -42,7 +42,7 @@
+           {{ user.email }}
+         {% endif %}
+       </div>
+-      <div class="runner-topbar-subtitle">Profil coureur · id={{ user.id }}</div>
++      <div class="runner-topbar-subtitle">Tes repères de performance</div>
+     </div>
+   </div>
+ 
+diff --git a/templates/signup.html b/templates/signup.html
+--- a/templates/signup.html
++++ b/templates/signup.html
+@@ -1,81 +1,91 @@
+ {% extends "base.html" %}
+ {% block title %}Créer un compte · Running Data Plan{% endblock %}
++{% block extra_head %}<link rel="stylesheet" href="/static/css/signup.css?v=1">{% endblock %}
+ 
+ {% block content %}
+-<div style="
+-  display: flex;
+-  justify-content: center;
+-  align-items: center;
+-  min-height: 80vh;
+-">
+-  <div class="card" style="
+-    max-width: 450px;
+-    width: 100%;
+-    padding: 28px;
+-    border-radius: 12px;
+-    background: white;
+-    box-shadow: 0 4px 10px rgba(0,0,0,0.1);
+-  ">
+-    <h1 style="text-align:center; font-size:1.6rem; margin-bottom:1rem; color:#111827;">
+-      🧾 Créer un compte
+-    </h1>
++{% set values = form_values|default({}) %}
++<section class="signup-page" aria-labelledby="signup-title">
++  <div class="signup-intro">
++    <a class="signup-back" href="/">← Retour au site</a>
++    <p class="signup-eyebrow">Chaque sortie compte</p>
++    <h1 id="signup-title">Tes sorties.<br>De nouveaux repères.</h1>
++    <p class="signup-lead">Comprends ton effort, découvre ton profil et prépare tes prochaines courses.</p>
++    <div class="signup-illustration" aria-hidden="true">
++      <svg viewBox="0 0 460 230" fill="none">
++        <circle cx="365" cy="52" r="31" fill="#e1ec9a"/>
++        <path d="M0 164Q65 78 126 123T258 98T460 128V230H0Z" fill="#d7e9e4"/>
++        <path d="M0 195Q60 134 133 163T290 145T460 180V230H0Z" fill="#b9d7cf"/>
++        <path d="M-10 130Q66 28 145 91T292 65T470 104M-10 112Q66 10 145 73T292 47T470 86" stroke="#fff" stroke-width="1.5"/>
++        <path d="M28 164C85 162 91 88 149 102S228 184 291 127 370 85 431 110" stroke="white" stroke-width="13" stroke-linecap="round"/>
++        <path d="M28 164C85 162 91 88 149 102S228 184 291 127 370 85 431 110" stroke="#4259d8" stroke-width="4" stroke-linecap="round"/>
++        <g fill="#4259d8" stroke="white" stroke-width="3"><circle cx="28" cy="164" r="7"/><circle cx="149" cy="102" r="7"/><circle cx="291" cy="127" r="7"/><circle cx="431" cy="110" r="7"/></g>
++      </svg>
++      <span>Du terrain aux repères</span>
++    </div>
++    <ul class="signup-benefits">
++      <li><span aria-hidden="true">01</span><div><strong>Connecte tes sorties</strong><small>Strava ou import de fichiers après l’inscription.</small></div></li>
++      <li><span aria-hidden="true">02</span><div><strong>Explore tes données</strong><small>Terrain, allures, cardio et glycémie si tu la suis.</small></div></li>
++      <li><span aria-hidden="true">03</span><div><strong>Prépare tes courses</strong><small>Avec tes repères ou un chrono cible.</small></div></li>
++    </ul>
++  </div>
+ 
+-    <form method="post" action="/ui/signup" style="display:flex; flex-direction:column; gap:14px;">
+-      <div>
+-        <label for="first_name" style="font-weight:500; color:#374151;">Prénom</label>
+-        <input type="text" id="first_name" name="first_name" placeholder="Ex : Benoît"
+-               style="width:100%; padding:8px 10px; border:1px solid #d1d5db; border-radius:6px; margin-top:4px;">
++  <div class="signup-card">
++    <div class="signup-card-heading">
++      <p class="signup-eyebrow">Bienvenue sur Running Data Plan</p>
++      <h2>Crée ton compte</h2>
++      <p>Déjà inscrit ? <a href="/ui/login">Se connecter →</a></p>
++    </div>
++    {% if signup_error %}
++    <div class="signup-error" id="signup-email-error" role="alert">
++      <strong>Cette adresse est déjà utilisée.</strong>
++      <span>Connecte-toi ou utilise une autre adresse e-mail.</span>
++      <a href="/ui/forgot-password">Mot de passe oublié ?</a>
++    </div>
++    {% endif %}
++    <form class="signup-form" method="post" action="/ui/signup">
++      <div class="signup-field">
++        <label for="first_name">Prénom <span>facultatif</span></label>
++        <input type="text" id="first_name" name="first_name" autocomplete="given-name" placeholder="Ton prénom" value="{{ values.get('first_name', '') }}">
+       </div>
+-
+-      <div>
+-        <label for="last_name" style="font-weight:500; color:#374151;">Nom</label>
+-        <input type="text" id="last_name" name="last_name" placeholder="Ex : Dupont"
+-               style="width:100%; padding:8px 10px; border:1px solid #d1d5db; border-radius:6px; margin-top:4px;">
++      <div class="signup-field">
++        <label for="email">Adresse e-mail</label>
++        <input type="email" id="email" name="email" autocomplete="email" inputmode="email" autocapitalize="none" spellcheck="false" placeholder="toi@exemple.fr" required value="{{ values.get('email', '') }}" {% if signup_error %}aria-invalid="true" aria-describedby="signup-email-error" autofocus{% endif %}>
+       </div>
+-
+-      <div>
+-        <label for="location" style="font-weight:500; color:#374151;">Localisation</label>
+-        <input type="text" id="location" name="location" placeholder="Ex : Annecy, France"
+-               style="width:100%; padding:8px 10px; border:1px solid #d1d5db; border-radius:6px; margin-top:4px;">
++      <div class="signup-field">
++        <label for="password">Mot de passe</label>
++        <div class="signup-password">
++          <input type="password" id="password" name="password" autocomplete="new-password" required spellcheck="false" aria-describedby="signup-password-help">
++          <button type="button" id="signup-password-toggle" aria-controls="password" aria-pressed="false" hidden>Afficher</button>
++        </div>
++        <p class="signup-field-help" id="signup-password-help">Choisis un mot de passe unique pour ce compte.</p>
+       </div>
+-
+-      <div>
+-        <label for="email" style="font-weight:500; color:#374151;">Email</label>
+-        <input type="email" id="email" name="email" required
+-               style="width:100%; padding:8px 10px; border:1px solid #d1d5db; border-radius:6px; margin-top:4px;">
+-      </div>
+-
+-      <div>
+-        <label for="password" style="font-weight:500; color:#374151;">Mot de passe</label>
+-        <input type="password" id="password" name="password" required
+-               style="width:100%; padding:8px 10px; border:1px solid #d1d5db; border-radius:6px; margin-top:4px;">
+-        <label class="password-toggle">
+-          <input type="checkbox" onchange="togglePasswordField('password', this)">
+-          Afficher le mot de passe
+-        </label>
+-      </div>
+-
+-      <button type="submit"
+-              style="background:#0d6efd; color:white; border:none; border-radius:6px; padding:10px 0; font-weight:500; cursor:pointer;">
+-        Créer le compte
+-      </button>
++      <details class="signup-optional" {% if values.get('last_name') or values.get('location') %}open{% endif %}>
++        <summary>Compléter mon profil <span>facultatif</span></summary>
++        <div class="signup-optional-fields">
++          <div class="signup-field"><label for="last_name">Nom</label><input type="text" id="last_name" name="last_name" autocomplete="family-name" value="{{ values.get('last_name', '') }}"></div>
++          <div class="signup-field"><label for="location">Ville</label><input type="text" id="location" name="location" autocomplete="address-level2" placeholder="Ex. Annecy" value="{{ values.get('location', '') }}"></div>
++        </div>
++      </details>
++      <button class="signup-submit" type="submit">Créer mon compte <span aria-hidden="true">→</span></button>
++      <p class="signup-next">Tu pourras connecter Strava et ton capteur ensuite.<br>Aucun capteur de glycémie n’est nécessaire pour commencer.</p>
+     </form>
+-
+-    <div style="margin-top:1.5rem; text-align:center; font-size:0.9rem; color:#4b5563;">
+-      Déjà un compte ? 
+-      <a href="/ui/login" style="color:#0d6efd; text-decoration:none;">Se connecter</a><br>
+-      <a href="/ui/login" style="color:#0d6efd; text-decoration:none;">Retour à l'accueil</a>
+-    </div>
++    <p class="signup-terms"><a href="/conditions-utilisation">Conditions d’utilisation et gestion des données</a></p>
+   </div>
+-</div>
++</section>
+ {% endblock %}
+ 
+ {% block extra_js %}
+-  <script>
+-    function togglePasswordField(id, checkbox) {
+-      const input = document.getElementById(id);
+-      if (!input) return;
+-      input.type = checkbox.checked ? 'text' : 'password';
+-    }
+-  </script>
++<script>
++  (() => {
++    const input = document.getElementById('password');
++    const button = document.getElementById('signup-password-toggle');
++    button.hidden = false;
++    button.addEventListener('click', () => {
++      const visible = input.type === 'password';
++      input.type = visible ? 'text' : 'password';
++      button.textContent = visible ? 'Masquer' : 'Afficher';
++      button.setAttribute('aria-pressed', String(visible));
++    });
++  })();
++</script>
+ {% endblock %}
+diff --git a/templates/user_activities.html b/templates/user_activities.html
+--- a/templates/user_activities.html
++++ b/templates/user_activities.html
+@@ -7,9 +7,9 @@
+ <div class="activities-page">
+ {% set runner_name=user.first_name or user.email.split('@')[0] %}
+ <section class="activities-hero"><span class="activities-kicker">Historique d’entraînement</span><h1>Tes sorties. Tes données.</h1><p>{{ runner_name }}, ouvre une sortie pour explorer son terrain, son cardio et sa glycémie.</p></section>
+-<section class="activities-summary" aria-label="Synthèse des activités"><article class="activities-summary-item"><span class="activities-summary-label">Historique</span><strong class="activities-summary-value">{{ pagination.total }}</strong><span class="activities-summary-note">activité{% if pagination.total != 1 %}s{% endif %} enregistrée{% if pagination.total != 1 %}s{% endif %}</span></article><article class="activities-summary-item" style="--summary-color:#17243e"><span class="activities-summary-label">Affichées</span><strong class="activities-summary-value">{{ activities|length }}</strong><span class="activities-summary-note">sorties sur cette page</span></article><article class="activities-summary-item" style="--summary-color:#e5a13c"><span class="activities-summary-label">Dernière distance</span><strong class="activities-summary-value">{% if activities and activities[0].distance_km is not none %}{{ '%.1f'|format(activities[0].distance_km) }} km{% else %}—{% endif %}</strong><span class="activities-summary-note">activité la plus récente</span></article></section>
++<section class="activities-summary" aria-label="Synthèse des activités"><article class="activities-summary-item"><span class="activities-summary-label">Historique</span><strong class="activities-summary-value">{{ pagination.total }}</strong><span class="activities-summary-note">activité{% if pagination.total != 1 %}s{% endif %} enregistrée{% if pagination.total != 1 %}s{% endif %}</span></article><article class="activities-summary-item" style="--summary-color:#17243e"><span class="activities-summary-label">Affichées</span><strong class="activities-summary-value">{{ activities|length }}</strong><span class="activities-summary-note">sortie{% if activities|length != 1 %}s{% endif %} sur cette page</span></article><article class="activities-summary-item" style="--summary-color:#e5a13c"><span class="activities-summary-label">Dernière distance</span><strong class="activities-summary-value">{% if activities and activities[0].distance_km is not none %}{{ '%.1f'|format(activities[0].distance_km) }} km{% else %}—{% endif %}</strong><span class="activities-summary-note">activité la plus récente</span></article></section>
+ <div class="activities-toolbar"><div><h2>Dernières activités</h2><span class="muted">{{ pagination.start_index }}–{{ pagination.end_index }} sur {{ pagination.total }}</span></div><nav class="activities-pagination" aria-label="Pagination des activités">{% if pagination.has_prev %}<a href="{{ pagination.prev_url }}">← Précédentes</a>{% endif %}<span class="activities-page-number">Page {{ pagination.page }}</span>{% if pagination.has_next %}<a href="{{ pagination.next_url }}">Suivantes →</a>{% endif %}</nav></div>
+-{% if activities %}<div class="activities-list">{% for row in activities %}<article class="activity-row"><div class="activity-main"><span class="activity-type">{{ (row.sport or 'activité')|replace('_',' ') }}</span><a class="activity-title" href="/ui/user/{{ user.id }}/activity/{{ row.id }}">{{ row.name }}</a><span class="activity-date">{{ row.start_label }}</span></div><div class="activity-stat"><span class="activity-stat-label">Distance</span><strong>{% if row.distance_km is not none %}{{ '%.1f'|format(row.distance_km) }} km{% else %}—{% endif %}</strong></div><div class="activity-stat"><span class="activity-stat-label">Dénivelé +</span><strong>{% if row.elevation_gain_m is not none %}+{{ row.elevation_gain_m|round|int }} m{% else %}—{% endif %}</strong></div><div class="activity-stat"><span class="activity-stat-label">Dénivelé −</span><strong>{% if row.elevation_loss_m is not none %}−{{ row.elevation_loss_m|round|int }} m{% else %}—{% endif %}</strong></div><div class="activity-stat"><span class="activity-stat-label">Durée</span><strong>{{ row.duration_str or '—' }}</strong></div><div class="activity-sparklines"><div class="activity-sparkline"><span class="activity-sparkline-label">Relief</span>{% if row.altitude_profile %}<svg viewBox="0 0 {{ row.altitude_profile.width }} {{ row.altitude_profile.height }}" role="img" aria-label="Profil altimétrique simplifié"><path d="{{ row.altitude_profile.area }}" fill="#fff1cf"></path><path d="{{ row.altitude_profile.line }}" fill="none" stroke="#17243e" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></path></svg>{% else %}<span class="activity-sparkline-empty">Profil indisponible</span>{% endif %}</div><div class="activity-sparkline"><span class="activity-sparkline-label">Glycémie</span>{% if row.glucose_profile %}<svg viewBox="0 0 {{ row.glucose_profile.width }} {{ row.glucose_profile.height }}" role="img" aria-label="Courbe glycémique simplifiée"><rect x="0" y="{{ row.glucose_profile.range_top }}" width="{{ row.glucose_profile.width }}" height="{{ row.glucose_profile.range_height }}" rx="4" fill="#e9f4ef"></rect><path d="{{ row.glucose_profile.line }}" fill="none" stroke="#54784f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></path></svg>{% else %}<span class="activity-sparkline-empty">Aucune donnée</span>{% endif %}</div></div><div class="activity-indicators">
++{% if activities %}<div class="activities-list">{% for row in activities %}<article class="activity-row"><div class="activity-main"><span class="activity-type">{{ {'run':'Course à pied','trail':'Trail','ride':'Vélo','walk':'Marche','hike':'Randonnée'}.get(row.sport, (row.sport or 'Activité')|replace('_',' ')) }}</span><a class="activity-title" href="/ui/user/{{ user.id }}/activity/{{ row.id }}">{{ row.name }}</a><span class="activity-date">{{ row.start_label }}</span></div><div class="activity-stat"><span class="activity-stat-label">Distance</span><strong>{% if row.distance_km is not none %}{{ '%.1f'|format(row.distance_km) }} km{% else %}—{% endif %}</strong></div><div class="activity-stat"><span class="activity-stat-label">Dénivelé +</span><strong>{% if row.elevation_gain_m is not none %}+{{ row.elevation_gain_m|round|int }} m{% else %}—{% endif %}</strong></div><div class="activity-stat"><span class="activity-stat-label">Dénivelé −</span><strong>{% if row.elevation_loss_m is not none %}−{{ row.elevation_loss_m|round|int }} m{% else %}—{% endif %}</strong></div><div class="activity-stat"><span class="activity-stat-label">Durée</span><strong>{{ row.duration_str or '—' }}</strong></div><div class="activity-sparklines"><div class="activity-sparkline"><span class="activity-sparkline-label">Relief</span>{% if row.altitude_profile %}<svg viewBox="0 0 {{ row.altitude_profile.width }} {{ row.altitude_profile.height }}" role="img" aria-label="Profil altimétrique simplifié"><path d="{{ row.altitude_profile.area }}" fill="#fff1cf"></path><path d="{{ row.altitude_profile.line }}" fill="none" stroke="#17243e" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></path></svg>{% else %}<span class="activity-sparkline-empty">Profil indisponible</span>{% endif %}</div><div class="activity-sparkline"><span class="activity-sparkline-label">Glycémie</span>{% if row.glucose_profile %}<svg viewBox="0 0 {{ row.glucose_profile.width }} {{ row.glucose_profile.height }}" role="img" aria-label="Courbe glycémique simplifiée"><rect x="0" y="{{ row.glucose_profile.range_top }}" width="{{ row.glucose_profile.width }}" height="{{ row.glucose_profile.range_height }}" rx="4" fill="#e9f4ef"></rect><path d="{{ row.glucose_profile.line }}" fill="none" stroke="#54784f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></path></svg>{% else %}<span class="activity-sparkline-empty">Aucune donnée</span>{% endif %}</div></div><div class="activity-indicators">
+ {% if row.energy.available %}<span title="Estimation sur les portions enregistrées · couverture {{ row.energy.coverage_percent|round|int }} %">Énergie <strong>≈ {{ row.energy.kcal|round|int }} kcal</strong></span>{% endif %}
+ {% if row.glycemia.available %}<span>70–180 mg/dL <strong>{{ row.glycemia.pct_in_range|round|int }} % du temps mesuré</strong></span><span class="mini-track" aria-hidden="true"><i style="width:{{ row.glycemia.pct_in_range }}%"></i></span>{% endif %}
+ {% if row.pending %}<span>Indicateurs en cours de calcul</span>{% endif %}
+diff --git a/templates/user_dashboard.html b/templates/user_dashboard.html
+--- a/templates/user_dashboard.html
++++ b/templates/user_dashboard.html
+@@ -9,6 +9,7 @@
+ {% endif %}
+ <link rel="stylesheet" href="/static/css/user_dashboard-1.css?v=3">
+ <link rel="stylesheet" href="/static/css/runner-studio.css?v=2">
++<link rel="stylesheet" href="/static/css/plan-flow.css?v=1">
+ {% endblock %}
+ 
+ {% block content %}
+@@ -28,25 +29,48 @@
+     <p class="dashboard-eyebrow">Simulateur GPX personnel</p>
+     <h1 id="home-title">Crée ta simulation de course</h1>
+     <p>Importe ta trace, positionne tes ravitos, assistances et contrôles, puis construis ton roadbook, ton chrono et ton plan nutritionnel.</p>
+-    <a class="custom-simulator-back" href="/ui/user/{{ user.id }}#simulation">← Retour aux courses enregistrées</a>
++    <a class="custom-simulator-back" href="/ui/user/{{ user.id }}?view=plan#simulation">← Retour aux courses enregistrées</a>
++    {% elif plan_builder_enabled %}
++    <p class="dashboard-eyebrow">Plan de course</p>
++    <h1 id="home-title">Prépare ta course</h1>
++    <p>Choisis ton parcours, estime ton chrono ou répartis ton objectif, puis prépare tes passages.</p>
++    <a class="custom-simulator-back" href="/ui/user/{{ user.id }}">← Mon tableau de bord</a>
+     {% else %}
+-    <p class="dashboard-eyebrow">Ton cockpit coureur</p>
++    <p class="dashboard-eyebrow">Ton tableau de bord</p>
+     <h1 id="home-title">Bonjour {{ runner_name }} 👋</h1>
+     <p>
+-      Découvre les forces de ton moteur, suis son évolution et compare tes repères de course à ceux du collectif.
++      Tes sorties, tes repères de performance et ta glycémie si tu la suis.
+     </p>
++    {% if plan_builder_available %}<a class="plan-entry" href="/ui/user/{{ user.id }}?view=plan">Préparer mon plan de course →</a>{% endif %}
+     {% endif %}
+   </div>
++  {% if not custom_course_mode and not plan_builder_enabled %}
++  <div class="dashboard-visual" aria-hidden="true">
++    <svg viewBox="0 0 460 200" fill="none">
++      <circle cx="367" cy="48" r="32" fill="#ddea93"/>
++      <path d="M-20 150Q55 68 115 108T240 86T480 128V210H-20Z" fill="#d8e9e5"/>
++      <path d="M-10 174Q58 108 128 144T275 120T480 160V210H-10Z" fill="#bcd8d3"/>
++      <path d="M-20 129Q70 26 145 88T290 69T480 106" stroke="#fff" stroke-width="2"/>
++      <path d="M-20 111Q70 8 145 70T290 51T480 88" stroke="#fff" stroke-width="1.5" opacity=".6"/>
++      <path d="M22 157C80 155 82 86 143 92S213 170 274 121 352 79 433 97" stroke="#fff" stroke-width="12" stroke-linecap="round"/>
++      <path d="M22 157C80 155 82 86 143 92S213 170 274 121 352 79 433 97" stroke="#4259d8" stroke-width="4" stroke-linecap="round"/>
++      <circle cx="143" cy="92" r="7" fill="#4259d8" stroke="white" stroke-width="3"/>
++      <circle cx="274" cy="121" r="7" fill="#4259d8" stroke="white" stroke-width="3"/>
++      <circle cx="433" cy="97" r="7" fill="#4259d8" stroke="white" stroke-width="3"/>
++    </svg>
++    <div class="dashboard-visual-caption"><span>Terrain</span><span>Effort</span><span>Progression</span></div>
++  </div>
++  {% endif %}
+ </section>
+ 
+-{% if not custom_course_mode %}
++{% if not custom_course_mode and not plan_builder_enabled %}
+ <nav class="home-view-switcher" aria-label="Contenu de l’accueil">
+-  <button type="button" class="home-view-button is-active" data-home-view-button="activities" aria-selected="true">Voir les dernières activités</button>
+-  <button type="button" class="home-view-button" data-home-view-button="plan" aria-selected="false">Voir mon profil coureur</button>
++  <button type="button" class="home-view-button is-active" data-home-view-button="activities" aria-selected="true">Mes sorties</button>
++  <button type="button" class="home-view-button" data-home-view-button="plan" aria-selected="false">Mon profil</button>
+ </nav>
+ {% endif %}
+ 
+-<div class="home-view-panel{% if custom_course_mode %} is-active{% endif %}" data-home-view-panel="plan">
++<div class="home-view-panel{% if plan_builder_enabled %} is-active{% endif %}" data-home-view-panel="plan">
+ {% if plan_builder_enabled %}
+ {% set draft_plans = saved_course_plans|selectattr('status', 'equalto', 'draft')|list %}
+ {% set purchased_plans = saved_course_plans|selectattr('status', 'equalto', 'purchased')|list %}
+@@ -55,9 +79,9 @@
+     <div><h2 id="home-plan-library-title">Mes plans de course</h2><p>Commence une course, reprends un brouillon ou retrouve tes roadbooks achetés.</p></div>
+   </div>
+   <div class="plan-library-tabs" role="tablist" aria-label="Mes plans de course">
+-    <button type="button" class="plan-library-tab is-active" data-plan-library-tab="new" role="tab" aria-selected="true"><strong>Nouveau plan</strong><span>Choisis une course et construis une nouvelle stratégie.</span></button>
+-    <button type="button" class="plan-library-tab" data-plan-library-tab="draft" role="tab" aria-selected="false"><strong>Plans en cours{% if draft_plans %} · {{ draft_plans|length }}{% endif %}</strong><span>Reprends un plan sauvegardé et poursuis ses réglages.</span></button>
+-    <button type="button" class="plan-library-tab" data-plan-library-tab="purchased" role="tab" aria-selected="false"><strong>Plans terminés{% if purchased_plans %} · {{ purchased_plans|length }}{% endif %}</strong><span>Ouvre tes roadbooks et télécharge une nouvelle version.</span></button>
++    <button type="button" class="plan-library-tab is-active" data-plan-library-tab="new" role="tab" aria-selected="true"><strong>Nouveau plan</strong></button>
++    <button type="button" class="plan-library-tab" data-plan-library-tab="draft" role="tab" aria-selected="false"><strong>Plans en cours{% if draft_plans %} · {{ draft_plans|length }}{% endif %}</strong></button>
++    <button type="button" class="plan-library-tab" data-plan-library-tab="purchased" role="tab" aria-selected="false"><strong>Plans terminés{% if purchased_plans %} · {{ purchased_plans|length }}{% endif %}</strong></button>
+   </div>
+   <div class="plan-library-panel" data-plan-library-panel="draft" hidden>
+     {% if draft_plans %}<div class="plan-library-tags">{% for plan in draft_plans %}<div class="plan-library-tag-wrap" data-saved-plan-id="{{ plan.id }}"><a class="plan-library-tag" href="/ui/user/{{ user.id }}?plan={{ plan.id }}#simulation"><span>{{ plan.course_name }}</span><small>Modifié le {{ plan.updated_at[:10] if plan.updated_at else '—' }} · Reprendre</small></a><button type="button" class="plan-library-delete" data-plan-library-delete="{{ plan.id }}" aria-label="Supprimer le plan {{ plan.course_name }}" title="Supprimer ce plan">×</button></div>{% endfor %}</div>{% else %}<p class="plan-library-empty">Tu n’as aucun plan en cours. Choisis une course pour commencer : tes réglages seront sauvegardés automatiquement.</p>{% endif %}
+@@ -66,21 +90,6 @@
+     {% if purchased_plans %}<div class="plan-library-tags">{% for plan in purchased_plans %}<div class="plan-library-tag-wrap" data-saved-plan-id="{{ plan.id }}"><a class="plan-library-tag is-purchased" href="/ui/user/{{ user.id }}?plan={{ plan.id }}#simulation"><span>{{ plan.course_name }}</span><small>Roadbook disponible · Ouvrir</small></a><button type="button" class="plan-library-delete" data-plan-library-delete="{{ plan.id }}" aria-label="Supprimer le plan {{ plan.course_name }}" title="Supprimer ce plan">×</button></div>{% endfor %}</div>{% else %}<p class="plan-library-empty">Tes plans achetés apparaîtront ici, avec leur roadbook et la possibilité de les mettre à jour.</p>{% endif %}
+   </div>
+ </section>
+-
+-{% if not custom_course_mode and plan_download_count == 0 %}
+-{% set has_activity_history = activities|length > 0 %}
+-{% set has_profile_history = runner_profile_overview and runner_profile_overview.zones and runner_profile_overview.zones.get('Zone 2') %}
+-<section class="first-plan-checklist" id="home-first-plan-checklist" aria-labelledby="first-plan-checklist-title">
+-  <h2 id="first-plan-checklist-title">Ton premier plan en 4 étapes</h2>
+-  <p>Un premier chrono apparaît dès que tu choisis une course. Tu pourras ensuite tout affiner.</p>
+-  <div class="first-plan-steps">
+-    <div class="first-plan-step {% if has_activity_history %}is-done{% endif %}" id="home-checklist-activities"><i>{% if has_activity_history %}✓{% else %}1{% endif %}</i><span><strong>{% if has_activity_history %}Activités prêtes{% else %}Ajoute des activités{% endif %}</strong><br>Strava alimente ton profil.</span></div>
+-    <div class="first-plan-step {% if has_profile_history %}is-done{% endif %}" id="home-checklist-profile"><i>{% if has_profile_history %}✓{% else %}2{% endif %}</i><span><strong>{% if has_profile_history %}Profil disponible{% else %}Choisis ton intensité{% endif %}</strong><br>Une base suffit pour démarrer.</span></div>
+-    <div class="first-plan-step" id="home-checklist-course"><i>3</i><span><strong>Choisis un parcours</strong><br>Recherche une course ou importe un GPX.</span></div>
+-    <div class="first-plan-step" id="home-checklist-plan"><i>4</i><span><strong>Génère ton plan</strong><br>Chrono, ravitos et roadbook.</span></div>
+-  </div>
+-</section>
+-{% endif %}
+ 
+ {% set profile_zone = runner_profile_overview.zones.get('Zone 2', {}) if runner_profile_overview and runner_profile_overview.zones else {} %}
+ {% set flat_profile = profile_zone.get('S0_5') %}
+@@ -137,8 +146,8 @@
+       <h3 id="home-plan-basis-title">Comment veux-tu construire ton plan ?</h3>
+       <p>Choisis une base simple. Tu pourras toujours affiner les réglages ensuite.</p>
+       <div class="plan-basis-options" role="radiogroup" aria-label="Base de calcul du plan">
+-        <label class="plan-basis-option"><input type="radio" name="home-plan-basis" value="target" checked><strong>Mon objectif de temps</strong><span>Les allures sont calibrées pour viser un chrono total.</span></label>
+-        <label class="plan-basis-option"><input type="radio" name="home-plan-basis" value="paces"><strong>Mes allures</strong><span>Base ton plan sur tes sorties ou règle tes allures toi-même.</span></label>
++        <label class="plan-basis-option"><input type="radio" name="home-plan-basis" value="target" checked><strong>Répartir mon chrono cible</strong><span>Construire les passages pour un objectif choisi, pauses comprises.</span></label>
++        <label class="plan-basis-option"><input type="radio" name="home-plan-basis" value="paces"><strong>Estimer avec mes allures</strong><span>Calculer un temps indicatif à partir de mon profil.</span></label>
+       </div>
+     </section>
+     <div class="simulation-quick-settings">
+@@ -150,7 +159,7 @@
+           <label class="pace-source-option"><input type="radio" name="home-pace-source" value="manual"><strong>Paramétrage manuel</strong><span>Plat, montée et descente réglés par toi.</span></label>
+         </div>
+         <div id="home-history-intensity-settings">
+-          <h4 class="pace-choice-kicker">Sur base de mon historique de sorties</h4>
++          <h4 class="pace-choice-kicker">Ma référence par pente</h4>
+           <label class="pace-choice-field-label" for="home-history-window">Période analysée</label>
+           <select id="home-history-window">
+             <option value="last_3_months">3 derniers mois</option>
+@@ -165,8 +174,9 @@
+             {% endfor %}
+           </select>
+         </div>
++        <p id="home-reference-quality" class="plan-reference-note" role="status"></p>
+         <p id="home-profile-zone-note">La courbe d’allure recalculée dans cette zone cardiaque sert de référence à la projection.</p>
+-        <p class="profile-cardio-note"><strong>Important :</strong> renseigne bien ta fréquence cardiaque maximale dans tes réglages. Elle permet de calculer des zones cardio cohérentes et donc de choisir la bonne intensité pour cette projection. <a href="/ui/user/{{ user.id }}/profile">Vérifier mes réglages →</a></p>
++        <p class="profile-cardio-note">Les zones dépendent de ta FC maximale. <a href="/ui/user/{{ user.id }}/profile">Vérifier mes réglages →</a></p>
+       </div>
+       <div class="time-goal-card" id="home-time-basis-settings">
+         <h3 class="pace-choice-title">Mon objectif de temps</h3>
+@@ -175,7 +185,7 @@
+           <label for="home-target-hours">Heures<input id="home-target-hours" type="number" min="0" max="99" step="1" value="0"></label>
+           <label for="home-target-minutes">Minutes<input id="home-target-minutes" type="number" min="0" max="59" step="1" value="0"></label>
+         </div>
+-        <p class="time-goal-note" id="home-time-goal-note">Le relief du GPX, tes allures par pente et les arrêts ravito restent pris en compte. Toutes les allures sont ensuite ajustées dans la même proportion pour atteindre ton objectif total.</p>
++        <p class="time-goal-note" id="home-time-goal-note">Le relief du GPX, tes allures par pente et les arrêts ravito restent pris en compte. Toutes les allures sont ajustées pour répartir ton objectif total. Ce calcul ne confirme pas que ce chrono est réalisable.</p>
+       </div>
+     </div>
+     <section class="plan-ready-card" id="home-plan-ready-card" aria-live="polite">
+@@ -302,7 +312,7 @@
+ </section>
+ 
+ <script>
+-  (function() {
++  document.addEventListener('DOMContentLoaded', function() {
+     const form = document.getElementById('home-projection-form');
+     const fileInput = document.getElementById('home-projection-gpx');
+     const manualCourseNameInput = document.getElementById('home-manual-course-name');
+@@ -557,11 +567,10 @@
+ 
+     function syncPlanBasisUi() {
+       const basis = selectedPlanBasis();
+-      const usesPaces = basis === 'paces';
+-      const usesManualPaces = usesPaces && selectedPaceSource() === 'manual';
++      const usesManualPaces = selectedPaceSource() === 'manual';
+       if (historyBasisSettings) {
+         historyBasisSettings.hidden = false;
+-        historyBasisSettings.querySelectorAll('.pace-source-title, .pace-source-options').forEach(element => { element.hidden = !usesPaces; });
++        historyBasisSettings.querySelectorAll('.pace-source-title, .pace-source-options').forEach(element => { element.hidden = false; });
+       }
+       if (historyIntensitySettings) historyIntensitySettings.hidden = usesManualPaces;
+       if (timeBasisSettings) timeBasisSettings.hidden = basis !== 'target';
+@@ -575,7 +584,7 @@
+         if (manualWasEnabled !== manualMode.checked) manualMode.dispatchEvent(new Event('change'));
+       }
+       if (advancedSettings) {
+-        advancedSettings.hidden = !usesPaces;
++        advancedSettings.hidden = !usesManualPaces;
+         advancedSettings.open = usesManualPaces;
+       }
+       if (advancedTitle) advancedTitle.textContent = usesManualPaces ? 'Paramétrage manuel' : 'Affiner mon plan';
+@@ -892,6 +901,18 @@
+       if (!profileCurve) return;
+       const zone = zoneInput.value;
+       const manual = manualProfileIsActive();
++      const qualityNote = document.getElementById('home-reference-quality');
++      if (qualityNote) {
++        const sources = slopeIds.map(id => paceReference.sources?.[id]?.[zone]);
++        const own = sources.filter(source => source === 'personal').length;
++        const collective = sources.filter(source => source === 'median').length;
++        qualityNote.textContent = manual
++          ? 'Repères déclarés : ils servent à répartir les allures et ne sont pas un historique mesuré.'
++          : own + collective === 0
++            ? 'Pas encore de référence suffisante. Choisis « Paramétrage manuel » et renseigne tes repères, y compris pour un chrono cible.'
++            : `Base utilisée : ${own} pentes personnelles, ${collective} collectives. ${own === 0 ? 'Référence collective, pas une mesure de ton niveau.' : 'Estimation issue de tes sorties, complétée si nécessaire.'}`;
++      }
++
+       const historyPeriodLabels = {
+         last_3_months: '3 derniers mois',
+         last_6_months: '6 derniers mois',
+@@ -2500,7 +2521,7 @@
+         const creditPackButton = result.querySelector('#home-plan-credit-pack-btn');
+         const digitalContentConsent = result.querySelector('#home-digital-content-consent');
+         const digitalContentConsentRow = result.querySelector('#home-digital-content-consent-row');
+-        const downloadPlanLabel = isSavedPurchasedPlan ? 'Télécharger la nouvelle version' : (planPaymentPilotEnabled ? (planCredits > 0 ? 'Télécharger mon plan · 1 crédit' : 'Acheter ce plan · 14,90 €') : '✉ Envoyer et télécharger le plan PDF');
++        const downloadPlanLabel = isSavedPurchasedPlan ? 'Télécharger la nouvelle version' : (planPaymentPilotEnabled ? (planCredits > 0 ? 'Télécharger mon plan · 1 crédit' : 'Acheter ce plan · 14,90 €') : 'Plan détaillé · vente bientôt disponible');
+         const startPaymentCheckout = async (product, planPayload) => {
+           const response = await fetch(`/ui/user/{{ user.id }}/course-plan/checkout?product=${encodeURIComponent(product)}`, {
+             method: 'POST',
+@@ -2566,7 +2587,13 @@
+           });
+           return metrics;
+         };
++        if (!planPaymentPilotEnabled) {
++          emailPlanButton.disabled = true;
++          emailPlanButton.textContent = 'Plan détaillé · vente bientôt disponible';
++          emailPlanButton.title = 'Ton aperçu peut être enregistré. Le téléchargement sera disponible à l’ouverture de la vente.';
++        }
+         emailPlanButton.addEventListener('click', async () => {
++          if (!planPaymentPilotEnabled) return;
+           if (!isSavedPurchasedPlan && !emailPlanButton.dataset.validated) {
+             emailPlanButton.disabled = true;
+             await playPlanThinking(0);
+@@ -2584,7 +2611,7 @@
+               digitalContentConsentRow.hidden = false;
+               digitalContentConsentRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+             }
+-            emailPlanButton.textContent = planPaymentPilotEnabled ? (planCredits > 0 ? 'Télécharger mon plan · 1 crédit' : 'Acheter ce plan · 14,90 €') : 'Télécharger mon plan PDF';
++            emailPlanButton.textContent = planPaymentPilotEnabled ? (planCredits > 0 ? 'Télécharger mon plan · 1 crédit' : 'Acheter ce plan · 14,90 €') : 'Plan détaillé · vente bientôt disponible';
+             status.textContent = planPaymentPilotEnabled ? (planCredits > 0 ? 'Ton plan est enregistré. Confirme les conditions pour le télécharger et débloquer le Roadbook.' : 'Ton plan est enregistré. Confirme les conditions de vente puis passe au paiement pour débloquer le roadbook et le plan nutrition détaillé.') : 'Ton plan est enregistré. Tu peux maintenant le télécharger.';
+             return;
+           }
+@@ -2882,7 +2909,7 @@
+         }
+       }
+     });
+-  })();
++  });
+ </script>
+ 
+ {% if false %}
+@@ -3179,7 +3206,8 @@
+ </div>
+ 
+ <!-- ================== DERNIÈRES ACTIVITÉS (split map | VAM) ================== -->
+-<div class="home-view-panel{% if not custom_course_mode %} is-active{% endif %}" data-home-view-panel="activities">
++<div class="home-view-panel{% if not plan_builder_enabled %} is-active{% endif %}" data-home-view-panel="activities">
++{% if not plan_builder_enabled %}{% include "_dashboard_glucose.html" %}{% endif %}
+ <div class="home-section-heading" style="margin-top:24px;">
+   <h2>Dernières activités</h2>
+   <a href="/ui/user/{{ user.id }}/activities">Voir tout →</a>
+@@ -3228,7 +3256,7 @@
+ </div>
+ </div>
+ 
+-{% if not custom_course_mode %}
++{% if not custom_course_mode and not plan_builder_enabled %}
+ <script>
+   (() => {
+     const buttons = [...document.querySelectorAll('[data-home-view-button]')];
+diff --git a/templates/user_profile.html b/templates/user_profile.html
+--- a/templates/user_profile.html
++++ b/templates/user_profile.html
+@@ -30,7 +30,7 @@
+         {% endif %}
+       </div>
+       <div style="font-size:0.9rem; color:var(--text-muted); margin-top:2px;">
+-        Profil utilisateur · id={{ user.id }}
++        Ton compte coureur
+         {% if selected_club %}
+           · Club : {{ selected_club.name }}
+         {% endif %}
+@@ -45,22 +45,24 @@
+ <!-- ========================================================= -->
+ <div class="settings-shell">
+   <nav class="settings-nav" aria-label="Sections des réglages">
+-    <p class="settings-nav-title">Profil</p>
+-    <a href="#settings-general" data-settings-link="general"><span class="settings-nav-index">01</span>Informations générales</a>
+-    <a href="#settings-strava" data-settings-link="strava"><span class="settings-nav-index">02</span>Strava</a>
+-    <a href="#settings-cgm" data-settings-link="cgm"><span class="settings-nav-index">03</span>Connexion CGM</a>
+-    <a href="#settings-club" data-settings-link="club"><span class="settings-nav-index">04</span>Club</a>
+-    <a href="#settings-enrich" data-settings-link="enrich"><span class="settings-nav-index">05</span>Enrichir Strava</a>
+-    {% if plan_payment_enabled %}<a href="#settings-subscription" data-settings-link="subscription"><span class="settings-nav-index">06</span>Ton abonnement</a>{% endif %}
++    <p class="settings-nav-title">Toi</p>
++    <a href="#settings-general" data-settings-link="general">Mon profil</a>
++    <a href="#settings-club" data-settings-link="club">Mon club</a>
++    <p class="settings-nav-title">Connexions</p>
++    <a href="#settings-strava" data-settings-link="strava">Strava</a>
++    <a href="#settings-cgm" data-settings-link="cgm">Capteur de glycémie</a>
++    <p class="settings-nav-title">Partage & plans</p>
++    <a href="#settings-enrich" data-settings-link="enrich">Enrichir Strava</a>
++    {% if plan_payment_enabled %}<a href="#settings-subscription" data-settings-link="subscription">Mes crédits & plans</a>{% endif %}
+     <div class="settings-mobile-picker">
+       <label for="settings-mobile-select">Profil</label>
+       <select id="settings-mobile-select" aria-label="Choisir une rubrique de réglages">
+-        <option value="general">Informations générales</option>
++        <option value="general">Mon profil</option>
+         <option value="strava">Strava</option>
+-        <option value="cgm">Connexion CGM</option>
++        <option value="cgm">Capteur de glycémie</option>
+         <option value="club">Club</option>
+         <option value="enrich">Enrichir Strava</option>
+-        {% if plan_payment_enabled %}<option value="subscription">Ton abonnement</option>{% endif %}
++        {% if plan_payment_enabled %}<option value="subscription">Mes crédits & plans</option>{% endif %}
+       </select>
+     </div>
+   </nav>
+@@ -134,7 +136,7 @@
+         </p>
+         <form method="post" action="/ui/user/{{ user.id }}/delete-account"
+               onsubmit="return confirm('Supprimer définitivement ton compte et toutes les données associées ?');">
+-          <button type="submit" style="background:#0d6efd; color:#fff; border:1px solid transparent; padding:8px 16px; border-radius:4px;">
++          <button type="submit" class="btn-danger">
+             Supprimer mon compte
+           </button>
+         </form>
+diff --git a/tests/test_data_pages.py b/tests/test_data_pages.py
+--- a/tests/test_data_pages.py
++++ b/tests/test_data_pages.py
+@@ -87,7 +87,7 @@
+             nav = re.search(r'<nav class="' + css_class + r'".*?</nav>', activity, re.S).group()
+             return [unescape(re.sub(r'<[^>]+>', '', link)).strip() for link in re.findall(r'<a .*?</a>', nav, re.S)]
+         self.assertEqual(labels('primary-nav'), ['Accueil', 'Activités', 'Compte', 'Mes données'])
+-        self.assertEqual(labels('mobile-bottom-nav'), ['Accueil', 'Sorties', 'Compte', 'Data'])
++        self.assertEqual(labels('mobile-bottom-nav'), ['Accueil', 'Sorties', 'Compte', 'Données'])
+         self.assertNotIn('data-advanced', activity)
+         self.assertEqual(activity.count('class="activity-tab-link'), 7)
+         self.assertIn('Énergie estimée', activity)
+@@ -101,7 +101,8 @@
+         self.assertNotIn('/10/energy', plan)
+         self.assertEqual(self.client.get('/ui/user/10/energy').status_code, 404)
+         self.assertEqual(self.client.get('/ui/user/10/course-simulator').status_code, 200)
+-        self.assertEqual(self.client.post('/ui/user/10/course-plans', json={}).status_code, 404)
++        self.assertIn('/ui/user/10?view=plan', plan)
++        self.assertEqual(self.client.post('/ui/user/10/course-plans', json={'course_name':'Mon trail'}).status_code, 200)
+         self.assertEqual(self.client.post('/ui/user/10/course-plan/checkout', json={}).status_code, 404)
+ 
+     def test_median_reference_api_and_empty_states(self):
+@@ -182,7 +183,53 @@
+         with self.factory() as db:self.assertFalse(db.query(UserSettings).filter_by(user_id=10).one().desc_include_energy)
+ 
+     def test_runner_profile_and_strava_settings_render(self):
+-        for url,text in [('/ui/user/10?view=plan','Comparaison au collectif'),('/ui/user/10/profile','desc_include_energy')]:
++        for url,text in [('/ui/user/10?view=plan','home-target-pacing-curve'),('/ui/user/10/profile','desc_include_energy')]:
+             r=self.client.get(url);self.assertEqual(r.status_code,200,r.text[:1000]);self.assertIn(text,r.text)
+ 
++    def test_plan_draft_roundtrip_and_ownership(self):
++        response = self.client.post('/ui/user/10/course-plans', json={
++            'course_name':'Trail test', 'settings':{'plan_basis':'target', 'target_hours':5},
++        })
++        self.assertEqual(response.status_code, 200)
++        plan = response.json()['plan']
++        self.assertEqual(plan['status'], 'draft')
++        self.assertEqual(self.client.get('/ui/user/10/course-plans/' + plan['id']).status_code, 200)
++        self.assertEqual(self.client.get('/ui/user/20/course-plans/' + plan['id']).status_code, 404)
++        self.assertEqual(self.client.post('/ui/user/20/course-plans', json={'plan_id':plan['id']}).status_code, 404)
++
++    def test_closed_sales_never_deliver_a_free_plan(self):
++        with patch.object(main, '_send_course_plan_email') as send:
++            self.statements.clear()
++            response = self.client.post('/ui/user/10/course-plan/email', json={'roadbook':[{'km':1}]})
++            self.assertEqual(response.status_code, 503)
++            send.assert_not_called()
++            self.assertFalse(any(q.lstrip().upper().startswith(('INSERT','UPDATE','DELETE')) for q in self.statements))
++
++    def test_builder_can_be_disabled_without_hiding_runner_profile(self):
++        with patch.object(main, 'PLAN_BUILDER_ENABLED', False):
++            response = self.client.get('/ui/user/10?view=plan')
++            self.assertEqual(response.status_code, 200)
++            self.assertIn('Comparaison au collectif', response.text)
++            self.assertNotIn('home-projection-form', response.text)
++            self.assertEqual(self.client.post('/ui/user/10/course-plans', json={}).status_code, 404)
++
++    def test_optional_daily_glucose_uses_observed_time(self):
++        from app.models import LibreCredentials
++        with self.factory() as db:
++            db.add(LibreCredentials(user_id=10,email='demo@example.test',password_encrypted='not-a-real-secret'))
++            start=dt.datetime.now().astimezone().replace(hour=0,minute=0,second=0,microsecond=0).astimezone(dt.timezone.utc).replace(tzinfo=None)
++            db.add_all([GlucosePoint(user_id=10,ts=start+dt.timedelta(minutes=i*5),mgdl=120,source='test-today') for i in range(4)])
++            db.commit()
++        try:
++            response=self.client.get('/ui/user/10')
++            self.assertEqual(response.status_code,200)
++            self.assertIn('dashboard-glucose-title',response.text)
++            self.assertIn('Moyenne observée',response.text)
++            self.assertIn('De données aujourd’hui',response.text)
++        finally:
++            with self.factory() as db:
++                db.query(LibreCredentials).filter_by(user_id=10).delete()
++                db.query(GlucosePoint).filter_by(source='test-today').delete()
++                db.commit()
++
+ if __name__=='__main__':unittest.main()
+diff --git a/tests/test_pace_curve.cjs b/tests/test_pace_curve.cjs
+--- a/tests/test_pace_curve.cjs
++++ b/tests/test_pace_curve.cjs
+@@ -2,7 +2,10 @@
+ const assert = require('node:assert/strict');
+ const fs = require('node:fs');
+ const vm = require('node:vm');
+-const PaceCurve = require('../static/js/pace-curve.js');
++// Load the browser bundle independently of the repository's package module type.
++const curveContext = vm.createContext({});
++vm.runInContext(fs.readFileSync(require.resolve('../static/js/pace-curve.js'), 'utf8'), curveContext);
++const PaceCurve = curveContext.PaceCurve;
+ const points = [{ x:-45, pace:1500 }, { x:-27.5, pace:620 }, { x:-7.5, pace:330 }, { x:2.5, pace:360 }, { x:17.5, pace:790 }, { x:45, pace:1600 }];
+ const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-8, `${actual} != ${expected}`);
+ 
+@@ -43,12 +46,51 @@
+ });
+ 
+ const template=fs.readFileSync('templates/user_dashboard.html','utf8');
++test('plan bootstrap waits for deferred curve dependencies before touching the form', () => {
++  const source=template.match(/<script>\s*([\s\S]*?)<\/script>/)[1]
++    .replace(/\{\{[\s\S]*?\}\}/g,'null');
++  const listeners=[];
++  vm.runInNewContext(source, {document:{addEventListener:(event,callback)=>listeners.push({event,callback})}});
++  assert.equal(listeners.length,1);
++  assert.equal(listeners[0].event,'DOMContentLoaded');
++  assert.equal(typeof listeners[0].callback,'function');
++});
+ function functionSource(name) {
+   const start=template.indexOf(`    function ${name}(`);
+   assert.ok(start>=0,name);
+   const end=template.indexOf('\n    function ',start+1);
+   return template.slice(start,end);
+ }
++
++test('target mode exposes manual references when the runner has no usable history', () => {
++  let source = 'manual', historyLoads = 0;
++  const choices = [{hidden:true},{hidden:true}];
++  const context = {
++    selectedPlanBasis:()=> 'target', selectedPaceSource:()=>source,
++    historyBasisSettings:{hidden:true,querySelectorAll:()=>choices},
++    historyIntensitySettings:{hidden:false}, timeBasisSettings:{hidden:true},
++    timeModeInputs:[{value:'target'},{value:'automatic'}],
++    manualMode:{checked:false,dispatchEvent(){}}, Event:class {},
++    advancedSettings:{hidden:true,open:false}, advancedTitle:{}, advancedDescription:{},
++    planReadyCard:{before(){}}, nutritionSettings:{after(){}},
++    refreshTimeGoalUi(){},updatePlanFlow(){},refreshLiveProjection:null,
++    loadHistoryProfileForWindow(){historyLoads++;},
++  };
++  vm.createContext(context);
++  vm.runInContext(template.slice(template.indexOf('    function syncPlanBasisUi('),
++    template.indexOf('    async function loadHistoryProfileForWindow(')),context);
++  context.syncPlanBasisUi();
++  assert.equal(context.manualMode.checked,true);
++  assert.equal(context.advancedSettings.hidden,false);
++  assert.equal(context.timeBasisSettings.hidden,false);
++  assert.ok(choices.every(choice=>!choice.hidden));
++  assert.equal(historyLoads,0);
++  source='history';context.syncPlanBasisUi();
++  assert.equal(context.manualMode.checked,false);
++  assert.equal(context.advancedSettings.hidden,true);
++  assert.equal(context.historyIntensitySettings.hidden,false);
++  assert.equal(historyLoads,1);
++});
+ 
+ test('actual plan renderer uses the modeled curve in automatic and target modes, with accurate hover coordinates', () => {
+   const listeners={};
+diff --git a/static/css/plan-flow.css b/static/css/plan-flow.css
+new file mode 100644
+--- /dev/null
++++ b/static/css/plan-flow.css
+@@ -0,0 +1,37 @@
++/* Small adjustments to existing screens; keep the site's navigation and layout. */
++.dashboard-page .dashboard-hero { min-height:0; padding:26px; }
++.dashboard-page .dashboard-hero::after { display:none; }
++.dashboard-page .dashboard-hero h1 { max-width:none; font-size:clamp(1.8rem,4vw,2.6rem); letter-spacing:-.035em; text-transform:none; line-height:1.15; }
++.dashboard-page .dashboard-hero p:not(.dashboard-eyebrow) { margin:12px 0; }
++.dashboard-page .dashboard-eyebrow { padding:0; margin-bottom:12px; background:none; clip-path:none; color:#687369; }
++.dashboard-page .home-view-button.is-active { background:#edf3ef; border-color:#a3bcac; color:#173d35; }
++.dashboard-page .plan-entry { display:inline-flex; align-items:center; min-height:44px; padding:10px 18px; margin:12px 18px 0 0; border-radius:12px; background:#173d35; color:#fff; font-weight:700; text-decoration:none; }
++.dashboard-page .plan-entry:hover { background:#24584c; }
++.dashboard-page .plan-entry:focus-visible { outline:3px solid #e99d45; outline-offset:3px; }
++.dashboard-page .home-view-switcher { gap:6px; padding:5px; border-radius:14px; }
++.dashboard-page .home-view-button { min-height:44px; border-radius:10px; }
++.plan-reference-note { padding:12px 16px; border-left:3px solid #7da48c; border-radius:0 10px 10px 0; background:#f0f6f2; color:#284f44; font-size:.9rem; line-height:1.5; }
++.plan-reference-note:empty { display:none; }
++.dashboard-page .plan-library-tab { min-height:48px; padding:12px; border-radius:10px; clip-path:none; text-align:center; }
++.dashboard-page .plan-library-tab.is-active,
++.dashboard-page .plan-basis-option:has(input:checked),
++.dashboard-page .pace-source-option:has(input:checked) { background:#fff3e3; border-color:#db9a49; }
++.dashboard-page .plan-basis-option strong { text-transform:none; }
++.dashboard-page .plan-basis-option:focus-within,
++.dashboard-page .pace-source-option:focus-within { outline:2px solid #287b68; outline-offset:2px; }
++.dashboard-glucose { margin:0 0 24px; padding:24px; border:1px solid #dfe5df; border-radius:20px; background:#fff; color:#263c34; }
++.dashboard-glucose-heading { display:flex; justify-content:space-between; align-items:baseline; gap:12px; flex-wrap:wrap; }
++.dashboard-glucose-heading h2 { margin:0; font-size:1.3rem; }
++.dashboard-glucose-heading > span, .dashboard-glucose-caption { font-size:.85rem; color:#5d6c65; }
++.dashboard-glucose-metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; margin:22px 0 12px; }
++.dashboard-glucose-metrics strong { display:block; font-size:clamp(1.6rem,4vw,2.3rem); font-variant-numeric:tabular-nums; letter-spacing:-.04em; }
++.dashboard-glucose-metrics strong small { font-size:1rem; }
++.dashboard-glucose-metrics span { display:block; margin-top:4px; font-size:.85rem; color:#5d6c65; }
++.dashboard-glucose-chart { display:block; width:100%; height:140px; margin-top:16px; }
++.dashboard-glucose-caption { margin:12px 0 0; line-height:1.5; }
++@media(max-width:600px) {
++  .dashboard-glucose { padding:18px; }
++  .dashboard-glucose-metrics { gap:10px; }
++  .dashboard-glucose-metrics span { font-size:.75rem; }
++  .dashboard-page .plan-entry { display:flex; justify-content:center; margin-right:0; }
++}
+diff --git a/static/css/signup.css b/static/css/signup.css
+new file mode 100644
+--- /dev/null
++++ b/static/css/signup.css
+@@ -0,0 +1,56 @@
++.signup-page { display:grid; grid-template-columns:minmax(0,1fr) minmax(350px,.94fr); gap:clamp(32px,6vw,88px); align-items:center; max-width:1080px; margin:12px auto 40px; }
++.signup-intro { min-width:0; padding:12px 0; }
++.signup-back { display:inline-flex; min-height:40px; align-items:center; margin-bottom:22px; color:#5d6b80; font-size:.8rem; }
++.signup-page .signup-eyebrow { margin:0 0 14px; color:#4259d8; font:750 .68rem/1.5 Manrope,sans-serif; letter-spacing:.09em; text-transform:uppercase; }
++.signup-page h1 { margin:0; font-size:clamp(2.2rem,4.2vw,3.8rem); font-weight:800; line-height:1.07; letter-spacing:-.055em; }
++.signup-lead { margin:18px 0 22px; max-width:38ch; font-size:1rem; line-height:1.65; color:#5d6b80; }
++.signup-illustration { position:relative; max-width:450px; overflow:hidden; border:1px solid #e1ece8; border-radius:22px; background:#edf4f5; }
++.signup-illustration svg { display:block; width:100%; height:auto; }
++.signup-illustration > span { position:absolute; bottom:13px; left:18px; padding:5px 10px; background:#ffffffdc; color:#345363; border-radius:99px; font-size:.66rem; }
++.signup-benefits { display:grid; gap:16px; padding:0; margin:25px 0 0; list-style:none; }
++.signup-benefits li { display:flex; gap:13px; align-items:center; }
++.signup-benefits li > span { display:grid; place-items:center; width:32px; height:32px; flex:none; background:#edf0ff; color:#4259d8; border-radius:10px; font-size:.68rem; font-weight:750; }
++.signup-benefits strong { display:block; font-size:.86rem; }
++.signup-benefits small { display:block; margin-top:2px; color:#5d6b80; font-size:.76rem; line-height:1.5; }
++.signup-card { min-width:0; padding:clamp(24px,3vw,36px); border:1px solid #e0e6ef; border-radius:24px; background:#fff; box-shadow:0 12px 36px #17243b07; }
++.signup-card-heading h2 { margin:0; font-size:1.85rem; font-weight:800; letter-spacing:-.045em; }
++.signup-card-heading > p:last-child { margin:8px 0 26px; font-size:.83rem; color:#5d6b80; }
++.signup-card a { color:#354bbf; font-weight:650; }
++.signup-form { display:grid; gap:18px; }
++.signup-page .signup-field label { display:flex; align-items:baseline; justify-content:space-between; gap:8px; margin:0 0 7px; color:#263952; font:650 .82rem/1.5 Manrope,sans-serif; letter-spacing:0; text-transform:none; }
++.signup-field label span,.signup-optional summary span { color:#6a788b; font-size:.7rem; font-weight:400; }
++.signup-page .signup-field input { width:100%; min-height:48px; margin:0; padding:12px 14px; border:1px solid #ccd5e2; border-radius:11px; background:#fff; color:#17243b; font:400 .95rem/1.4 Manrope,sans-serif; box-shadow:none; }
++.signup-page .signup-field input::placeholder { color:#758398; opacity:1; }
++.signup-page .signup-field input:focus-visible { outline:3px solid #4259d826; outline-offset:1px; border-color:#4259d8; }
++.signup-page .signup-field input[aria-invalid=true] { border-color:#bb4355; }
++.signup-password { position:relative; }
++.signup-password:has(button:not([hidden])) input { padding-right:88px; }
++.signup-password button { position:absolute; top:5px; right:5px; min-height:38px; padding:8px 10px; background:#f1f4fa; color:#354bbf; border:0; border-radius:8px; font:650 .75rem/1.4 Manrope,sans-serif; text-transform:none; letter-spacing:0; transform:none; }
++.signup-password button[hidden] { display:none; }
++.signup-field-help { margin:7px 0 0; color:#5d6b80; font-size:.72rem; line-height:1.5; }
++.signup-optional { padding:14px 0; border-top:1px solid #e8edf4; border-bottom:1px solid #e8edf4; }
++.signup-optional summary { color:#344761; font-size:.8rem; font-weight:650; cursor:pointer; }
++.signup-optional summary span { margin-left:8px; }
++.signup-optional-fields { display:grid; grid-template-columns:1fr 1fr; gap:12px; padding-top:16px; }
++.signup-page .signup-submit { display:flex; align-items:center; justify-content:center; gap:14px; min-height:50px; width:100%; padding:13px 18px; border:0; border-radius:12px; background:#4259d8; color:#fff; font:750 .9rem/1.5 Manrope,sans-serif; text-transform:none; letter-spacing:0; box-shadow:0 4px 12px #4259d81a; }
++.signup-page .signup-submit:hover { background:#3045b4; transform:none; }
++.signup-next { margin:0; text-align:center; color:#5d6b80; font-size:.72rem; line-height:1.65; }
++.signup-terms { margin:22px 0 0; padding-top:18px; border-top:1px solid #e8edf4; text-align:center; font-size:.7rem; line-height:1.5; }
++.signup-error { display:grid; gap:5px; margin-bottom:20px; padding:14px; border:1px solid #e8c4ca; border-radius:12px; background:#fff5f6; color:#8f3041; font-size:.8rem; }
++.signup-error strong { color:inherit; }
++.signup-error a { width:fit-content; margin-top:4px; text-decoration:underline; }
++@media(max-width:760px) {
++  body:has(.signup-page) { padding-top:0; }
++  .signup-page { grid-template-columns:1fr; gap:22px; max-width:500px; margin:0 auto 24px; }
++  .signup-intro { padding:0 6px; }
++  .signup-back { margin-bottom:15px; }
++  .signup-page .signup-eyebrow { margin-bottom:9px; }
++  .signup-page h1 { font-size:2rem; }
++  .signup-lead { margin:12px 0 0; font-size:.9rem; }
++  .signup-illustration,.signup-benefits { display:none; }
++  .signup-card { padding:24px 20px; border-radius:20px; }
++  .signup-card-heading h2 { font-size:1.6rem; }
++  .signup-card-heading > .signup-eyebrow { display:none; }
++  .signup-page .signup-field input { font-size:16px; }
++}
++@media(max-width:380px) { .signup-optional-fields { grid-template-columns:1fr; } }
+diff --git a/static/css/site-refresh.css b/static/css/site-refresh.css
+new file mode 100644
+--- /dev/null
++++ b/static/css/site-refresh.css
+@@ -0,0 +1,163 @@
++/* Shared art direction. Data colours keep their physiological/terrain meaning. */
++:root {
++  --bg-page:#f5f7fa; --bg-page-2:#edf1f7; --bg-header:rgba(255,255,255,.94);
++  --bg-card:#fff; --bg-card-2:#f7f9fc; --bg-elevated:#fff;
++  --text-main:#17243b; --text-muted:#5d6b80; --text-dim:#68778c;
++  --accent:#4259d8; --accent-dark:#3045b4; --accent-2:#17243b;
++  --border:#cfd7ed; --border-soft:#e0e6ef; --link:#354bbf; --link-hover:#21318d;
++  --shadow-soft:0 8px 28px rgba(28,47,85,.055);
++  --ring:0 0 0 3px rgba(66,89,216,.18);
++  --grad-accent:linear-gradient(125deg,#4259d8,#3449b5);
++  --grad-panel:linear-gradient(145deg,#fff,#f7f9fc);
++}
++body { background:#f5f7fa; line-height:1.55; }
++body::before { display:none; }
++h1,h2,h3,h4 { letter-spacing:-.035em; }
++button,input,select,textarea { font:inherit; }
++button { text-transform:none; letter-spacing:0; }
++button,a,input,select,textarea,summary { -webkit-tap-highlight-color:transparent; }
++:where(a,button,input,select,textarea,summary):focus-visible { outline:3px solid #4259d8; outline-offset:3px; }
++button:disabled { opacity:.5; cursor:not-allowed; transform:none; box-shadow:none; }
++.skip-link { position:fixed; left:16px; top:-80px; z-index:2000; padding:12px 18px; background:#17243b; color:white; border-radius:10px; }
++.skip-link:focus { top:12px; color:white; }
++body > header { padding:14px clamp(16px,3vw,48px); border-color:var(--border-soft); box-shadow:0 2px 14px #17243b04; }
++.brand { letter-spacing:0; }
++.brand-mark { width:38px; height:38px; box-shadow:none; border-radius:12px; }
++.brand-text { letter-spacing:-.035em; }
++.primary-nav { border:0; background:#f2f5fa; box-shadow:none; border-radius:16px; padding:5px; gap:3px; }
++.primary-nav .nav-link { min-height:44px; padding:10px 15px; border-radius:12px; font-size:.8rem; color:#52617a; }
++.primary-nav .nav-link:hover { background:#e8edf7; }
++.primary-nav .nav-link.is-active { background:#fff; color:#3045b4; box-shadow:0 2px 7px #1c2f5512; }
++.nav-icon { width:18px; height:18px; flex:none; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
++.header-logout { min-height:44px; background:transparent!important; border-color:transparent!important; }
++body > .container { max-width:1280px; padding-top:28px; }
++.site-footer { margin-top:48px; border-color:var(--border-soft); background:#fff; }
++.site-footer-links { flex-wrap:wrap; gap:4px 12px; }
++.site-footer-links a { min-height:36px; display:inline-flex; align-items:center; }
++/* Actions: one saturated primary, quiet secondary controls. */
++:where(.dashboard-page,.activities-page,.activity-page,.runner-page,.profile-page) :is(.btn-primary,.plan-entry,#home-generate-plan) {
++  display:inline-flex; justify-content:center; align-items:center; gap:8px; min-height:46px;
++  padding:12px 20px; border:1px solid transparent; border-radius:12px;
++  background:#4259d8; color:#fff; box-shadow:0 4px 12px #4259d81a;
++  font-weight:750; text-transform:none; letter-spacing:0; text-decoration:none;
++}
++:where(.dashboard-page,.activities-page,.activity-page,.runner-page,.profile-page) :is(.btn-primary,.plan-entry,#home-generate-plan):hover { background:#3045b4; color:#fff; }
++:where(.dashboard-page,.activities-page,.activity-page,.runner-page,.profile-page) .btn-secondary { min-height:42px; border:1px solid var(--border-soft); border-radius:11px; background:#fff; color:#344761; letter-spacing:0; text-transform:none; box-shadow:none; }
++:where(.dashboard-page,.activities-page,.activity-page,.runner-page,.profile-page) :is(input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=hidden]):not([type=file]),select,textarea) { border-color:#ccd5e2; border-radius:10px; background:#fff; color:#17243b; min-height:44px; box-shadow:none; }
++:where(.dashboard-page,.activities-page,.activity-page,.runner-page,.profile-page) label { letter-spacing:0; }
++/* A compact welcome, with a graphic illustration rather than invented metrics. */
++.dashboard-page { --home-orange:#4259d8; --home-orange-dark:#3045b4; --home-navy:#17243b; }
++.dashboard-page .dashboard-hero { display:grid; grid-template-columns:minmax(0,1fr); padding:30px; min-height:0; background:#fff; border:1px solid var(--border-soft); border-radius:24px; box-shadow:var(--shadow-soft); }
++.dashboard-page .dashboard-hero:has(.dashboard-visual) { grid-template-columns:minmax(0,1.25fr) minmax(240px,.8fr); align-items:center; gap:24px; }
++.dashboard-page .dashboard-hero::before,.dashboard-page .dashboard-hero::after { display:none; }
++.dashboard-page .dashboard-eyebrow { color:#4259d8; font:750 .72rem Manrope,sans-serif; letter-spacing:.09em; background:none; padding:0; clip-path:none; }
++.dashboard-page .dashboard-hero h1 { font-size:clamp(1.9rem,3.5vw,3rem); line-height:1.15; letter-spacing:-.055em; max-width:none; text-transform:none; }
++.dashboard-page .dashboard-hero p:not(.dashboard-eyebrow) { max-width:48ch; color:#5d6b80; font-size:.95rem; }
++.dashboard-visual { position:relative; padding:20px 14px 12px; border-radius:20px; background:#eef4f6; overflow:hidden; }
++.dashboard-visual svg { display:block; width:100%; height:auto; }
++.dashboard-visual-caption { display:flex; gap:6px; justify-content:center; flex-wrap:wrap; font-size:.68rem; color:#345363; }
++.dashboard-visual-caption span { padding:5px 10px; background:#ffffffba; border:1px solid #fff; border-radius:99px; }
++.dashboard-page .home-view-switcher { width:fit-content; max-width:100%; background:#eaf0f7; border:0; box-shadow:none; margin:22px 0; padding:5px; }
++.dashboard-page .home-view-button { min-width:140px; padding:11px 24px; background:transparent; color:#5d6b80; text-transform:none; letter-spacing:0; font:700 .9rem Manrope,sans-serif; }
++.dashboard-page .home-view-button.is-active { background:#fff; border-color:transparent; color:#3045b4; box-shadow:0 2px 7px #17243b0a; }
++.dashboard-glucose { border-color:#dce9e5; background:linear-gradient(115deg,#fff,#f5fbf8); box-shadow:none; }
++.dashboard-glucose-heading h2::before { content:""; display:inline-block; width:8px; height:8px; border-radius:50%; background:#2b8a70; margin-right:10px; }
++.dashboard-glucose-metrics strong { letter-spacing:-.045em; }
++/* Existing page surfaces and the graphs inside them. */
++:where(.dashboard-page,.activities-page,.activity-page,.runner-page,.profile-page) :is(.card,.home-activity-card,.activity-row,.runner-studio-panel,.runner-data-card,.plan-library,.plan-basis,.time-goal-card,.profile-projection-zone) { border-color:var(--border-soft); border-radius:18px; box-shadow:none; }
++:where(.dashboard-page,.activities-page,.activity-page,.runner-page,.profile-page) :is(.home-activity-card,.activity-row):hover { border-color:#b5c2e1; box-shadow:0 6px 20px #17243b08; transform:none; }
++:where(.dashboard-page,.activities-page,.activity-page,.runner-page) :is(.home-activity-kicker,.activity-type,.activities-summary-label,.home-activity-label,.activity-stat-label,.runner-data-kpi-label) { font-family:Manrope,sans-serif; text-transform:none; letter-spacing:.01em; }
++.activities-page { --line:#e0e6ef; --paper:#f6f8fc; --orange:#4259d8; --orange-dark:#354bbf; --ink:#17243b; }
++.activities-hero { min-height:0; padding:30px; background:linear-gradient(115deg,#fff 65%,#edf3ff); border-radius:24px; box-shadow:none; }
++.activities-hero::after { display:none; }
++.activities-hero::before { background:repeating-radial-gradient(ellipse at center,transparent 0 18px,#c9d8ed 19px 20px,transparent 21px 38px); opacity:.35; bottom:-150px; width:350px; }
++.activities-kicker { background:none; padding:0; clip-path:none; margin-bottom:12px; color:#4259d8; font:750 .72rem Manrope,sans-serif; }
++.activities-hero h1 { font-size:clamp(1.9rem,3.5vw,3rem); max-width:none; line-height:1.15; text-transform:none; letter-spacing:-.05em; }
++.activities-hero p { margin-top:12px; }
++.activities-summary-item { box-shadow:none; border-top:3px solid var(--summary-color,#4259d8); }
++.activities-summary-value { font-size:1.8rem; }
++.activity-main { border-left-width:3px; }
++.activity-sparklines,.home-activity-sparklines { background:#fafbfd; border-color:#e6ecf3; }
++.activity-page .activity-header,.runner-page .runner-topbar { border-color:var(--border-soft); }
++.activity-page .activity-header h1,.runner-page .runner-topbar-title { text-transform:none; letter-spacing:-.035em; }
++:where(.activity-page,.runner-page) :is(.activity-tab-link,.runner-nav-link) { min-height:42px; padding:10px 15px; border-radius:11px; text-transform:none; font-family:Manrope,sans-serif; letter-spacing:0; color:#52617a; background:#fff; border-color:var(--border-soft); }
++:where(.activity-page,.runner-page) :is(.activity-tab-link,.runner-nav-link).is-active { background:#edf0ff; border-color:#c6cef5; color:#3045b4!important; box-shadow:none; }
++.runner-page .runner-nav-link.is-active * { color:#3045b4!important; }
++.profile-page .settings-nav { border-color:var(--border-soft); border-radius:18px; background:#fff; box-shadow:none; padding:12px; }
++.profile-page .settings-nav a { min-height:44px; border-radius:10px; padding:11px 12px; font-size:.85rem; }
++.profile-page .settings-nav a:hover { background:#f3f6fc; }
++.profile-page .settings-nav a.is-active { background:#edf0ff; color:#3045b4; box-shadow:none; }
++.profile-page .settings-nav-index { color:#687ca2; }
++.profile-page .settings-panel-title { font-size:1.4rem; letter-spacing:-.04em; }
++.profile-page .settings-panel-intro { max-width:64ch; line-height:1.6; }
++.dashboard-page .projection-panel h2 { font-size:1.6rem; text-transform:none; letter-spacing:-.04em; }
++.dashboard-page .plan-library { background:#fff; }
++.dashboard-page .plan-library-tab { background:#f7f9fc; border-color:#e0e6ef; text-transform:none; }
++.dashboard-page .plan-library-tab.is-active,.dashboard-page .plan-basis-option:has(input:checked),.dashboard-page .pace-source-option:has(input:checked) { background:#edf0ff; border-color:#aebcf2; color:#3045b4; }
++.dashboard-page .plan-basis-option strong { text-transform:none; }
++.dashboard-page .plan-reference-note { background:#edf7f3; border-color:#65a68d; }
++.dashboard-page .simulation-progress-step { background:#fff; border-color:var(--border-soft); }
++.dashboard-page .simulation-progress-step.is-active { background:#edf0ff; border-color:#bcc8f0; }
++.dashboard-page .simulation-progress-step.is-active b { background:#4259d8; color:#fff; }
++.dashboard-page .course-selection-showcase { border-color:var(--border-soft); }
++@media(max-width:900px) {
++  .primary-nav .nav-link { padding:10px; }
++  .primary-nav .nav-icon { display:none; }
++  .dashboard-page .dashboard-hero:has(.dashboard-visual) { grid-template-columns:1fr; }
++  .dashboard-visual { max-height:170px; }
++  .dashboard-visual svg { height:110px; }
++}
++@media(max-width:640px) {
++  body > .container { padding:18px 14px 94px; }
++  body > header { padding:10px 14px; }
++  .brand-text { font-size:.85rem; }
++  .header-logout .nav-label { display:inline; }
++  .header-logout { padding:8px!important; font-size:.7rem!important; }
++  .dashboard-page .dashboard-hero,.activities-hero { padding:22px; border:1px solid var(--border-soft); border-radius:20px; }
++  .dashboard-page .dashboard-hero h1,.activities-hero h1 { font-size:1.9rem; }
++  .dashboard-page .home-view-switcher { width:100%; }
++  .dashboard-page .home-view-button { flex:1; min-width:0; padding:10px 14px; }
++  .mobile-bottom-nav { padding:8px 8px max(8px,env(safe-area-inset-bottom)); background:#fffffff5; border-color:var(--border-soft); box-shadow:0 -3px 16px #17243b08; }
++  .mobile-bottom-nav a { display:flex; flex-direction:column; gap:4px; min-height:48px; border-radius:12px; background:transparent; color:#5d6b80; }
++  .mobile-bottom-nav a.is-active { color:#3045b4; background:#edf0ff; box-shadow:none; }
++  .mobile-bottom-nav .label { font-size:.65rem; }
++  .mobile-bottom-nav a::after { display:none; }
++  .site-footer-links { gap:4px 8px; }
++}
++@media(prefers-reduced-motion:reduce) { *,*::before,*::after { scroll-behavior:auto!important; animation:none!important; transition:none!important; } }
++
++.profile-page .settings-nav-title { margin:18px 12px 6px; color:#667790; font:700 .68rem Manrope,sans-serif; letter-spacing:.08em; }
++.profile-page .settings-nav-title:first-child { margin-top:4px; }
++.profile-page .btn-danger { min-height:44px; background:#fff3f3; border:1px solid #e5bcbc; color:#a22b36; border-radius:11px; }
++.profile-page .danger-card { border-color:#efd6d8; background:#fffafb; }
++@media(max-width:860px) {
++  body:has(> header.is-authenticated) { padding-top:84px; }
++  .mobile-bottom-nav { padding:6px; border-color:#e0e6ef; box-shadow:0 4px 16px #17243b08; }
++  .mobile-bottom-nav a { flex-direction:column; gap:4px; min-height:52px; padding:7px 3px; color:#5d6b80; }
++  .mobile-bottom-nav a.is-active { background:#edf0ff; color:#3045b4; }
++  .mobile-bottom-nav a::after { display:none; }
++}
++@media(max-width:640px) {
++  .dashboard-page { margin:0; }
++  .dashboard-page .home-view-switcher { grid-template-columns:repeat(2,minmax(0,1fr)); margin:18px 0; }
++  .dashboard-page .dashboard-activities-grid { padding:0; }
++  .dashboard-page .plan-library { border:1px solid var(--border-soft); border-radius:18px; padding:18px; }
++}
++@media(max-width:860px) {
++  body:has(.activities-page),body:has(.activity-page),body:has(.runner-page) { background:#f5f7fa; }
++  body:has(.activities-page) > .container,body:has(.activity-page) > .container { padding:18px 14px 32px; }
++  .activities-page .activities-hero h1,.activities-page .activities-kicker { text-align:left; }
++  .activities-page .activities-summary { grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin:16px 0; }
++  .activities-page .activities-summary-item { min-height:0; padding:12px 10px; border:1px solid #e0e6ef; border-radius:14px; }
++  .activities-page .activities-summary-value { font-size:1.25rem; margin-top:8px; }
++  .activities-page .activities-summary-label,.activities-page .activities-summary-note { font-size:.65rem; }
++  .activities-page .activities-toolbar { margin:22px 0 12px; }
++  .activities-page .activities-list { padding:0; }
++  .activity-page .activity-header { background:transparent; }
++  .activity-page .activity-layout main { padding:0; min-width:0; }
++  .activity-page .activity-sidebar { display:flex!important; flex-direction:row; flex-wrap:nowrap; overflow-x:auto; gap:6px; position:static; padding:6px; margin:16px 0; border:1px solid #e0e6ef; background:#fff; }
++  .activity-page .activity-tab-link { flex:none; margin:0; white-space:nowrap; font-size:.8rem; }
++  .activity-page .activity-tab:not(.is-active) { display:none!important; }
++  .activity-page .activity-tab.is-active { padding:16px!important; }
++}
++.activity-page .activity-heading-kicker { color:#52617a; font-family:Manrope,sans-serif; letter-spacing:.06em; }
+diff --git a/templates/_dashboard_glucose.html b/templates/_dashboard_glucose.html
+new file mode 100644
+--- /dev/null
++++ b/templates/_dashboard_glucose.html
+@@ -0,0 +1,21 @@
++{% if daily_glucose_summary and daily_glucose_summary.available %}
++<section class="dashboard-glucose" aria-labelledby="dashboard-glucose-title">
++  <div class="dashboard-glucose-heading">
++    <h2 id="dashboard-glucose-title">Ma glycémie</h2>
++    <span>{{ daily_glucose_window_label }} · mg/dL</span>
++  </div>
++  <div class="dashboard-glucose-metrics">
++    <div><strong>{{ daily_glucose_summary.avg|round|int }}</strong><span>Moyenne observée</span></div>
++    <div><strong>{{ daily_glucose_summary.pct_in_range|round|int }}<small> %</small></strong><span>Du temps observé entre 70–180</span></div>
++    <div><strong>{{ (daily_glucose_summary.observed_seconds / 3600)|round(1) }}<small> h</small></strong><span>De données aujourd’hui</span></div>
++  </div>
++  {% if daily_glucose_sparkline %}
++  {% set chart = daily_glucose_sparkline %}
++  <svg class="dashboard-glucose-chart" viewBox="0 0 {{ chart.width }} {{ chart.height }}" preserveAspectRatio="none" role="img" aria-label="Évolution de la glycémie enregistrée aujourd’hui. Les interruptions correspondent aux données manquantes.">
++    <rect x="0" y="{{ chart.range_top }}" width="{{ chart.width }}" height="{{ chart.range_height }}" rx="3" fill="#e5f3ec" />
++    <path d="{{ chart.line }}" fill="none" stroke="#287b68" stroke-width="2.5" vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round" />
++  </svg>
++  <p class="dashboard-glucose-caption">Bande verte : 70–180 mg/dL · Les périodes sans données ne sont pas comptabilisées.</p>
++  {% endif %}
++</section>
++{% endif %}
+diff --git a/tests/test_profile_integrity.py b/tests/test_profile_integrity.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_profile_integrity.py
+@@ -0,0 +1,91 @@
++"""In-memory regressions for correcting Strava performance archives."""
++import asyncio
++import datetime as dt
++import unittest
++from types import SimpleNamespace
++from unittest.mock import patch
++
++import tests.test_env  # noqa: F401
++from sqlalchemy import create_engine
++from sqlalchemy.orm import sessionmaker
++from app.database import Base
++from app import logic, models
++from app.routers import webhooks
++
++
++class ProfileIntegrityTests(unittest.TestCase):
++    def setUp(self):
++        self.engine = create_engine('sqlite://')
++        Base.metadata.create_all(self.engine)
++        self.factory = sessionmaker(bind=self.engine, expire_on_commit=False)
++        self.db = self.factory()
++        self.month = dt.date(2026, 1, 1)
++        for user_id in (10, 20):
++            self.db.add(models.User(id=user_id,email=f'{user_id}@example.test',password_hash='unused'))
++        self.db.add(models.StravaToken(user_id=10,athlete_id=789,access_token='test',refresh_token='test',expires_at=0))
++        self.db.commit()
++
++    def tearDown(self):
++        self.db.close()
++        self.engine.dispose()
++
++    def contribute(self, user_id, activity_id, pace=300):
++        self.db.add(models.RunnerProfileActivityContribution(
++            user_id=user_id,strava_activity_id=activity_id,sport='run',
++            activity_start_date=dt.datetime(2026,1,10),metric_scope='slope_zone',
++            slope_band='S0_5',hr_zone='Zone 2',total_duration_sec=600,
++            total_distance_m=2000,total_points=120,pace_duration_sec=600,
++            sum_pace_x_duration=pace*600,
++        ))
++        self.db.flush()
++        logic.rebuild_runner_profile_month_from_contributions(
++            self.db,user_id=user_id,sport='run',month=self.month,
++        )
++        self.db.commit()
++
++    def test_strava_deletion_after_retention_rebuilds_only_affected_profile(self):
++        self.contribute(10, 100, 300)
++        self.contribute(10, 101, 500)
++        self.contribute(20, 100, 700)
++        # No Activity rows: the detailed data was already purged.
++        body=dict(object_type='activity',aspect_type='delete',owner_id=789,object_id=100)
++        with patch.object(webhooks, 'SessionLocal', self.factory):
++            for _ in range(2):
++                self.assertEqual(asyncio.run(webhooks.webhook_event(body)), {'status':'deleted'})
++        self.db.expire_all()
++        self.assertEqual(self.db.query(models.RunnerProfileActivityContribution).filter_by(user_id=10).count(),1)
++        own=self.db.query(models.RunnerProfileMonthly).filter_by(user_id=10,metric_scope='slope_zone').one()
++        peer=self.db.query(models.RunnerProfileMonthly).filter_by(user_id=20,metric_scope='slope_zone').one()
++        self.assertEqual(own.avg_pace_s_per_km,500)
++        self.assertEqual(peer.avg_pace_s_per_km,700)
++        logic.remove_archived_activity_contributions(self.db,user_id=10,strava_activity_id=101)
++        self.assertEqual(self.db.query(models.RunnerProfileMonthly).filter_by(user_id=10).count(),0)
++
++    def test_corrected_sport_and_month_remove_old_cache(self):
++        self.contribute(10,100)
++        activity=models.Activity(user_id=10,athlete_id=789,strava_activity_id=100,
++                                 name='Corrected ride',sport='ride',activity_type='Ride',
++                                 start_date=dt.datetime(2026,2,10),distance=2000,elapsed_time=600)
++        self.db.add(activity)
++        self.db.flush()
++        logic.update_runner_profile_monthly_from_activity(self.db,activity=activity)
++        self.assertEqual(self.db.query(models.RunnerProfileMonthly).filter_by(user_id=10,sport='run',year_month=self.month).count(),0)
++        contribution=self.db.query(models.RunnerProfileActivityContribution).filter_by(user_id=10,metric_scope='activity_meta').one()
++        self.assertEqual(contribution.sport,'ride')
++        self.assertEqual(contribution.activity_start_date.month,2)
++
++    def test_nonfinite_points_and_inconsistent_recorded_speed_are_excluded(self):
++        previous=SimpleNamespace(elapsed_time=0,distance=0,altitude=100,velocity=2,moving=True)
++        for field,value in [('elapsed_time',float('nan')),('distance',float('inf')),
++                            ('altitude',float('nan')),('velocity',float('inf')),
++                            ('velocity',50),('velocity',-2),('distance','invalid')]:
++            current=SimpleNamespace(elapsed_time=5,distance=10,altitude=101,velocity=2,moving=True)
++            setattr(current,field,value)
++            with self.subTest(field=field,value=value):
++                self.assertFalse(logic.is_valid_activity_stream_interval(previous,current))
++        self.assertTrue(logic.is_valid_activity_stream_interval(previous,SimpleNamespace(
++            elapsed_time=5,distance=10,altitude=101,velocity=2,moving=True)))
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tests/test_signup.py b/tests/test_signup.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_signup.py
+@@ -0,0 +1,76 @@
++"""Signup against an isolated database, without startup workers or external calls."""
++import unittest
++from unittest.mock import patch
++
++import tests.test_env
++from fastapi import FastAPI
++from fastapi.testclient import TestClient
++from sqlalchemy import create_engine
++from sqlalchemy.orm import sessionmaker
++from sqlalchemy.pool import StaticPool
++from starlette.middleware.sessions import SessionMiddleware
++
++from app import main
++from app.database import Base
++from app.models import User
++
++
++class SignupTests(unittest.TestCase):
++    def setUp(self):
++        self.engine = create_engine('sqlite://', connect_args={'check_same_thread': False}, poolclass=StaticPool)
++        Base.metadata.create_all(self.engine)
++        self.factory = sessionmaker(bind=self.engine, expire_on_commit=False)
++        app = FastAPI()
++        app.include_router(main.app.router)
++        app.add_middleware(SessionMiddleware, secret_key='signup-test-only')
++        self.client = TestClient(app)  # No lifespan: never start production workers.
++        self.database_patch = patch.object(main, 'SessionLocal', self.factory)
++        self.database_patch.start()
++
++    def tearDown(self):
++        self.client.close()
++        self.database_patch.stop()
++        self.engine.dispose()
++
++    def test_anonymous_form_is_accessible(self):
++        response = self.client.get('/ui/signup')
++        self.assertEqual(response.status_code, 200)
++        self.assertIn('autocomplete="new-password"', response.text)
++        self.assertNotIn('signup-email-error', response.text)
++
++    def test_duplicate_email_preserves_safe_fields_but_never_password(self):
++        with self.factory() as db:
++            db.add(User(email='runner@example.test', password_hash='unused'))
++            db.commit()
++        response = self.client.post('/ui/signup', data={
++            'email': 'runner@example.test', 'password': 'never-echo-this-password',
++            'first_name': '<script>alert(1)</script>', 'last_name': 'Martin', 'location': 'Annecy',
++        })
++        self.assertEqual(response.status_code, 400)
++        self.assertIn('Cette adresse est déjà utilisée.', response.text)
++        self.assertIn('value="runner@example.test"', response.text)
++        self.assertIn('value="Martin"', response.text)
++        self.assertIn('value="Annecy"', response.text)
++        self.assertIn('&lt;script&gt;', response.text)
++        self.assertNotIn('<script>alert(1)</script>', response.text)
++        self.assertNotIn('never-echo-this-password', response.text)
++        self.assertNotIn('session=', response.headers.get('set-cookie', ''))
++        with self.factory() as db:
++            self.assertEqual(db.query(User).count(), 1)
++
++    def test_success_keeps_profile_and_starts_authenticated_welcome(self):
++        response = self.client.post('/ui/signup', data={
++            'email': 'new@example.test', 'password': 'a-test-password',
++            'first_name': 'Camille', 'last_name': 'Martin', 'location': 'Annecy',
++        }, follow_redirects=False)
++        self.assertEqual(response.status_code, 302)
++        with self.factory() as db:
++            user = db.query(User).one()
++            self.assertTrue(main.pwd_context.verify('a-test-password', user.password_hash))
++            self.assertEqual((user.first_name, user.last_name, user.location), ('Camille', 'Martin', 'Annecy'))
++            self.assertEqual(response.headers['location'], f'/ui/user/{user.id}/welcome')
++        self.assertIn('session=', response.headers['set-cookie'])
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/work/audit-parcours-coureur-2026-11-21.md b/work/audit-parcours-coureur-2026-11-21.md
+new file mode 100644
+--- /dev/null
++++ b/work/audit-parcours-coureur-2026-11-21.md
+@@ -0,0 +1,114 @@
++# Audit du parcours coureur — 21 novembre 2026
++
++La structure des données est cohérente : une sortie produit des points détaillés, puis des contributions individuelles et des agrégats mensuels. Elle permet de conserver un profil après suppression des données détaillées. En revanche, **un modèle lissé n’est pas encore une prédiction de chrono validée** et **le nettoyage d’une activité aberrante n’est pas encore complet**.
++
++Audit du code local, tests sur base SQLite en mémoire et contrôle du rendu avec des données fictives. Pas de mesure de précision sur les coureurs réels, pas de migration ni de nettoyage de la base de production, pas de paiement ou d’envoi Strava déclenché.
++
++## Ce qui a été corrigé
++
++- Le plan est réactivé par `PLAN_BUILDER_ENABLED=true` (valeur par défaut). Accès depuis le bouton **Préparer mon plan de course**, puis `?view=plan`. Le tableau de bord et la navigation principale restent en place. Les brouillons sont sauvegardables et réouvrables ; l’import GPX personnel est reconnecté.
++- Les deux intentions sont explicites : **Estimer avec mes allures** et **Répartir mon chrono cible**. Le réglage manuel est accessible aussi avec un chrono cible, lorsque le coureur ne dispose pas de références exploitables.
++- Le plan affiche le nombre de tranches issues du profil personnel et du collectif. Une référence collective n’est plus présentée comme une mesure du niveau personnel.
++- L’initialisation du formulaire attend maintenant ses dépendances JavaScript : auparavant, le script pouvait appeler `PaceCurve` avant le chargement de la bibliothèque différée.
++- Un événement de suppression Strava retire désormais les contributions et reconstruit les agrégats même si la sortie détaillée a déjà été purgée. Le traitement répété reste sans effet supplémentaire.
++- Une correction de sport ou de mois invalide aussi l’ancien agrégat. Les intervalles contenant des valeurs non finies ou une vitesse de course manifestement invalide sont rejetés.
++- Présentation allégée : introduction plus compacte, suppression du bloc redondant « premier plan en 4 étapes », onglets plus courts, couleurs claires. La glycémie du jour dispose d’une carte graphique lorsqu’il existe des observations et une connexion CGM reconnue. Les trous de données restent visibles ; les pourcentages sont calculés sur la durée observée.
++- L’endpoint de livraison PDF ne livre plus gratuitement un nouveau plan lorsque la vente est désactivée. Le bouton indique cette indisponibilité. Aucun paramètre Stripe n’a été activé. Attention : avec la vente désactivée, cette protection bloque également une nouvelle livraison d’un ancien achat ; une politique distincte de re-téléchargement reste à définir.
++
++Fichiers principaux : [configuration](../app/settings.py), [routes et tableau de bord](../app/main.py), [traitement et archives](../app/logic.py), [webhooks](../app/routers/webhooks.py), [interface du plan](../templates/user_dashboard.html), [carte glycémie](../templates/_dashboard_glucose.html), [styles](../static/css/plan-flow.css).
++
++## Audit de la séquence
++
++```mermaid
++flowchart LR
++  A[Sortie Strava] --> B[File de traitements]
++  B --> C[Points GPS / FC / glycémie]
++  C --> D[Contrôles et agrégats de sortie]
++  D --> E[Contribution individuelle archivée]
++  E --> F[Profil mensuel et courbe modélisée]
++  F --> G[Tableau de bord]
++  F --> H[Estimation ou chrono cible]
++  H --> I[Aperçu / brouillon]
++  I --> J[Plan détaillé payé]
++```
++
++| Étape | Ce qui fonctionne | Limite ou travail restant |
++|---|---|---|
++| Import Strava | File de traitements pour créations et mises à jour ; activités identifiées par utilisateur et identifiant Strava. | Ne pas considérer tout changement GPS comme automatiquement notifié. Ajouter une commande de réanalyse contrôlée. |
++| Enrichissement | Données sportives et CGM rapprochées dans le temps ; description construite à partir des mesures. | Plusieurs erreurs de stockage ou d’agrégation sont capturées puis le traitement continue. Distinguer « importé », « profil calculé », « publié sur Strava » et « incomplet ». |
++| Nettoyage | Pauses, ruptures temporelles, vitesses et déplacements verticaux improbables sont filtrés. Les valeurs NaN/inf sont désormais rejetées. | Ces seuils ne détectent pas tout : mauvais sport, FC erronée, altitude décalée ou sortie partiellement motorisée. Ajouter une exclusion réversible du profil, avec motif et quantité de données rejetées. |
++| Archivage | Contribution par sortie conservée, agrégats mensuels reconstructibles. La conservation des détails est de 14 jours dans le code. | Après purge, on peut retirer une contribution entière, mais plus recalculer ses points GPS. Versionner le nettoyage et le modèle avant de purger ; conserver les informations suffisantes pour une correction. |
++| Tableau de bord | Graphiques existants, statistiques personnelles, mesures CGM facultatives ; pas de nouvelle rubrique ajoutée. | Le tableau de bord charge encore des points détaillés pour des graphiques récents. Utiliser davantage les résumés en cache et réserver les détails à la page de sortie. |
++| Plan de course | Même référence modélisée utilisée pour les allures par pente ; répartition par tronçon, pauses et objectif cible. | Pas de validation prédiction/réalité sur un historique indépendant. La précision dépend du terrain et de la représentativité des sorties. |
++| Vente et livraison | Brouillons, états d’achat, Stripe, crédits et génération PDF existent. | L’accès payé et le calcul doivent être davantage contrôlés côté serveur avant une ouverture commerciale générale. |
++
++Strava documente les événements de création, suppression et modification de titre/type/visibilité, ainsi qu’un acquittement sous deux secondes. Le traitement asynchrone des créations/mises à jour est donc adapté. La reconstruction d’archives lors d’une suppression reste synchrone : la déplacer aussi dans une file si elle dépasse ce délai. Un passage en privé peut produire un événement de suppression selon les autorisations accordées. [Documentation officielle des webhooks](https://developers.strava.com/docs/webhooks/).
++
++## Fiabilité de la projection
++
++La référence actuelle sélectionne une cellule personnelle suffisamment documentée (300 secondes et 20 points), sinon la médiane d’au moins huit autres coureurs pour la tranche et la zone. Le profil combiné est ajusté par une courbe quadratique asymétrique à un seul minimum : elle arrondit la tendance plutôt que de suivre chaque oscillation observée. C’est cohérent avec la courbe rouge demandée. Voir [sélection des références](../app/pace_reference.py), [modèle](../app/pace_trend.py) et [courbe partagée](../static/js/pace-curve.js).
++
++Le chrono utilise actuellement les distances par **tranches de pente**, avec l’allure modélisée au centre de chaque tranche. Le dessin est continu, mais l’intégration reste discrétisée. Sur une tranche très large, une pente de 31 % et une pente de 39 % utilisent le même repère. Une amélioration pertinente serait d’intégrer la formule sur des segments de pente plus fins, avec exactement le même calcul pour l’écran, la sauvegarde et le PDF.
++
++Pour une allure de référence `p(g)` en secondes/km et des distances `dᵢ` en km :
++
++- Estimation : `T = Σ dᵢ × p(gᵢ) × facteur_parcours + pauses`.
++- Chrono cible : `k = (T_cible − pauses) / T_mouvement_de_référence` ; toutes les allures sont multipliées par `k`. La forme de la courbe est conservée.
++
++Le second mode construit des temps de passage compatibles avec l’objectif ; il **ne démontre pas que cet objectif est réalisable**. Une augmentation des pauses impose des allures plus rapides pour conserver le total.
++
++Trois améliorations de fond sont prioritaires :
++
++1. **Revoir l’agrégation des allures.** Les archives pondèrent des allures de sortie par leur durée. Cette moyenne peut différer d’une allure fondée sur distance et temps : 1 km en 5 min puis 1 km en 10 min donne 7 min 30/km au total, contre 8 min 20/km avec cette pondération. Définir l’estimateur voulu, utiliser des distances et durées valides correspondantes, versionner puis reconstruire les données compatibles. Pas de changement silencieux des anciens profils dans ce lot.
++2. **Valider chronologiquement.** Pour chaque sortie de validation, construire le profil uniquement avec les sorties antérieures, projeter son parcours puis comparer temps en mouvement et pauses séparément. Mesurer erreur médiane et dispersion selon distance, pente, durée et part de données personnelles. Les fourchettes affichées devront venir de ces erreurs, pas d’un pourcentage arbitraire.
++3. **Afficher la qualité utile au coureur.** Période, sorties contributrices, part du parcours couverte par des références personnelles/collectives, date de mise à jour. Distinguer la dispersion entre coureurs d’un intervalle d’incertitude personnel. Les effets de fatigue, technicité, météo et altitude ne sont pas validés par le seul modèle pente/allure.
++
++Le collectif est aujourd’hui lissé avant la construction de la référence combinée, qui peut l’être à nouveau. Une évolution souhaitable est de sélectionner les observations et médianes fiables puis de ne faire qu’un ajustement final. Les courbes de quantiles doivent aussi garder leur ordre.
++
++## Coureur sans historique Strava
++
++| Situation | Comportement à conserver |
++|---|---|
++| Données personnelles suffisantes | Courbe personnelle dans les zones documentées ; complément collectif explicite. |
++| Pas d’historique, collectif suffisant | Courbe médiane comme **repère collectif**. Une estimation ne doit pas être annoncée comme personnalisée. |
++| Pas d’historique et collectif insuffisant | Demander des repères manuels, ou une activité importée. Ne pas fabriquer un profil individuel. Le mode manuel est désormais accessible avec un objectif de temps. |
++| Chrono cible choisi | Employer la forme de référence disponible et ajuster son échelle. Afficher « objectif réparti », avec pauses comprises. |
++
++À terme, une allure connue sur plat ou un chrono récent peut aider à calibrer le niveau d’un nouveau coureur. Cela ne mesure pas sa technique en descente ni sa résistance sur un ultra. Le niveau de personnalisation doit rester visible.
++
++## Nettoyer réellement une sortie incohérente
++
++La correction des suppressions archivées ferme une faille concrète, mais ne suffit pas à promettre un profil intégralement nettoyable. Il reste à :
++
++- Ajouter « Exclure du profil de performance » et « Restaurer », sans effacer l’activité affichée. Conserver cette décision afin qu’une synchronisation ne réintroduise pas la sortie.
++- Invalider contributions, agrégats, courbe personnelle, collectif et caches après une correction.
++- Recalculer les records VAM : `delete_activity_live_data` conserve actuellement leurs valeurs en détachant leur `activity_id`. Un mauvais record peut donc survivre au retrait de sa sortie. Conserver aussi l’identifiant Strava d’origine sur le record pour les archives.
++- Traiter la modification de FC maximale comme une nouvelle version de classification. Les archives par zone ne permettent pas toujours de reclasser précisément sans les données de FC sous-jacentes.
++- Marquer explicitement une archive complète et sa version avant toute purge des détails ; rendre une réanalyse idempotente et observable.
++
++## Design et offre payante proposés
++
++**Accueil :** conserver « Mes sorties / Mon profil », une synthèse personnelle compacte, la glycémie si disponible, puis les activités avec leurs graphiques actuels. Les indicateurs kcal restent des estimations sur les sorties ; pas de nouveau simulateur ni de menu supplémentaire. Pour les écrans détaillés, réduire les paragraphes, garder les explications longues dans une aide dépliable, harmoniser bleu descente / vert roulant / orange montée.
++
++**Plan :** garder trois étapes visibles — parcours, méthode, résultat. Montrer d’abord profil altimétrique, chrono ou objectif, pauses et courbe d’allure utilisée. Mettre les réglages nutritionnels détaillés derrière une action explicite. Un aperçu de quelques passages suffit à expliquer le produit ; le résultat complet ne devrait pas déjà être livré au navigateur derrière un simple masquage.
++
++**Plan payé :** annoncer précisément les éléments inclus : PDF, feuille de route, passages/ravitos, allures par tronçon, pauses, barrières disponibles et version de la référence. Afficher le prix final calculé par le serveur, les conditions de modification et la disponibilité du re-téléchargement. Le code contient plusieurs tarifs et des libellés de prix en dur : les centraliser.
++
++Avant ouverture générale : rendre le calcul serveur faisant autorité, rattacher le droit d’achat à un parcours et à une version autorisée, et contrôler ce lien à chaque livraison. Actuellement `_upsert_course_plan_snapshot` peut modifier le contenu d’un plan acheté tout en conservant son statut. La consommation des crédits et les livraisons doivent aussi résister aux demandes simultanées et aux répétitions de notifications de paiement. Aucun test de paiement réel n’a été effectué ici.
++
++**Enrichissement Strava :** conserver le texte personnel et privilégier 3–4 lignes complémentaires aux statistiques natives. Exemple de structure, à remplir uniquement avec des données présentes :
++
++```text
++⛰ Montée : pente moyenne · allure · intensité dominante
++↘ Descente : pente moyenne · allure
++🔥 Énergie estimée : total · répartition montée / roulant / descente
++🟢 Glycémie : temps observé dans la plage · durée de données
++```
++
++Éviter une impression de graphique précis à partir de barres emoji et de nombreuses décimales. L’API permet d’enrichir la description textuelle ; les graphiques interactifs détaillés restent sur le site. [Référence officielle Strava](https://developers.strava.com/docs/reference/#api-Activities-updateActivity).
++
++## Vérification et suite proposée
++
++Tests locaux : suite Python de 74 tests réussie ; 9 tests JavaScript sur les courbes, le chrono cible, le mode manuel et l’ordre de chargement réussis. Les nouvelles régressions couvrent notamment suppression après purge, répétition de webhook, conservation des autres coureurs, changement de mois/sport, valeurs non finies, brouillons et absence de livraison quand la vente est fermée. Contrôle visuel sur des données fictives ; syntaxe des scripts issus du rendu vérifiée.
++
++Ordre recommandé : **1. exclusion réversible et records propres ; 2. estimateur/version des archives et validation des chronos ; 3. calcul et droits d’achat côté serveur ; 4. finalisation de l’aperçu payant**. La reconnexion du plan et les allègements d’interface sont réalisés dans le code local ; ce rapport ne constitue pas une validation de précision ni une mise en production commerciale.

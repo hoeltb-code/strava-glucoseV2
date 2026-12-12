@@ -4,17 +4,23 @@
 
 {% block extra_head %}
 {% if plan_builder_enabled %}
-<script defer src="/static/js/pace-curve.js?v=2"></script>
+<script defer src="/static/js/pace-curve.js?v=3"></script>
+<link rel="stylesheet" href="/static/css/course-plan-guide.css?v=3">
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css">
+<script defer src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"></script>
 {% endif %}
 <link rel="stylesheet" href="/static/css/user_dashboard-1.css?v=3">
-<link rel="stylesheet" href="/static/css/runner-studio.css?v=2">
 <link rel="stylesheet" href="/static/css/plan-flow.css?v=1">
+<link rel="stylesheet" href="/static/css/dashboard-home.css?v=3">
 {% endblock %}
 
 {% block content %}
-<div class="dashboard-page">
+<div class="dashboard-page{% if not custom_course_mode and not plan_builder_enabled %} dashboard-home{% endif %}">
 
+{% if archive_stale %}
+<div class="payment-confirmation" role="status">Certaines archives ne peuvent pas être vérifiées : des repères ont été conservés sans mise à jour ou ne sont pas disponibles. <a href="/ui/user/{{ user.id }}/runner-profile">Voir ton profil</a>.</div>
+{% endif %}
 {% set runner_name = user.first_name or user.email.split('@')[0] %}
 {% if request.query_params.get('payment_plan') == 'credits' %}
 <div class="payment-confirmation" role="status">Paiement confirmé : 3 crédits viennent d’être ajoutés à ton compte. Tu recevras aussi la confirmation et la facture Stripe par e-mail.</div>
@@ -42,36 +48,16 @@
       Tes sorties, tes repères de performance et ta glycémie si tu la suis.
     </p>
     {% if plan_builder_available %}<a class="plan-entry" href="/ui/user/{{ user.id }}?view=plan">Préparer mon plan de course →</a>{% endif %}
+    {% if request.session.get("user_id") == 1 %}
+    <a class="custom-simulator-back studio-owner-link" href="/ui/gps-3d-studio">GPS 3D Studio ↗</a>
+    <a class="custom-simulator-back studio-owner-link" href="/ui/gps-3d-studio-organizer">Créateur de parcours 3D ↗</a>
+    {% endif %}
     {% endif %}
   </div>
-  {% if not custom_course_mode and not plan_builder_enabled %}
-  <div class="dashboard-visual" aria-hidden="true">
-    <svg viewBox="0 0 460 200" fill="none">
-      <circle cx="367" cy="48" r="32" fill="#ddea93"/>
-      <path d="M-20 150Q55 68 115 108T240 86T480 128V210H-20Z" fill="#d8e9e5"/>
-      <path d="M-10 174Q58 108 128 144T275 120T480 160V210H-10Z" fill="#bcd8d3"/>
-      <path d="M-20 129Q70 26 145 88T290 69T480 106" stroke="#fff" stroke-width="2"/>
-      <path d="M-20 111Q70 8 145 70T290 51T480 88" stroke="#fff" stroke-width="1.5" opacity=".6"/>
-      <path d="M22 157C80 155 82 86 143 92S213 170 274 121 352 79 433 97" stroke="#fff" stroke-width="12" stroke-linecap="round"/>
-      <path d="M22 157C80 155 82 86 143 92S213 170 274 121 352 79 433 97" stroke="#4259d8" stroke-width="4" stroke-linecap="round"/>
-      <circle cx="143" cy="92" r="7" fill="#4259d8" stroke="white" stroke-width="3"/>
-      <circle cx="274" cy="121" r="7" fill="#4259d8" stroke="white" stroke-width="3"/>
-      <circle cx="433" cy="97" r="7" fill="#4259d8" stroke="white" stroke-width="3"/>
-    </svg>
-    <div class="dashboard-visual-caption"><span>Terrain</span><span>Effort</span><span>Progression</span></div>
-  </div>
-  {% endif %}
 </section>
 
-{% if not custom_course_mode and not plan_builder_enabled %}
-<nav class="home-view-switcher" aria-label="Contenu de l’accueil">
-  <button type="button" class="home-view-button is-active" data-home-view-button="activities" aria-selected="true">Mes sorties</button>
-  <button type="button" class="home-view-button" data-home-view-button="plan" aria-selected="false">Mon profil</button>
-</nav>
-{% endif %}
-
-<div class="home-view-panel{% if plan_builder_enabled %} is-active{% endif %}" data-home-view-panel="plan">
 {% if plan_builder_enabled %}
+<div class="home-view-panel is-active" data-home-view-panel="plan">
 {% set draft_plans = saved_course_plans|selectattr('status', 'equalto', 'draft')|list %}
 {% set purchased_plans = saved_course_plans|selectattr('status', 'equalto', 'purchased')|list %}
 <section class="plan-library" id="home-plan-library" aria-labelledby="home-plan-library-title">
@@ -97,12 +83,25 @@
 {% set descent_profile = profile_zone.get('Sneg10_15') or profile_zone.get('Sneg5_10') %}
 <section class="projection-workbench" aria-label="Simulation de course">
   <div class="projection-panel" id="simulation">
-    <h2>{% if custom_course_mode %}Simuler ma propre trace GPX{% else %}Simuler une course{% endif %}</h2>
-    <ol class="simulation-progress" aria-label="Progression de la simulation">
-      <li class="simulation-progress-step is-active" data-plan-progress="course"><b>1</b><span>{% if custom_course_mode %}Ma trace{% else %}Parcours{% endif %}</span></li>
-      <li class="simulation-progress-step" data-plan-progress="method"><b>2</b><span>Méthode</span></li>
-      <li class="simulation-progress-step" data-plan-progress="plan"><b>3</b><span>Mon plan</span></li>
-    </ol>
+    <div class="course-guide-progress">
+      <p id="home-guide-step" aria-live="polite">Étape 1 sur 4</p>
+      <progress id="home-guide-progress" max="4" value="1" aria-label="Progression du plan de course"></progress>
+      <nav class="course-guide-nav" aria-label="Étapes du plan">
+        <button type="button" data-guide-jump="0" aria-current="step">1. Choisir</button>
+        <button type="button" data-guide-jump="1" disabled>2. Découvrir</button>
+        <button type="button" data-guide-jump="2" disabled>3. Préparer</button>
+        <button type="button" data-guide-jump="3" disabled>4. Lire</button>
+      </nav>
+      <p id="home-guide-save-status" role="status"></p>
+    </div>
+    <section class="course-guide-card" id="home-guide-course">
+    <div class="course-guide-body">
+    <h2 tabindex="-1">Choisir mon parcours</h2>
+    <p>Une course officielle peut déjà contenir les ravitos et les barrières. Un fichier GPX fournit le tracé, pas forcément ces informations.</p>
+    <div class="course-guide-sources" role="group" aria-label="Source du parcours">
+      <button id="home-guide-official" type="button" aria-pressed="{{ 'false' if custom_course_mode else 'true' }}">Course officielle</button>
+      <button id="home-guide-source" type="button" aria-pressed="{{ 'true' if custom_course_mode else 'false' }}">Importer mon GPX</button>
+    </div>
     <form class="projection-form" id="home-projection-form">
       <div class="course-selection-showcase" {% if custom_course_mode %}hidden{% endif %}>
         <label for="home-official-course">Choisis un parcours</label>
@@ -124,7 +123,6 @@
               {% for course in official_courses %}<option value="{{ course.id }}" {% if not course.route_available %}disabled{% endif %}>{{ course.name }} · {{ course.distance_km }} km{% if not course.route_available %} · GPX indisponible{% endif %}</option>{% endfor %}
             </select>
           </details>
-          <a class="course-custom-link" href="/ui/user/{{ user.id }}/course-simulator">＋ Créer une simulation avec ma propre trace GPX</a>
         </div>
       </div>
       <div id="home-gpx-source" class="gpx-upload-card" {% if not custom_course_mode %}hidden aria-hidden="true"{% endif %}>
@@ -142,16 +140,41 @@
         </div>
       </div>
     </form>
-    <section class="plan-basis" aria-labelledby="home-plan-basis-title">
-      <h3 id="home-plan-basis-title">Comment veux-tu construire ton plan ?</h3>
-      <p>Choisis une base simple. Tu pourras toujours affiner les réglages ensuite.</p>
-      <div class="plan-basis-options" role="radiogroup" aria-label="Base de calcul du plan">
-        <label class="plan-basis-option"><input type="radio" name="home-plan-basis" value="target" checked><strong>Répartir mon chrono cible</strong><span>Construire les passages pour un objectif choisi, pauses comprises.</span></label>
-        <label class="plan-basis-option"><input type="radio" name="home-plan-basis" value="paces"><strong>Estimer avec mes allures</strong><span>Calculer un temps indicatif à partir de mon profil.</span></label>
-      </div>
+    <p id="home-guide-preview-status" role="status"></p>
+    <div class="course-guide-actions"><button type="button" id="home-guide-show-route" disabled>Voir le parcours</button></div>
+    </div>
     </section>
+    <section class="course-guide-card" id="home-guide-route" hidden>
+    <div class="course-guide-body">
+    <h2 id="home-guide-course-label" tabindex="-1">Découvrir mon parcours</h2>
+    <div id="home-guide-preview" hidden></div>
+    <details id="home-guide-point-editor" class="course-guide-extras"><summary id="home-guide-point-editor-label">Régler les pauses aux ravitos</summary>
+      <p>Les pauses s’ajoutent au temps en mouvement. Laisse la durée vide si tu ne la connais pas encore.</p>
+    </details>
+    <div class="course-guide-actions">
+      <button type="button" data-guide-back="course">Changer de parcours</button>
+      <button type="button" id="home-guide-continue" disabled>Voir mon chrono</button>
+    </div>
+    </div>
+    </section>
+    <section class="course-guide-card" id="home-guide-chrono" hidden>
+    <div class="course-guide-body">
+    <h2 tabindex="-1">Préparer mon chrono</h2>
+    <div class="course-guide-estimate" role="status">
+      <p>Ton repère</p>
+      <strong id="home-guide-chrono-label">—</strong>
+      <p id="home-guide-estimate"></p>
+    </div>
+    <details class="course-guide-extras"><summary>Sur quoi se base ce temps ?</summary>
+      <p id="home-guide-confidence"></p><p>Le repère ne prévoit ni la météo, ni l’état des sentiers, ni la fatigue le jour J.</p>
+    </details>
+    <div hidden><input type="radio" name="home-plan-basis" value="paces" checked><input type="radio" name="home-plan-basis" value="target"></div>
+    <button class="course-guide-link" type="button" id="home-guide-objective" aria-controls="home-time-basis-settings" aria-expanded="false">J’ai un autre objectif</button>
+    <button class="course-guide-link" type="button" id="home-guide-pauses">Modifier mes pauses</button>
+    <button class="course-guide-link" type="button" id="home-guide-untimed-button">Continuer sans chrono</button>
     <div class="simulation-quick-settings">
-      <div class="profile-projection-zone profile-history-choice" id="home-history-basis-settings" hidden>
+      <details class="profile-projection-zone profile-history-choice" id="home-history-basis-settings">
+        <summary>Affiner l’estimation</summary>
         <h3 class="pace-choice-title">La base de mes allures</h3>
         <p class="pace-source-title">Comment souhaites-tu définir tes allures ?</p>
         <div class="pace-source-options" role="radiogroup" aria-label="Source des allures">
@@ -177,7 +200,7 @@
         <p id="home-reference-quality" class="plan-reference-note" role="status"></p>
         <p id="home-profile-zone-note">La courbe d’allure recalculée dans cette zone cardiaque sert de référence à la projection.</p>
         <p class="profile-cardio-note">Les zones dépendent de ta FC maximale. <a href="/ui/user/{{ user.id }}/profile">Vérifier mes réglages →</a></p>
-      </div>
+      </details>
       <div class="time-goal-card" id="home-time-basis-settings">
         <h3 class="pace-choice-title">Mon objectif de temps</h3>
         <div hidden aria-hidden="true"><input type="radio" name="home-time-mode" value="automatic" checked><input type="radio" name="home-time-mode" value="target"></div>
@@ -185,19 +208,31 @@
           <label for="home-target-hours">Heures<input id="home-target-hours" type="number" min="0" max="99" step="1" value="0"></label>
           <label for="home-target-minutes">Minutes<input id="home-target-minutes" type="number" min="0" max="59" step="1" value="0"></label>
         </div>
-        <p class="time-goal-note" id="home-time-goal-note">Le relief du GPX, tes allures par pente et les arrêts ravito restent pris en compte. Toutes les allures sont ajustées pour répartir ton objectif total. Ce calcul ne confirme pas que ce chrono est réalisable.</p>
+        <p class="time-goal-note" id="home-time-goal-note">Pauses comprises. Cet objectif sert à répartir les passages, sans garantir qu’il est réalisable.</p>
+        <p id="home-guide-target-feedback" role="status"></p>
       </div>
     </div>
-    <section class="plan-ready-card" id="home-plan-ready-card" aria-live="polite">
-      <div><h3>Ton plan est prêt à être calculé</h3><p id="home-plan-recap">Choisis un parcours pour commencer.</p></div>
-      <button type="submit" form="home-projection-form" id="home-generate-plan" disabled>Générer mon plan</button>
+    <div class="course-guide-actions">
+      <button type="button" data-guide-back="route">Retour au parcours</button>
+      <button type="submit" form="home-projection-form" id="home-generate-plan" disabled>Créer mon plan</button>
+    </div>
+    </div>
     </section>
+    <section class="course-guide-card" id="home-guide-plan" hidden>
+    <div class="course-guide-body">
+    <h2 tabindex="-1">Lire mon plan</h2>
+    <p id="home-guide-plan-label" hidden></p>
+    <div id="home-guide-untimed" hidden></div>
+    <p id="home-guide-plan-empty">Calcule ton plan pour retrouver tes passages et ton roadbook.</p>
     <div class="generation-steps" id="home-generation-steps" hidden aria-live="polite">
       <span class="generation-step" data-generation-step="0"><i></i>Analyse de la trace</span>
       <span class="generation-step" data-generation-step="1"><i></i>Calcul des allures</span>
       <span class="generation-step" data-generation-step="2"><i></i>Répartition du D+ et des tronçons</span>
       <span class="generation-step" data-generation-step="3"><i></i>Préparation des ravitos</span>
     </div>
+    <div id="home-guide-result-content" hidden>
+    <section id="home-guide-legs" aria-label="Passages estimés"></section>
+    <details class="course-guide-extras"><summary>Nutrition, profil détaillé et réglages de départ</summary>
     <div class="nutrition-plan-heading" id="home-nutrition-heading">
       <h3 class="projection-section-title" id="home-nutrition-title">Ton plan en un coup d’œil</h3>
     </div>
@@ -267,6 +302,7 @@
             <label for="home-vam-30">VAM à +30 %<output id="home-vam-30-output">— m/h</output><input id="home-vam-30" type="range" min="100" max="3000" step="10"></label>
           </div>
         </details>
+        <div class="projection-status" id="home-projection-status" aria-live="polite"></div>
       </div>
       <div class="profile-pacing-preview" aria-live="polite">
         <div class="profile-pacing-heading">
@@ -305,8 +341,12 @@
     </div>
       </div>
     </details>
-    <div class="projection-status" id="home-projection-status" aria-live="polite"></div>
+    </details>
     <div class="projection-result" id="home-projection-result" aria-live="polite"></div>
+    </div>
+    <div class="course-guide-actions"><button type="button" data-guide-back="chrono">Retour au chrono</button></div>
+    </div>
+    </section>
   </div>
 
 </section>
@@ -347,9 +387,37 @@
     const terrainPaceOverviewHost = document.getElementById('home-terrain-pace-overview');
     const carbohydrateProfileHost = document.getElementById('home-carbohydrate-profile');
     const generatePlanButton = document.getElementById('home-generate-plan');
-    const planReadyCard = document.getElementById('home-plan-ready-card');
-    const planRecap = document.getElementById('home-plan-recap');
-    const planProgressSteps = Array.from(document.querySelectorAll('[data-plan-progress]'));
+    const guideCourse = document.getElementById('home-guide-course');
+    const guideRoute = document.getElementById('home-guide-route');
+    const guideChrono = document.getElementById('home-guide-chrono');
+    const guidePlan = document.getElementById('home-guide-plan');
+    const guidePreview = document.getElementById('home-guide-preview');
+    const guidePreviewStatus = document.getElementById('home-guide-preview-status');
+    const guideEstimate = document.getElementById('home-guide-estimate');
+    const guideContinue = document.getElementById('home-guide-continue');
+    const guideResult = document.getElementById('home-guide-result-content');
+    const guideLegs = document.getElementById('home-guide-legs');
+    const guideEmpty = document.getElementById('home-guide-plan-empty');
+    const guideShowRoute = document.getElementById('home-guide-show-route');
+    const guideObjective = document.getElementById('home-guide-objective');
+    const guidePointEditor = document.getElementById('home-guide-point-editor');
+    const guideUntimed = document.getElementById('home-guide-untimed');
+    const guideUntimedButton = document.getElementById('home-guide-untimed-button');
+    const guideSaveStatus = document.getElementById('home-guide-save-status');
+    const guideScreens = [guideCourse, guideRoute, guideChrono, guidePlan];
+    let guideStep = 0;
+    let guideVisited = 0;
+    let guidePlanMode = '';
+    let guideEstimateAvailable = false;
+    let guideReturningFromPauses = false;
+    let guideMap;
+    let guideMapData;
+    let guideMapMarker;
+    let routeRequest;
+    let previewData;
+    let submittingPlan = false;
+    let routeRevision = 0;
+    let activeRouteSource;
     const generationSteps = document.getElementById('home-generation-steps');
     const generationStepItems = Array.from(document.querySelectorAll('[data-generation-step]'));
     const planThinkingModal = document.getElementById('home-plan-thinking-modal');
@@ -493,30 +561,366 @@
       return Boolean(officialCourseInput.value || (fileInput.files && fileInput.files[0]));
     }
 
+    function openGuide(card, focus = true, fromHistory = false) {
+      const index = guideScreens.indexOf(card);
+      if (index < 0 || (index > 0 && !previewData) || (index === 3 && !guidePlanMode)) return;
+      if (!fromHistory && index !== guideStep) history.pushState({ ...history.state, raceGuide: index }, '');
+      else if (fromHistory) history.replaceState({ ...history.state, raceGuide: index }, '');
+      guideStep = index;
+      guideVisited = Math.max(guideVisited, index);
+      guideScreens.forEach(screen => { screen.hidden = screen !== card; });
+      const step = index + 1;
+      document.getElementById('home-guide-step').textContent = `Étape ${step} sur ${guideScreens.length}`;
+      document.getElementById('home-guide-progress').value = step;
+      updatePlanFlow();
+      if (!fromHistory && previewData) scheduleCoursePlanSave();
+      if (focus) card.querySelector('h2').focus();
+      if (card === guideRoute) {
+        if (previewData?.official_course) showGuideMap();
+        guideMap?.resize();
+      }
+    }
+
+    function coursePaceReference(data, zone, allowGeneric = false) {
+      if (!terrainHasCoverage(data)) return null;
+      const distances = {};
+      for (const segment of data.km_splits || []) {
+        for (const part of segment.slope_distribution || []) {
+          distances[part.slope_id] = (distances[part.slope_id] || 0) + Number(part.distance_km);
+        }
+      }
+      const manual = manualProfileIsActive();
+      return PaceCurve.planReference(distances, slopeCenters, id => manual
+        ? { pace: manualPaceForSlope(id), source: 'Allures manuelles' }
+        : projectedPaceForSlope(id, zone), allowGeneric);
+    }
+
+    function guidePauseSummary(data) {
+      return guidePoints(data).reduce((summary, point) => {
+        summary.seconds += point.stopSeconds;
+        if (point.type !== 'control' && !point.stopKnown) summary.unknown++;
+        return summary;
+      }, { seconds: 0, unknown: 0 });
+    }
+
+      function showUntimedPlan(focus = true) {
+        if (!previewData) return;
+        const data = previewData;
+        const finish = Number(data.total_distance_km);
+        const points = [...guidePoints(data), { km: finish, label: 'Arrivée' }];
+        let previous = 0;
+        guideUntimed.innerHTML = `<p><strong>Plan sans chrono · ${finish.toFixed(1)} km</strong></p>
+          <p>Cette fiche organise ton parcours et tes pauses. Elle ne contient ni heures de passage ni marges aux barrières.</p>
+          <ol>${points.map(point => {
+            let start = 0, gain = 0, loss = 0;
+            for (const row of data.km_splits || []) {
+              const end = Number(row.cumulative_km);
+              const overlap = Math.max(0, Math.min(end, point.km) - Math.max(start, previous));
+              const share = end > start ? overlap / (end - start) : 0;
+              gain += share * Number(row.elevation_gain_m);
+              loss += share * Number(row.elevation_loss_m);
+              start = end;
+            }
+            const length = Math.max(0, point.km - previous);
+            previous = point.km;
+            return `<li class="course-guide-leg"><strong>${escapeHtml(point.label)}</strong> · km ${point.km.toFixed(1)}
+              <p>${length.toFixed(1)} km depuis le point précédent${terrainHasCoverage(data) ? ` · D+ ${Math.round(gain)} m · D− ${Math.round(loss)} m` : ' · Dénivelé indisponible'}${point.stopKnown ? ` · Pause prévue : ${Math.round(point.stopSeconds / 60)} min` : ''}</p>
+              ${point.cutoffLabel ? `<p>Barrière publiée : ${escapeHtml(point.cutoffLabel)}</p>` : ''}</li>`;
+          }).join('')}</ol>`;
+        guideUntimed.hidden = false;
+        guideEmpty.hidden = guideResult.hidden = true;
+        result.classList.remove('is-visible');
+        refreshLiveProjection = null;
+        guidePlanMode = 'untimed';
+        openGuide(guidePlan, focus, !focus);
+        if (focus) scheduleCoursePlanSave(null, 0);
+      }
+
+      function invalidateGuidePlan() {
+        if (guideStep === 3 || !guidePlanMode) return;
+        guidePlanMode = '';
+        refreshLiveProjection = null;
+        result.classList.remove('is-visible');
+        status.textContent = 'Réglages modifiés : recrée le plan pour actualiser les passages.';
+        updatePlanFlow();
+        scheduleCoursePlanSave();
+      }
+    function routeData() {
+      const source = officialCourseInput.value || fileInput.files?.[0];
+      if (!source) return Promise.reject(new Error('Choisis un parcours.'));
+      if (routeRequest?.source === source) return routeRequest.promise;
+      const body = new FormData();
+      body.append(typeof source === 'string' ? 'course_id' : 'gpx_file', source);
+      body.append('allow_incomplete_elevation', 'true');
+      const promise = fetch('/ui/user/{{ user.id }}/runner-profile/pace-projection', { method: 'POST', body })
+        .then(async response => {
+          const data = await response.json();
+          if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Impossible de lire ce parcours.');
+          return data;
+        }).catch(error => {
+          if (routeRequest?.promise === promise) routeRequest = null;
+          throw error;
+        });
+      routeRequest = { source, promise };
+      return promise;
+    }
+
+    function guidePoints(data) {
+      return (data.official_course ? officialCoursePoints(data.official_course, data.elevation_profile) : getAidStations())
+        .filter(point => point.km > 0 && point.km <= Number(data.total_distance_km))
+        .sort((a, b) => a.km - b.km);
+    }
+
+    function updateGuideEstimate() {
+      if (!previewData) return;
+      const zone = zoneInput.value;
+      const manual = manualProfileIsActive();
+      const model = coursePaceReference(previewData, zone);
+      const coefficient = Math.max(0, Math.min(175, Number(previewData.official_course?.course_coefficient_percent ?? 100) || 100));
+      const sources = new Set();
+      let moving = 0;
+      let missing = !terrainHasCoverage(previewData);
+      for (const segment of previewData.km_splits || []) {
+        for (const part of segment.slope_distribution || []) {
+          if (!(part.distance_km > 0)) continue;
+          const reference = model?.references[part.slope_id];
+          const pace = paceWithCourseDifficulty(reference?.pace, coefficient);
+          if (!(pace > 0)) missing = true;
+          else {
+            moving += pace * part.distance_km;
+            sources.add(manual ? 'Allures manuelles' : reference.source);
+          }
+        }
+      }
+      const { seconds: stops, unknown } = guidePauseSummary(previewData);
+      const interpolated = sources.delete('interpolated');
+      const confidence = document.getElementById('home-guide-confidence');
+      confidence.textContent = manual ? 'Ce temps repose sur les allures que tu as renseignées.'
+        : sources.has('Modèle personnel') && sources.has('Médiane collective') ? 'Tes sorties servent de base là où elles suffisent. Pour les autres pentes, on utilise les allures observées chez des coureurs de l’application.'
+        : sources.has('Modèle personnel') ? 'On utilise les allures observées lors de tes sorties sur des pentes similaires.'
+        : sources.has('Médiane collective') ? 'On utilise les allures observées chez des coureurs de l’application sur des pentes similaires. Ce repère ne mesure pas ton niveau.'
+        : 'Il manque une référence couvrant le parcours. Tu peux toujours préparer les étapes et les ravitos.';
+      if (interpolated) confidence.textContent += ' Quelques pentes manquantes ont été estimées entre des pentes voisines documentées.';
+      const available = !missing && moving > 0;
+      guideEstimateAvailable = available;
+      document.getElementById('home-guide-chrono-label').textContent = available ? `≈ ${formatDuration(moving + stops)}` : 'Indisponible';
+      guideEstimate.textContent = !terrainHasCoverage(previewData)
+        ? 'Il manque des altitudes dans la trace. Tu peux quand même préparer un plan sans horaires.'
+        : !available
+        ? 'Il manque des allures pour certaines pentes. Tu peux affiner l’estimation ci-dessous.'
+        : `${formatDuration(moving)} en mouvement${stops || !unknown ? ` + ${Math.round(stops / 60)} min de pauses renseignées` : ''}${unknown ? ' · pauses non renseignées non incluses' : ''}.`;
+      if (available) guideEstimate.textContent += manual ? ' · Tes allures saisies'
+        : sources.has('Médiane collective') && sources.has('Modèle personnel') ? ' · Tes sorties et celles de la communauté'
+        : sources.has('Médiane collective') ? ' · Repère de la communauté'
+        : ' · D’après tes sorties';
+      updatePlanFlow();
+    }
+
+    function renderGuidePreview(data) {
+      const points = guidePoints(data);
+      const profile = data.elevation_profile || [];
+      const distance = Number(data.total_distance_km);
+      const gain = (data.km_splits || []).reduce((sum, row) => sum + Number(row.elevation_gain_m || 0), 0);
+      const loss = (data.km_splits || []).reduce((sum, row) => sum + Number(row.elevation_loss_m || 0), 0);
+      const name = data.official_course?.name || manualCourseNameInput.value.trim() || 'Ma trace GPX';
+      const label = `${distance.toFixed(1)} km${terrainHasCoverage(data) ? ` · D+ ${Math.round(gain)} m · D− ${Math.round(loss)} m` : ' · Dénivelé incomplet ou indisponible'}`;
+      document.getElementById('home-guide-course-label').textContent = name;
+      const track = (data.route_profile || profile).filter(point => Number.isFinite(point.longitude) && Number.isFinite(point.latitude));
+      if (guideMapData !== data) {
+        guideMap?.remove();
+        guideMap = guideMapMarker = null;
+        guideMapData = data;
+        guidePreview.innerHTML = `<p class="course-guide-metrics">${escapeHtml(label)}</p>
+          ${track.length >= 2 && data.official_course ? `<div class="course-guide-map-frame">
+            <div id="home-guide-map" aria-label="Carte du parcours" hidden></div>
+            <p id="home-guide-map-status" role="status"></p>
+            <button type="button" id="home-guide-load-map" hidden>Réessayer la carte</button>
+          </div>` : '<p class="course-guide-note">Le fond de carte externe est réservé aux parcours officiels pour préserver la confidentialité des traces importées.</p>'}
+          ${terrainHasCoverage(data) ? elevationProfileSvg(profile, [], '') : '<p>Altitude indisponible pour ce parcours.</p>'}
+          <details id="home-guide-passages" class="course-guide-extras"><summary></summary><ol class="course-guide-points"></ol></details>`;
+        guidePreview.querySelector('#home-guide-load-map')?.addEventListener('click', showGuideMap);
+      } else {
+        guidePreview.querySelector('.course-guide-metrics').textContent = label;
+      }
+      const list = guidePreview.querySelector('#home-guide-passages');
+      list.hidden = !points.length;
+      list.querySelector('summary').textContent = points.length === 1 ? 'Voir le point de passage' : `Voir les ${points.length} points de passage`;
+      list.querySelector('ol').innerHTML = points.map((point, i) => `<li><button type="button" data-guide-point="${i}" aria-pressed="false"><span><strong>${escapeHtml(point.label)}</strong><small>${point.type === 'control' ? 'Contrôle' : point.type === 'aid_assistance' ? 'Ravito avec assistance' : 'Ravito'}</small></span><span>km ${point.km.toFixed(1)}</span></button></li>`).join('');
+      guidePreview.hidden = false;
+      const profileSvg = guidePreview.querySelector('.projection-profile svg');
+      profileSvg?.querySelector('[data-guide-marker]')?.remove();
+      guideMapMarker?.remove();
+      guideMapMarker = null;
+      updateGuideMapPoints(points);
+      guidePreview.querySelectorAll('[data-guide-point]').forEach(button => button.addEventListener('click', () => {
+        const point = points[Number(button.dataset.guidePoint)];
+        guidePreview.querySelectorAll('[data-guide-point]').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+        if (profileSvg && distance > 0) {
+          profileSvg.querySelector('[data-guide-marker]')?.remove();
+          const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+          const x = 12 + (profileSvg.viewBox.baseVal.width - 24) * (point.routeKm ?? point.km) / Math.max(0.1, profile.at(-1).distance_km);
+          for (const [key, value] of Object.entries({ x1: x, x2: x, y1: 5, y2: profileSvg.viewBox.baseVal.height - 18, 'data-guide-marker': '' })) line.setAttribute(key, value);
+          profileSvg.append(line);
+        }
+        if (guideMap && track.length) {
+          const location = guideTrackCoordinate(track, point.routeKm ?? point.km);
+          guideMapMarker?.remove();
+          guideMapMarker = new maplibregl.Marker({ color: '#3349cf' }).setLngLat(location).addTo(guideMap);
+          guideMap.easeTo({ center: location });
+        }
+      }));
+    }
+
+    function guideTrackCoordinate(track, km) {
+      const point = track.reduce((a, b) => Math.abs(a.distance_km - km) <= Math.abs(b.distance_km - km) ? a : b);
+      return [point.longitude, point.latitude];
+    }
+
+    function updateGuideMapPoints(points) {
+      const source = guideMap?.getSource('course-stops');
+      if (!source) return;
+      const track = guideMapData.route_profile || guideMapData.elevation_profile;
+      source.setData({ type: 'FeatureCollection', features: [
+        { km: 0, type: 'start' }, ...points.filter(point => point.type !== 'control'), { km: guideMapData.total_distance_km, type: 'finish' },
+      ].map(point => ({
+        type: 'Feature', properties: { kind: point.type },
+        geometry: { type: 'Point', coordinates: guideTrackCoordinate(track, point.routeKm ?? point.km) },
+      })) });
+    }
+
+    function showGuideMap() {
+      const host = document.getElementById('home-guide-map');
+      const message = document.getElementById('home-guide-map-status');
+      const button = document.getElementById('home-guide-load-map');
+      if (!host || guideMap || !guideMapData) return;
+      const data = guideMapData;
+      const coordinates = (data.route_profile || data.elevation_profile).map(point => [point.longitude, point.latitude]);
+      if (coordinates.length < 2) return;
+      const fallback = () => {
+        if (guideMapData !== data) return;
+        guideMap?.remove();
+        guideMap = guideMapMarker = null;
+        host.hidden = true;
+        message.textContent = 'Le fond de carte n’a pas pu être chargé. Le profil et les points restent disponibles.';
+        button.textContent = 'Réessayer la carte';
+        button.hidden = false;
+      };
+      if (!window.maplibregl) return fallback();
+      host.hidden = false;
+      button.hidden = true;
+      message.textContent = 'Chargement de la carte…';
+      try {
+        const bounds = coordinates.reduce((extent, point) => extent.extend(point), new maplibregl.LngLatBounds(coordinates[0], coordinates[0]));
+        const map = new maplibregl.Map({
+          container: host, style: 'https://tiles.openfreemap.org/styles/liberty',
+          bounds, fitBoundsOptions: { padding: 34, maxZoom: 15 }, scrollZoom: false,
+        });
+        guideMap = map;
+        map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+        const timeout = window.setTimeout(() => { if (guideMap === map) fallback(); }, 12000);
+        map.once('remove', () => window.clearTimeout(timeout));
+        map.once('load', () => {
+          window.clearTimeout(timeout);
+          map.addSource('course-trace', { type: 'geojson', data: { type: 'Feature', geometry: { type: 'LineString', coordinates }, properties: {} } });
+          map.addLayer({ id: 'course-outline', type: 'line', source: 'course-trace', paint: { 'line-width': 7, 'line-color': '#fff' } });
+          map.addLayer({ id: 'course-trace', type: 'line', source: 'course-trace', paint: { 'line-width': 4, 'line-color': '#3349cf' } });
+          map.addSource('course-stops', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+          map.addLayer({ id: 'course-stops', type: 'circle', source: 'course-stops', paint: {
+            'circle-color': ['match', ['get', 'kind'], 'start', '#0b775a', 'finish', '#15243e', '#e3a334'],
+            'circle-radius': 5, 'circle-stroke-width': 2, 'circle-stroke-color': '#fff',
+          } });
+          updateGuideMapPoints(guidePoints(data));
+          message.textContent = 'Vert : départ · Jaune : ravitos · Bleu nuit : arrivée';
+        });
+      } catch (error) {
+        console.warn('[course-plan] fond de carte', error);
+        fallback();
+      }
+    }
+
+    async function refreshGuideRoute() {
+      const revision = ++routeRevision;
+      const source = officialCourseInput.value || fileInput.files?.[0];
+      if (activeRouteSource && activeRouteSource !== source) {
+        activeCoursePlanId = ''; activeCoursePlanStatus = 'draft'; activeCoursePlanSettings = {}; savedCustomGpxText = '';
+        window.clearTimeout(coursePlanSaveTimer);
+      }
+      activeRouteSource = source;
+      previewData = null;
+      guideVisited = 0;
+      openGuide(guideCourse, false, true);
+      guidePlanMode = '';
+      guideUntimed.hidden = true;
+      guideEstimateAvailable = false;
+      guideSaveStatus.textContent = '';
+      guidePreview.hidden = true;
+      guideResult.hidden = true;
+      guideEmpty.hidden = false;
+      guideMap?.remove();
+      guideMap = guideMapData = guideMapMarker = null;
+      document.getElementById('home-guide-course-label').textContent = 'Découvrir mon parcours';
+      document.getElementById('home-guide-plan-label').textContent = '';
+      document.getElementById('home-guide-chrono-label').textContent = '';
+      refreshLiveProjection = null;
+      latestProjectionTotalSeconds = 0;
+      result.classList.remove('is-visible');
+      raceSettings.replaceChildren();
+      generationSteps.hidden = true;
+      status.textContent = '';
+      guideEstimate.textContent = 'Choisis un parcours pour obtenir un repère de chrono.';
+      guidePreviewStatus.textContent = '';
+      updatePlanFlow();
+      if (!hasSelectedCourse()) return;
+      guidePreviewStatus.textContent = 'Lecture du parcours…';
+      const pending = routeData();
+      try {
+        const data = await pending;
+        if (revision !== routeRevision) return;
+        previewData = data;
+        renderGuidePreview(data);
+        guidePreviewStatus.textContent = '';
+        updateGuideEstimate();
+      } catch (error) {
+        if (revision === routeRevision) {
+          previewData = null;
+          updatePlanFlow();
+          guidePreviewStatus.textContent = error.message || 'Impossible de lire ce parcours.';
+        }
+      }
+    }
+
+    function terrainHasCoverage(data) {
+      return data.has_complete_elevation === true;
+    }
+
     function updatePlanFlow() {
       const hasCourse = hasSelectedCourse();
       const basis = selectedPlanBasis();
-      planProgressSteps.forEach((step) => {
-        const key = step.dataset.planProgress;
-        const complete = key === 'course' || key === 'method' ? hasCourse : false;
-        const active = key === 'course' ? !hasCourse : key === 'plan' && hasCourse;
-        step.classList.toggle('is-done', complete);
-        step.classList.toggle('is-active', active);
+      guideContinue.disabled = !previewData;
+      guideShowRoute.disabled = !previewData;
+      guidePointEditor.hidden = !previewData || (Boolean(officialCourseInput.value) && !aidStationList.children.length);
+      const target = basis === 'target';
+      const objective = requestedTargetSeconds();
+      const pauses = previewData ? guidePauseSummary(previewData).seconds : 0;
+      const targetModel = target && previewData ? coursePaceReference(previewData, zoneInput.value, true) : null;
+      const targetError = !target ? '' : !targetModel ? 'Impossible de répartir cet objectif sur ce relief avec les données disponibles.'
+        : objective && objective - pauses < 60 ? 'Prévois au moins une minute de mouvement en plus de tes pauses.' : '';
+      document.getElementById('home-guide-target-feedback').textContent = targetError || (targetModel?.generic ? 'Répartition indicative sur le relief, sans allures personnelles. Elle ne prédit pas ton arrivée.' : '');
+      generatePlanButton.disabled = submittingPlan || !previewData || (target && (!objective || Boolean(targetError)));
+      if (!submittingPlan) generatePlanButton.textContent = !target && !guideEstimateAvailable ? 'Créer mon plan sans chrono' : 'Créer mon plan';
+      guideUntimedButton.hidden = !target && !guideEstimateAvailable;
+      document.getElementById('home-guide-pauses').hidden = guidePointEditor.hidden;
+      document.querySelectorAll('[data-guide-jump]').forEach(button => {
+        const index = Number(button.dataset.guideJump);
+        button.disabled = index > guideVisited || (index === 3 && !guidePlanMode);
+        if (index === guideStep) button.setAttribute('aria-current', 'step');
+        else button.removeAttribute('aria-current');
       });
-      if (generatePlanButton) generatePlanButton.disabled = !hasCourse;
       if (!result.classList.contains('is-visible') && profileLiveTotal && profileLiveStopDetail) {
         profileLiveTotal.textContent = hasCourse ? 'Génère ton plan pour avoir ton chrono' : 'Sélectionne un parcours';
         profileLiveStopDetail.textContent = hasCourse ? 'Le relief et les ravitos seront pris en compte.' : 'Arrêts ravito · 0 min';
       }
-      if (planRecap) {
-        if (!hasCourse) planRecap.textContent = 'Choisis un parcours pour commencer.';
-        else {
-          const selected = officialCourses.find((course) => course.id === officialCourseInput.value);
-          const courseName = selected?.name || manualCourseNameInput.value.trim() || fileInput.files?.[0]?.name?.replace(/\.gpx$/i, '') || 'ta trace GPX';
-          const method = basis === 'target' ? 'objectif de temps' : (selectedPaceSource() === 'manual' ? 'allures manuelles' : 'allures issues de ton historique');
-          planRecap.textContent = `${courseName} · ${method}. Nous calculerons le relief, les tronçons, les allures et les ravitos.`;
-        }
-      }
+
     }
 
     function setGenerationStage(stage) {
@@ -574,6 +978,8 @@
       }
       if (historyIntensitySettings) historyIntensitySettings.hidden = usesManualPaces;
       if (timeBasisSettings) timeBasisSettings.hidden = basis !== 'target';
+      guideObjective.setAttribute('aria-expanded', String(basis === 'target'));
+      guideObjective.textContent = basis === 'target' ? 'Revenir au repère' : 'J’ai un autre objectif';
       const targetModeInput = timeModeInputs.find((input) => input.value === 'target');
       const automaticModeInput = timeModeInputs.find((input) => input.value === 'automatic');
       if (targetModeInput) targetModeInput.checked = basis === 'target';
@@ -583,22 +989,16 @@
         manualMode.checked = usesManualPaces;
         if (manualWasEnabled !== manualMode.checked) manualMode.dispatchEvent(new Event('change'));
       }
-      if (advancedSettings) {
-        advancedSettings.hidden = !usesManualPaces;
-        advancedSettings.open = usesManualPaces;
-      }
+      if (advancedSettings && usesManualPaces) advancedSettings.open = true;
       if (advancedTitle) advancedTitle.textContent = usesManualPaces ? 'Paramétrage manuel' : 'Affiner mon plan';
       if (advancedDescription) advancedDescription.textContent = usesManualPaces
         ? 'Règle tes allures par pente avant de générer ton plan.'
         : 'Allures manuelles, ravitos et détail du profil.';
-      if (advancedSettings && planReadyCard && nutritionSettings) {
-        if (usesManualPaces) planReadyCard.before(advancedSettings);
-        else nutritionSettings.after(advancedSettings);
-      }
       refreshTimeGoalUi();
       updatePlanFlow();
       if (refreshLiveProjection) refreshLiveProjection();
-      if (!usesManualPaces) loadHistoryProfileForWindow();
+      updateGuideEstimate();
+      if (!usesManualPaces) loadHistoryProfileForWindow().then(updateGuideEstimate);
     }
 
     async function loadHistoryProfileForWindow({ force = false } = {}) {
@@ -1167,24 +1567,33 @@
       // jamais effacer les informations saisies dans les autres lignes.
     }
 
-    function addAidStation(type) {
-      const index = aidStationList.querySelectorAll('.aid-station-row').length;
+    let nextAidStationId = 0;
+    function addAidStation(type, savedPoint) {
+      const index = nextAidStationId++;
       aidStationList.insertAdjacentHTML('beforeend', `
         <div class="aid-station-row">
           <div><label for="aid-name-${index}">Nom du point</label><input id="aid-name-${index}" class="aid-name" type="text" placeholder="ex. Col de la Forclaz"></div>
           <div><label for="aid-type-${index}">Type</label><select id="aid-type-${index}" class="aid-type"><option value="aid" ${type === 'aid' ? 'selected' : ''}>Ravito autonome</option><option value="aid_assistance" ${type === 'aid_assistance' ? 'selected' : ''}>Ravito avec assistance</option><option value="control" ${type === 'control' ? 'selected' : ''}>Contrôle</option></select></div>
           <div><label for="aid-km-${index}">Kilomètre</label><input id="aid-km-${index}" class="aid-km" type="number" min="0" step="0.1" placeholder="24.5"></div>
-          <div><label for="aid-stop-${index}">Arrêt prévu · min</label><input id="aid-stop-${index}" class="aid-stop" type="number" min="0" max="90" step="1" value="5"></div>
+          <div><label for="aid-stop-${index}">Arrêt prévu · min</label><input id="aid-stop-${index}" class="aid-stop" type="number" min="0" max="120" step="1"></div>
           <button type="button" class="aid-save">Valider</button>
           <button type="button" class="aid-remove" aria-label="Supprimer le point ${index + 1}">Supprimer</button>
         </div>`);
       const row = aidStationList.lastElementChild;
+      if (savedPoint) {
+        row.querySelector('.aid-name').value = savedPoint.label || '';
+        row.querySelector('.aid-km').value = savedPoint.km;
+        if (savedPoint.stopKnown !== false) row.querySelector('.aid-stop').value = savedPoint.stopSeconds / 60;
+      }
       row.querySelector('.aid-save').addEventListener('click', () => {
         row.classList.add('is-saved');
         row.querySelector('.aid-save').textContent = 'Validé';
+        scheduleCoursePlanSave();
       });
       row.querySelector('.aid-remove').addEventListener('click', () => {
         row.remove();
+        invalidateGuidePlan();
+        scheduleCoursePlanSave();
       });
       row.querySelectorAll('input, select').forEach((input) => ['input', 'change'].forEach((eventName) => input.addEventListener(eventName, () => {
         row.classList.remove('is-saved');
@@ -1197,7 +1606,8 @@
         label: row.querySelector('.aid-name').value.trim() || `Point ${index + 1}`,
         type: row.querySelector('.aid-type').value,
         km: Number(row.querySelector('.aid-km').value),
-        stopSeconds: Number(row.querySelector('.aid-stop').value || 0) * 60,
+        stopKnown: row.querySelector('.aid-type').value === 'control' || row.querySelector('.aid-stop').value !== '',
+        stopSeconds: row.querySelector('.aid-type').value === 'control' ? 0 : Math.max(0, Math.min(120, Number(row.querySelector('.aid-stop').value) || 0)) * 60,
       })).filter((aid) => Number.isFinite(aid.km) && aid.km > 0).sort((a, b) => a.km - b.km);
     }
 
@@ -1212,7 +1622,7 @@
           <div><label>Nom</label><input type="text" value="${point.name}" disabled></div>
           <div><label>Type</label><input type="text" value="${point.type === 'aid_station_assistance' ? 'Avec assistance' : 'Ravito'}" disabled></div>
           <div><label>Kilomètre</label><input type="text" value="${Number(point.km).toFixed(1)}" disabled></div>
-          <div><label for="official-stop-${point.order}">Arrêt prévu · min</label><input id="official-stop-${point.order}" class="aid-stop" data-course-km="${point.km}" type="number" min="0" max="120" step="1" value="0"></div>
+          <div><label for="official-stop-${point.order}">Arrêt prévu · min</label><input id="official-stop-${point.order}" class="aid-stop" data-course-km="${point.km}" type="number" min="0" max="120" step="1"></div>
         </div>`).join('');
     }
 
@@ -1223,7 +1633,12 @@
       gpxSource.setAttribute('aria-hidden', String(!useCustomTrace));
       fileInput.required = useCustomTrace;
       fileInput.disabled = !useCustomTrace;
-      customCoursePoints.hidden = !useCustomTrace;
+      document.getElementById('home-guide-source').setAttribute('aria-pressed', String(useCustomTrace));
+      document.getElementById('home-guide-official').setAttribute('aria-pressed', String(!useCustomTrace));
+      document.getElementById('home-guide-point-editor-label').textContent = useCustomTrace ? 'Ajouter ou modifier un ravito' : 'Régler les pauses aux ravitos';
+      courseSelectionShowcase.hidden = useCustomTrace;
+      courseSelectionShowcase.setAttribute('aria-hidden', String(useCustomTrace));
+      customCoursePoints.hidden = !useCustomTrace && !official;
       if (!useCustomTrace && customSegmentExplorerHost) {
         customSegmentExplorerHost.hidden = true;
         customSegmentExplorerHost.innerHTML = '';
@@ -1253,7 +1668,7 @@
         aid_station_assistance: 'aid_assistance',
         checkpoint: 'control',
       };
-      const stopOverrides = new Map(Array.from(aidStationList.querySelectorAll('[data-course-km]')).map((input) => [input.dataset.courseKm, Number(input.value || 0) * 60]));
+      const stopOverrides = new Map(Array.from(aidStationList.querySelectorAll('[data-course-km]')).filter(input => input.value !== '').map(input => [input.dataset.courseKm, Math.max(0, Math.min(120, Number(input.value) || 0)) * 60]));
       return (course?.points || []).map((point) => {
         const officialKm = Number(point.km);
         const latitude = Number(point.latitude); const longitude = Number(point.longitude);
@@ -1271,7 +1686,7 @@
         }
         return {
           label: point.name || 'Point de course', type: typeMap[point.type], km: officialKm, routeKm,
-          stopSeconds: stopOverrides.get(String(point.km)) || 0, cutoffLabel: point.cutoff_label || '',
+          stopSeconds: stopOverrides.get(String(point.km)) || 0, stopKnown: stopOverrides.has(String(point.km)), cutoffLabel: point.cutoff_label || '',
         };
       }).filter((point) => point.type && Number.isFinite(point.km) && point.km > 0).sort((a, b) => a.km - b.km);
     }
@@ -1300,7 +1715,7 @@
       if (refreshLiveProjection) refreshLiveProjection();
     });
     historyWindowInput?.addEventListener('change', () => {
-      loadHistoryProfileForWindow({ force: true });
+      loadHistoryProfileForWindow({ force: true }).then(updateGuideEstimate);
       scheduleCoursePlanSave();
     });
     function collectCoursePlanSettings() {
@@ -1314,7 +1729,9 @@
         nutrition_energy_balance: Boolean(nutritionEnergyBalanceInput?.checked), weight: weightInput?.value || '',
         departure_date: raceSettings?.querySelector('.race-setting-date')?.value || '',
         departure_hour: raceSettings?.querySelector('.race-setting-hour')?.value || '', departure_minute: raceSettings?.querySelector('.race-setting-minute')?.value || '',
-        stops: Array.from(raceSettings?.querySelectorAll('.race-setting-stop') || []).map((input) => ({ km: input.dataset.stopKm, minutes: input.value })),
+        stops: Array.from(aidStationList.querySelectorAll('[data-course-km]')).map((input) => ({ km: input.dataset.courseKm, minutes: input.value })),
+        custom_points: officialCourseInput.value ? [] : getAidStations(),
+        guide_step: guideStep, guide_plan_mode: guidePlanMode,
         gpx_text: savedCustomGpxText || '',
       };
     }
@@ -1323,7 +1740,9 @@
       if (restoringCoursePlan || coursePlanSaveInFlight) return null;
       const selectedCourse = officialCourses.find((course) => course.id === officialCourseInput.value);
       const courseName = selectedCourse?.name || manualCourseNameInput?.value?.trim() || '';
-      if (!selectedCourse && !courseName) return null;
+      if (!selectedCourse && (!courseName || !fileInput.files?.[0])) return null;
+      const sourceAtSave = activeRouteSource;
+      guideSaveStatus.textContent = 'Enregistrement…';
       coursePlanSaveInFlight = true;
       try {
         const response = await fetch('/ui/user/{{ user.id }}/course-plans', {
@@ -1336,18 +1755,21 @@
         });
         if (!response.ok) throw new Error('Sauvegarde du plan impossible.');
         const payload = await response.json();
-        if (payload?.plan?.id) {
+        if (payload?.plan?.id && sourceAtSave === activeRouteSource) {
           activeCoursePlanId = payload.plan.id;
           activeCoursePlanStatus = payload.plan.status || activeCoursePlanStatus;
           activeCoursePlanSettings = payload.plan.settings || activeCoursePlanSettings;
           showSavedPlanInLibrary(payload.plan);
           const url = new URL(window.location.href);
           url.searchParams.set('plan', activeCoursePlanId);
-          history.replaceState({}, '', `${url.pathname}${url.search}${url.hash || '#simulation'}`);
+          history.replaceState({ ...history.state, raceGuide: guideStep }, '', `${url.pathname}${url.search}${url.hash || '#simulation'}`);
+          guideSaveStatus.textContent = selectedCourse || savedCustomGpxText
+            ? 'Brouillon enregistré' : 'Réglages enregistrés, mais la trace GPX devra être importée à nouveau.';
         }
-        return payload.plan;
+          return sourceAtSave === activeRouteSource ? payload.plan : null;
       } catch (error) {
         console.warn('[course-plan] sauvegarde brouillon', error);
+        if (sourceAtSave === activeRouteSource) guideSaveStatus.textContent = 'Brouillon non enregistré. Réessaie en modifiant le plan.';
         return null;
       } finally {
         coursePlanSaveInFlight = false;
@@ -1359,7 +1781,10 @@
       // téléchargement reste verrouillé jusqu'à la validation explicite.
       if (restoringCoursePlan) return;
       window.clearTimeout(coursePlanSaveTimer);
-      coursePlanSaveTimer = window.setTimeout(() => { saveCoursePlanDraft(calculation); }, delay);
+      coursePlanSaveTimer = window.setTimeout(() => {
+        if (coursePlanSaveInFlight) scheduleCoursePlanSave(calculation, 250);
+        else saveCoursePlanDraft(calculation);
+      }, delay);
     }
 
     async function archiveCoursePlan(planId, button) {
@@ -1449,6 +1874,11 @@
         customCourseMode = true;
         manualCourseNameInput.value = resumedCoursePlan.course_name || 'Ma trace GPX';
         updateCourseSource();
+        if (Array.isArray(settings.custom_points)) {
+          for (const point of settings.custom_points) {
+            if (point && ['aid', 'aid_assistance', 'control'].includes(point.type) && Number.isFinite(point.km) && Number.isFinite(point.stopSeconds)) addAidStation(point.type, point);
+          }
+        }
         try {
           const transfer = new DataTransfer();
           transfer.items.add(new File([settings.gpx_text], `${manualCourseNameInput.value || 'trace'}.gpx`, { type: 'application/gpx+xml' }));
@@ -1457,10 +1887,28 @@
           console.warn('[course-plan] restauration GPX', error);
         }
       }
+      if (resumedCoursePlan.course_id) {
+        for (const stop of settings.stops || []) {
+          const input = Array.from(aidStationList.querySelectorAll('[data-course-km]')).find(item => Number(item.dataset.courseKm) === Number(stop.km));
+          if (input) input.value = stop.minutes;
+        }
+      }
       syncPlanBasisUi(); refreshManualLabels();
       activatePlanLibrary(resumedCoursePlan.status === 'purchased' ? 'purchased' : 'draft');
       restoringCoursePlan = false;
-      if (resumedCoursePlan.course_id || (resumedCoursePlan.source_type === 'custom' && settings.gpx_text)) window.setTimeout(() => form.requestSubmit(), 180);
+      if (hasSelectedCourse()) {
+        const pending = refreshGuideRoute();
+        const revision = routeRevision;
+        pending.then(() => {
+          if (revision !== routeRevision || !previewData || guideCourse.hidden) return;
+          const step = Number.isInteger(settings.guide_step) ? settings.guide_step : 3;
+          if (step === 3 && settings.guide_plan_mode === 'untimed') showUntimedPlan(false);
+          else if (step === 3) {
+            openGuide(guideChrono, false, true);
+            if (!generatePlanButton.disabled) form.requestSubmit();
+          } else openGuide(guideScreens[step], false, true);
+        });
+      }
     }
 
     function activatePlanLibrary(tab) {
@@ -1471,14 +1919,20 @@
       });
       document.querySelectorAll('[data-plan-library-panel]').forEach((panel) => { panel.hidden = panel.dataset.planLibraryPanel !== tab; });
       if (courseSelectionShowcase) {
-        courseSelectionShowcase.hidden = tab !== 'new';
-        courseSelectionShowcase.setAttribute('aria-hidden', String(tab !== 'new'));
+        const hidden = tab !== 'new' || (customCourseMode && !officialCourseInput.value);
+        courseSelectionShowcase.hidden = hidden;
+        courseSelectionShowcase.setAttribute('aria-hidden', String(hidden));
       }
     }
     document.querySelectorAll('[data-plan-library-tab]').forEach((button) => button.addEventListener('click', () => {
       const tab = button.dataset.planLibraryTab;
       if (tab === 'new') {
         activeCoursePlanId = ''; activeCoursePlanStatus = 'draft'; activeCoursePlanSettings = {}; savedCustomGpxText = '';
+        officialCourseInput.value = '';
+        fileInput.value = '';
+        if (courseSearchInput) courseSearchInput.value = '';
+        officialCourseInput.dispatchEvent(new Event('change'));
+        openGuide(guideCourse);
       }
       activatePlanLibrary(tab);
     }));
@@ -1498,6 +1952,7 @@
     [targetHoursInput, targetMinutesInput].forEach((input) => input?.addEventListener('input', () => {
       refreshTimeGoalUi();
       if (refreshLiveProjection) refreshLiveProjection();
+      updateGuideEstimate();
     }));
     [carbRateInput, proteinRateInput, fatRateInput].forEach((input) => input.addEventListener('input', () => {
       input.dataset.manual = 'true';
@@ -1514,9 +1969,80 @@
     officialCourseInput.addEventListener('change', () => {
       updateCourseSource();
       refreshCourseChecklist();
-      updatePlanFlow();
+      if (!restoringCoursePlan) refreshGuideRoute();
       scheduleCoursePlanSave();
     });
+    function chooseGuideSource(custom) {
+      if (custom === (customCourseMode && !officialCourseInput.value)) return;
+      if (customCourseMode && getAidStations().length && !window.confirm('Changer de parcours ? Les ravitos de cette trace ne seront pas reportés sur la suivante.')) return;
+      customCourseMode = custom;
+      activeCoursePlanId = ''; activeCoursePlanStatus = 'draft'; activeCoursePlanSettings = {}; savedCustomGpxText = '';
+      officialCourseInput.value = '';
+      fileInput.value = '';
+      manualCourseNameInput.value = '';
+      aidStationList.replaceChildren();
+      if (courseSearchInput) courseSearchInput.value = '';
+      officialCourseInput.dispatchEvent(new Event('change'));
+      (customCourseMode ? fileInput : courseSearchInput)?.focus();
+    }
+    document.getElementById('home-guide-source').addEventListener('click', () => chooseGuideSource(true));
+    document.getElementById('home-guide-official').addEventListener('click', () => chooseGuideSource(false));
+    document.querySelectorAll('[data-guide-back]').forEach(button => button.addEventListener('click', () => {
+      openGuide({ course: guideCourse, route: guideRoute, chrono: guideChrono }[button.dataset.guideBack]);
+    }));
+    history.replaceState({ ...history.state, raceGuide: 0 }, '');
+    window.addEventListener('popstate', event => {
+      const step = event.state?.raceGuide ?? 0;
+      const available = step <= guideVisited && (step !== 3 || guidePlanMode);
+      openGuide(guideScreens[available ? step : (previewData ? Math.min(guideVisited, 2) : 0)], true, true);
+      if (previewData) scheduleCoursePlanSave();
+    });
+    document.querySelectorAll('[data-guide-jump]').forEach(button => button.addEventListener('click', () => openGuide(guideScreens[Number(button.dataset.guideJump)])));
+    guideShowRoute.addEventListener('click', () => openGuide(guideRoute));
+    guideContinue.addEventListener('click', () => {
+      openGuide(guideChrono);
+      if (guideReturningFromPauses) {
+        guideReturningFromPauses = false;
+        guideContinue.textContent = 'Voir mon chrono';
+      }
+    });
+    document.getElementById('home-guide-pauses').addEventListener('click', () => {
+      guideReturningFromPauses = true;
+      guideContinue.textContent = 'Revenir au chrono';
+      openGuide(guideRoute);
+      guidePointEditor.open = true;
+      guidePointEditor.querySelector('summary').focus();
+    });
+    guideUntimedButton.addEventListener('click', () => showUntimedPlan());
+    guidePointEditor.append(customCoursePoints);
+    guideChrono.closest('.projection-panel').append(status);
+    const historyContent = document.createElement('div');
+    historyContent.append(...Array.from(historyBasisSettings.children).slice(1), advancedSettings);
+    historyBasisSettings.append(historyContent);
+    historyBasisSettings.before(timeBasisSettings);
+    guideObjective.addEventListener('click', () => {
+      const target = selectedPlanBasis() !== 'target';
+      const radio = planBasisInputs.find(input => input.value === (target ? 'target' : 'paces'));
+      radio.checked = true;
+      radio.dispatchEvent(new Event('change'));
+      if (target) targetHoursInput.focus();
+    });
+    [flatSpeed, descentLevel, ascentLevel, advancedAscentMode, vam15Input, vam30Input, zoneInput].forEach(input => {
+      input?.addEventListener('input', updateGuideEstimate);
+      input?.addEventListener('change', updateGuideEstimate);
+    });
+    const refreshGuidePoints = () => {
+      if (!previewData) return;
+      renderGuidePreview(previewData);
+      updateGuideEstimate();
+    };
+    aidStationList.addEventListener('input', refreshGuidePoints);
+    aidStationList.addEventListener('input', invalidateGuidePlan);
+    guideChrono.addEventListener('input', invalidateGuidePlan);
+    guideChrono.addEventListener('change', invalidateGuidePlan);
+    aidStationList.addEventListener('change', () => scheduleCoursePlanSave());
+    new MutationObserver(refreshGuidePoints).observe(aidStationList, { childList: true });
+    manualCourseNameInput.addEventListener('change', refreshGuidePoints);
     const normalizeCourseSearch = (value) => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
     const renderCourseSearchResults = () => {
       if (!courseSearchResults || !courseSearchInput) return;
@@ -1567,16 +2093,27 @@
     });
     fileInput.addEventListener('change', () => {
       const file = fileInput.files && fileInput.files[0];
+      if (file && activeRouteSource instanceof File && file !== activeRouteSource) {
+        if (getAidStations().length && !window.confirm('Remplacer le GPX ? Les ravitos de l’ancienne trace ne seront pas reportés sur la nouvelle.')) {
+          const transfer = new DataTransfer();
+          transfer.items.add(activeRouteSource);
+          fileInput.files = transfer.files;
+          return;
+        }
+        aidStationList.replaceChildren();
+        manualCourseNameInput.value = '';
+      }
       if (file && !manualCourseNameInput.value.trim()) {
         manualCourseNameInput.value = file.name.replace(/\.gpx$/i, '').replace(/[-_]+/g, ' ');
       }
       if (file) file.text().then((text) => {
+        if (fileInput.files?.[0] !== file || officialCourseInput.value) return;
         savedCustomGpxText = text.length <= 2_000_000 ? text : '';
         if (!savedCustomGpxText) status.textContent = 'La trace est trop volumineuse pour être conservée dans ce brouillon. Tu pourras toutefois générer ce plan maintenant.';
         scheduleCoursePlanSave();
       }).catch(() => { savedCustomGpxText = ''; });
       refreshCourseChecklist();
-      updatePlanFlow();
+      refreshGuideRoute();
     });
     [manualCourseNameInput, zoneInput, historyWindowInput, targetHoursInput, targetMinutesInput, manualMode, flatSpeed, descentLevel, ascentLevel, advancedAscentMode, vam15Input, vam30Input, carbRateInput, proteinRateInput, fatRateInput, nutritionEnergyBalanceInput, weightInput, ...planBasisInputs, ...paceSourceInputs]
       .filter(Boolean)
@@ -1690,7 +2227,7 @@
     function buildCourseSegmentExplorer(rawPoints, coursePoints, totalDistanceKm, projectedRows, courseName) {
       const finishKm = Number(totalDistanceKm || 0);
       if (!(finishKm > 0)) return { html: '', segments: [] };
-      const boundaries = [{ label: 'Départ', km: 0 }];
+      const boundaries = [{ label:       'Départ', km: 0 }];
       (coursePoints || []).filter((point) => ['aid', 'aid_assistance'].includes(point.type) && Number(point.km) > .001 && Number(point.km) < finishKm - .001).forEach((point) => {
         const routeKm = Number.isFinite(Number(point.routeKm)) ? Number(point.routeKm) : Number(point.km);
         if (!boundaries.some((existing) => Math.abs(existing.km - routeKm) < .001)) boundaries.push({ label: point.label || 'Point de course', km: routeKm, officialKm:Number(point.km) });
@@ -1965,15 +2502,15 @@
       const departureMinutes = departureMatch ? Number(departureMatch[1]) * 60 + Number(departureMatch[2]) : null;
       const departureHour = departureMatch ? Number(departureMatch[1]) : 7;
       const departureMinute = departureMatch ? Number(departureMatch[2]) : 0;
-      const departureDateTime = /^\d{4}-\d{2}-\d{2}$/.test(departureDate || '')
-        ? new Date(`${departureDate}T${departureTime || '07:00'}:00`)
+      const departureDateTime = departureMatch && /^\d{4}-\d{2}-\d{2}$/.test(departureDate || '')
+        ? new Date(`${departureDate}T${departureTime}:00`)
         : null;
       const dateFormatter = new Intl.DateTimeFormat('fr-FR', { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
       const formatPassageTime = (elapsedSeconds) => {
         if (departureDateTime && !Number.isNaN(departureDateTime.getTime())) {
           return dateFormatter.format(new Date(departureDateTime.getTime() + Math.round(elapsedSeconds) * 1000)).replace(',', ' ·');
         }
-        if (departureMinutes === null) return '—';
+        if (departureMinutes === null) return elapsedSeconds > 0 ? `H+ ${formatDuration(elapsedSeconds)}` : 'H+ 0 min';
         const absoluteMinutes = departureMinutes + Math.round(elapsedSeconds / 60);
         const dayOffset = Math.floor(absoluteMinutes / 1440);
         const minuteOfDay = ((absoluteMinutes % 1440) + 1440) % 1440;
@@ -2149,12 +2686,28 @@
 
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
+      if (!guideCourse.hidden) {
+        if (previewData) openGuide(guideRoute);
+        return;
+      }
+      if (guideChrono.hidden) return;
+      if (generatePlanButton.disabled) return;
+      const revision = routeRevision;
+      const data = previewData;
+      if (selectedPlanBasis() !== 'target' && !guideEstimateAvailable) {
+        showUntimedPlan();
+        return;
+      }
+      submittingPlan = true;
+      updatePlanFlow();
+      try {
       if (!manualProfileIsActive()) {
         if (generatePlanButton) {
           generatePlanButton.disabled = true;
           generatePlanButton.textContent = 'Chargement de ton historique…';
         }
         const historyReady = await ensureSelectedHistoryProfileIsReady();
+        if (revision !== routeRevision) return;
         if (!historyReady) {
           status.textContent = 'Le profil correspondant à la période sélectionnée n’a pas pu être chargé. Réessaie avant de générer le plan.';
           if (generatePlanButton) generatePlanButton.textContent = 'Réessayer de générer mon plan';
@@ -2162,7 +2715,8 @@
           return;
         }
       }
-      const isUpdatingExistingPlan = result.classList.contains('is-visible');
+      guideResult.hidden = true;
+      guideEmpty.hidden = false;
       if (generatePlanButton) {
         generatePlanButton.disabled = true;
         generatePlanButton.textContent = 'Préparation du plan…';
@@ -2192,39 +2746,16 @@
         carbohydrateProfileHost.hidden = true;
         carbohydrateProfileHost.innerHTML = '';
       }
-      const file = fileInput.files && fileInput.files[0];
-      const courseId = officialCourseInput.value;
-      if (!courseId && !file) {
-        status.textContent = 'Choisis une course enregistrée pour lancer la simulation.';
-        if (generatePlanButton) {
-          generatePlanButton.textContent = 'Générer mon plan';
-          updatePlanFlow();
-        }
+      const zone = zoneInput.value;
+      const pacePlan = coursePaceReference(data, zone, selectedPlanBasis() === 'target');
+      if (!pacePlan) {
+        updateGuideEstimate();
+        if (selectedPlanBasis() !== 'target') showUntimedPlan();
+        else status.textContent = 'Impossible de répartir cet objectif. Tu peux continuer sans chrono.';
         return;
       }
-
-      const zone = zoneInput.value;
-      status.textContent = 'Analyse du parcours en cours…';
-      const payload = new FormData();
-      if (courseId) payload.append('course_id', courseId);
-      else payload.append('gpx_file', file);
-      payload.append('sport', 'run');
-
-      try {
-        const projectionRequest = fetch('/ui/user/{{ user.id }}/runner-profile/pace-projection', {
-          method: 'POST',
-          body: payload,
-        });
-        if (!isUpdatingExistingPlan) await playPlanThinking(0);
-        const response = await projectionRequest;
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.detail || 'Impossible de lire ce GPX.');
-        if (!isUpdatingExistingPlan) {
-          await playPlanThinking(0, {
-            elevationProfile: data.elevation_profile,
-            courseName: data.official_course?.name || manualCourseNameInput.value.trim(),
-          });
-        }
+      guideUntimed.hidden = true;
+      status.textContent = 'Calcul des passages…';
         setGenerationStage(1);
         const simulationCoefficientPercent = Math.max(0, Math.min(175, Number(data.official_course?.course_coefficient_percent ?? 100) || 100));
 
@@ -2237,8 +2768,7 @@
           loss += Number(segment.elevation_loss_m || 0);
           let segmentSeconds = 0;
           (segment.slope_distribution || []).forEach((part) => {
-            const projectedPace = projectedPaceForSlope(part.slope_id, zone);
-            let pace = paceWithCourseDifficulty(manualProfileIsActive() ? manualPaceForSlope(part.slope_id) : projectedPace.pace, simulationCoefficientPercent);
+            const pace = paceWithCourseDifficulty(pacePlan.references[part.slope_id]?.pace, simulationCoefficientPercent);
             const distance = Number(part.distance_km || 0);
             if (!(pace > 0) && distance > 0) {
               throw new Error('Modèle d’allure indisponible pour cette pente. Choisis une autre période ou le paramétrage manuel.');
@@ -2267,11 +2797,6 @@
 
         status.textContent = '';
         const aidStations = (data.official_course ? officialCoursePoints(data.official_course, data.elevation_profile) : getAidStations()).filter((aid) => aid.km <= Number(data.total_distance_km || 0));
-        const restoredStops = activeCoursePlanSettings?.stops || [];
-        restoredStops.forEach((savedStop) => {
-          const point = aidStations.find((item) => Math.abs(Number(item.km) - Number(savedStop.km)) < 0.001);
-          if (point) point.stopSeconds = Math.max(0, Number(savedStop.minutes) || 0) * 60;
-        });
         setGenerationStage(3);
         const stopSeconds = aidStations.reduce((sum, aid) => sum + aid.stopSeconds, 0);
         const initialTargetAdjustment = targetTimeAdjustment(movingSeconds, stopSeconds);
@@ -2343,7 +2868,7 @@
         const totalSeconds = movingSeconds + stopSeconds;
         const stopDetail = stopSeconds ? ` · ${formatDuration(stopSeconds)} de ravito` : '';
         const manualCourseName = manualCourseNameInput.value.trim() || 'Ma trace GPX';
-        const courseDetail = data.official_course ? ` · ${data.official_course.name}` : ` · ${manualCourseName}`;
+        const courseDetail = ` · ${escapeHtml(data.official_course?.name || manualCourseName)}`;
         // Un plan acheté est réouvrable : son roadbook reste disponible même après
         // avoir quitté la page. Les nouvelles simulations restent verrouillées.
         const planDetailsUnlocked = activeCoursePlanStatus === 'purchased';
@@ -2377,8 +2902,10 @@
         const distanceSplitPlannerHost = result.querySelector('#home-distance-split-planner');
         const totalProjectionOutput = result.querySelector('#home-projection-total');
         const distanceDetailOutput = result.querySelector('#home-projection-distance-detail');
-        let departureTime = `${String(Math.max(0, Math.min(23, Number(activeCoursePlanSettings?.departure_hour) || 7))).padStart(2, '0')}:${String(Math.max(0, Math.min(59, Number(activeCoursePlanSettings?.departure_minute) || 0))).padStart(2, '0')}`;
-        let departureDate = /^\d{4}-\d{2}-\d{2}$/.test(activeCoursePlanSettings?.departure_date || '') ? activeCoursePlanSettings.departure_date : new Date().toISOString().slice(0, 10);
+        const savedHour = activeCoursePlanSettings?.departure_hour;
+        let departureTime = /^\d{1,2}$/.test(String(savedHour ?? ''))
+          ? `${String(Math.min(23, Number(savedHour))).padStart(2, '0')}:${String(Math.max(0, Math.min(59, Number(activeCoursePlanSettings?.departure_minute) || 0))).padStart(2, '0')}` : '';
+        let departureDate = /^\d{4}-\d{2}-\d{2}$/.test(activeCoursePlanSettings?.departure_date || '') ? activeCoursePlanSettings.departure_date : '';
         const refreshRaceSettingsSummary = () => {
           if (!raceSettings) return;
           const currentStopSeconds = aidStations.reduce((sum, point) => sum + point.stopSeconds, 0);
@@ -2395,25 +2922,26 @@
         };
         const renderRaceSettings = () => {
           if (!raceSettings) return;
-          const [hours, minutes] = departureTime.split(':').map((value) => Number(value) || 0);
+          const [hours = '', minutes = ''] = departureTime.split(':');
           const stopSeconds = aidStations.reduce((sum, point) => sum + point.stopSeconds, 0);
           const targetSeconds = requestedTargetSeconds();
           const totalSeconds = movingSeconds + stopSeconds;
           const targetLabel = targetSeconds ? 'Chrono cible' : 'Chrono estimé';
           raceSettings.innerHTML = `<h3>Départ et ravitos</h3><p>Ces réglages sont pris en compte dans les heures de passage et le chrono final.</p><div class="race-settings-times"><div class="race-settings-time"><span>${targetLabel}</span><strong data-race-summary="target">${formatDuration(targetSeconds || totalSeconds)}</strong></div><div class="race-settings-time"><span>Temps total</span><strong data-race-summary="total">${formatDuration(totalSeconds)}</strong></div><div class="race-settings-time"><span>En mouvement</span><strong data-race-summary="moving">${formatDuration(movingSeconds)}</strong></div><div class="race-settings-time"><span>Aux ravitos</span><strong data-race-summary="stops">${stopSeconds ? formatDuration(stopSeconds) : '0 min'}</strong></div></div><div class="race-settings-departure"><label>Date de départ<input class="race-setting-date" type="date" value="${departureDate}"></label><label>Heure<input class="race-setting-hour" type="number" min="0" max="23" step="1" value="${hours}"></label><label>Minutes<input class="race-setting-minute" type="number" min="0" max="59" step="1" value="${minutes}"></label></div><div class="race-settings-stops">${aidStations.filter((point) => ['aid', 'aid_assistance'].includes(point.type)).map((point) => `<div class="race-settings-stop"><div><strong>${escapeHtml(point.label)}</strong><small>km ${point.km.toFixed(1)} · ${point.type === 'aid_assistance' ? 'avec assistance' : 'ravito'}</small></div><label>Arrêt <input class="race-setting-stop" data-stop-km="${point.km}" type="number" min="0" max="120" step="1" value="${Math.round(point.stopSeconds / 60)}"> min</label></div>`).join('') || '<p>Aucun ravito renseigné sur cette trace.</p>'}</div>`;
           raceSettings.hidden = false;
+          raceSettings.querySelector('p').textContent = 'Départ facultatif : sans heure saisie, les passages sont indiqués en temps écoulé depuis le départ.';
           raceSettings.oninput = (event) => {
             const target = event.target;
             scheduleCoursePlanSave();
             if (target.classList.contains('race-setting-date')) {
-              if (/^\d{4}-\d{2}-\d{2}$/.test(target.value || '')) departureDate = target.value;
+              departureDate = /^\d{4}-\d{2}-\d{2}$/.test(target.value || '') ? target.value : '';
               renderTimeline();
               return;
             }
             if (target.classList.contains('race-setting-hour') || target.classList.contains('race-setting-minute')) {
               const hour = Math.max(0, Math.min(23, Number(raceSettings.querySelector('.race-setting-hour')?.value) || 0));
               const minute = Math.max(0, Math.min(59, Number(raceSettings.querySelector('.race-setting-minute')?.value) || 0));
-              departureTime = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+              departureTime = raceSettings.querySelector('.race-setting-hour')?.value === '' ? '' : `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
               renderTimeline();
               return;
             }
@@ -2421,6 +2949,7 @@
             const km = Number(target.dataset.stopKm);
             const point = aidStations.find((item) => Math.abs(item.km - km) < .0001);
             if (!point) return;
+            point.stopKnown = target.value !== '';
             point.stopSeconds = Math.max(0, Math.min(120, Number(target.value) || 0)) * 60;
             syncStopToCourseSettings(km, point.stopSeconds / 60);
             if (requestedTargetSeconds() && refreshLiveProjection) refreshLiveProjection();
@@ -2556,6 +3085,7 @@
         };
         const projectedPassage = (targetKm) => {
           const elapsed = projectedTimeAtKm(targetKm) + aidStations.filter((point) => point.km < targetKm).reduce((sum, point) => sum + point.stopSeconds, 0);
+          if (!departureTime) return elapsed > 0 ? `H+ ${formatDuration(elapsed)}` : 'H+ 0 min';
           if (/^\d{4}-\d{2}-\d{2}$/.test(departureDate || '')) {
             const start = new Date(`${departureDate}T${departureTime}:00`);
             if (!Number.isNaN(start.getTime())) {
@@ -2569,6 +3099,29 @@
           const day = Math.floor(absoluteMinutes / 1440);
           const minuteOfDay = ((absoluteMinutes % 1440) + 1440) % 1440;
           return `${day ? `J+${day} ` : ''}${String(Math.floor(minuteOfDay / 60)).padStart(2, '0')}:${String(minuteOfDay % 60).padStart(2, '0')}`;
+        };
+        const renderGuideLegs = () => {
+          const minutes = aidStations.reduce((sum, point) => sum + point.stopSeconds, 0);
+          const label = formatDuration(movingSeconds + minutes);
+          const hasUnknownStops = aidStations.some(point => point.type !== 'control' && !point.stopKnown);
+          const timingLabel = requestedTargetSeconds() ? 'Objectif choisi' : 'Temps estimé';
+          const summary = `<p>${timingLabel} : <strong>${label}</strong> · ${formatDuration(movingSeconds)} en mouvement · ${Math.round(minutes / 60)} min de pauses renseignées${hasUnknownStops ? ' · pauses non renseignées non incluses' : ''}</p>`;
+          document.getElementById('home-guide-plan-label').textContent = label;
+          if (activeCoursePlanStatus !== 'purchased') {
+            guideLegs.innerHTML = summary;
+            return;
+          }
+          const finishKm = Number(data.total_distance_km);
+          const points = [...aidStations, { label: 'Arrivée', km: finishKm, stopSeconds: 0 }];
+          let previousKm = 0;
+          let elapsedStops = 0;
+          guideLegs.innerHTML = `${summary}${points.map(point => {
+            const metrics = metricsBetween(previousKm, point.km);
+            const passage = formatDuration(projectedTimeAtKm(point.km) + elapsedStops);
+            elapsedStops += point.stopSeconds;
+            previousKm = point.km;
+            return `<details class="course-guide-leg"><summary>${escapeHtml(point.label)} · km ${point.km.toFixed(1)} <strong>H+ ${passage}</strong></summary><p>${metrics.distance.toFixed(1)} km · D+ ${Math.round(metrics.gain)} m · D− ${Math.round(metrics.loss)} m · pause ${Math.round(point.stopSeconds / 60)} min</p>${point.cutoffLabel ? `<p>Barrière indiquée : ${escapeHtml(point.cutoffLabel)}. Marge non calculée.</p>` : ''}</details>`;
+          }).join('')}`;
         };
         const projectedMetricsBetween = (fromKm, toKm) => {
           let previousKm = 0;
@@ -2662,7 +3215,7 @@
             carbs: `${window.carbs} g`, at_aid: window.atAidCarbs ? `${window.atAidCarbs} g sur place` : 'Préparer au départ', to_carry: `${window.carryCarbs} g à emporter`, proteins: `${window.proteins} g`, fats: `${window.fats} g`, calories: `${window.calories} kcal`, advice: `${window.advice} ${window.onSiteAdvice}`,
           }));
           const pacing = slopeIds.map((slopeId) => {
-            const pace = paceWithCourseDifficulty(manualProfileIsActive() ? manualPaceForSlope(slopeId) : projectedPaceForSlope(slopeId, zoneInput.value).pace, simulationCoefficientPercent) * targetPaceMultiplier;
+            const pace = paceWithCourseDifficulty(coursePaceReference(data, zoneInput.value, selectedPlanBasis() === 'target')?.references[slopeId]?.pace, simulationCoefficientPercent) * targetPaceMultiplier;
             const grade = slopeCenters[slopeId] || 0;
             const vam = pace > 0 ? Math.round((3600 / pace) * 10 * grade) : 0;
             return { slope: slopeLabels[slopeId], pace: formatPace(pace), vam: vam ? `${vam > 0 ? '+' : '−'}${Math.abs(vam)} m/h` : '-' };
@@ -2728,6 +3281,7 @@
             window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 60000);
             emailPlanButton.textContent = '✓ PDF envoyé et téléchargé';
             activeCoursePlanStatus = 'purchased';
+            renderGuideLegs();
             if (roadbookPreview) roadbookPreview.hidden = false;
             if (planDetailLock) planDetailLock.hidden = true;
             status.textContent = response.headers.get('X-Course-Plan-Message') || 'Le plan a été envoyé par e-mail et téléchargé sur cet appareil.';
@@ -2751,27 +3305,31 @@
           }
         });
         refreshProjectionSummary();
+        renderGuideLegs();
         renderRaceSettings();
         renderTerrainPaceOverview(data.elevation_profile, projectedRows);
         if (raceSettings && terrainPaceOverviewHost) raceSettings.after(terrainPaceOverviewHost);
         if (terrainPaceOverviewHost && carbohydrateProfileHost) terrainPaceOverviewHost.after(carbohydrateProfileHost);
-        if (carbohydrateProfileHost) carbohydrateProfileHost.after(result);
-        else if (terrainPaceOverviewHost) terrainPaceOverviewHost.after(result);
         scheduleCoursePlanSave({
           distance_km: Number(data.total_distance_km || 0), elevation_gain_m: Math.round(gain), elevation_loss_m: Math.round(loss),
           moving_seconds: Math.round(movingSeconds), total_seconds: Math.round(movingSeconds + aidStations.reduce((sum, point) => sum + point.stopSeconds, 0)),
         }, 0);
-        if (!isUpdatingExistingPlan) (nutritionHeading || nutritionSettings)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        renderGuideLegs();
+        guideResult.hidden = false;
+        guideEmpty.hidden = true;
+        guidePlanMode = 'timed';
+        if (pacePlan.generic) status.textContent = 'Passages indicatifs calculés pour ton objectif, sans allures personnelles.';
+        openGuide(guidePlan);
         refreshLiveProjection = () => {
           let nextMovingSeconds = 0;
           let missingModeledPace = false;
           const nextRows = [];
           const activeZone = zoneInput.value;
+          const nextReference = coursePaceReference(data, activeZone, selectedPlanBasis() === 'target');
           (data.km_splits || []).forEach((segment) => {
             let segmentSeconds = 0;
             (segment.slope_distribution || []).forEach((part) => {
-              const projectedPace = projectedPaceForSlope(part.slope_id, activeZone);
-              let pace = paceWithCourseDifficulty(manualProfileIsActive() ? manualPaceForSlope(part.slope_id) : projectedPace.pace, simulationCoefficientPercent);
+              const pace = paceWithCourseDifficulty(nextReference?.references[part.slope_id]?.pace, simulationCoefficientPercent);
               const distance = Number(part.distance_km || 0);
               if (!(pace > 0) && distance > 0) {
                 missingModeledPace = true;
@@ -2817,6 +3375,7 @@
             stopSeconds: nextStopSeconds,
           });
           refreshProjectionSummary();
+          renderGuideLegs();
           renderRaceSettings();
           renderTerrainPaceOverview(data.elevation_profile, projectedRows);
           renderTimeline();
@@ -2831,6 +3390,7 @@
           const minutes = Math.max(0, Math.min(120, Number(input.value) || 0));
           const point = aidStations.find((item) => Math.abs(item.km - km) < 0.0001);
           if (!point) return;
+          point.stopKnown = input.value !== '';
           point.stopSeconds = minutes * 60;
           syncStopToCourseSettings(km, minutes);
           if (requestedTargetSeconds() && refreshLiveProjection) {
@@ -2896,7 +3456,7 @@
           row.classList.toggle('is-expanded', expanded);
           toggle.setAttribute('aria-expanded', String(expanded));
         });
-        setGenerationStage(4);
+        generationSteps.hidden = true;
         if (generatePlanButton) {
           generatePlanButton.disabled = false;
           generatePlanButton.textContent = 'Mettre à jour mon plan';
@@ -2905,8 +3465,10 @@
         status.textContent = error.message || 'La simulation n’a pas pu être calculée.';
         if (generatePlanButton) {
           generatePlanButton.textContent = 'Réessayer de générer mon plan';
-          updatePlanFlow();
         }
+      } finally {
+        submittingPlan = false;
+        updatePlanFlow();
       }
     });
   });
@@ -3126,84 +3688,8 @@
 {% endif %}
 
 {% endif %}
-{% else %}
-<section class="runner-studio" id="runner-profile" aria-labelledby="runner-identity-title">
-  <header class="rs-header">
-    <div><span class="rs-eyebrow">PERFORMANCE TRAIL / VUE D’ENSEMBLE</span><h2 id="runner-identity-title">{{ user.first_name or '' }} <span>Ton profil coureur</span></h2><p>Comprendre ton rythme. Repérer tes points forts.</p></div>
-    <a href="/ui/user/{{ user.id }}/runner-profile">Toutes mes données ↗</a>
-  </header>
-  <div class="rs-summary">
-    <span>Course à pied · parmi tes {{ runner_identity.activities_sample }} dernières activités</span>
-    <strong>{{ runner_identity.recent_distance|default(0) }} <small>km</small></strong>
-    <strong>{{ runner_identity.recent_gain|default(0) }} <small>m D+</small></strong>
-    <strong>{{ runner_identity.average_hr or '—' }} <small>bpm moyens · activités récentes</small></strong>
-  </div>
-  <div class="rs-main">
-    <article class="rs-panel rs-curve">
-      <div class="rs-panel-heading"><div><span class="rs-eyebrow">01 / TON RYTHME</span><h3>À chaque pente, ton allure.</h3></div><span class="rs-zone">{{ (runner_identity.pace_chart|default({})).zone|default('Zone 2') }}</span></div>
-      <p class="rs-caption">Allure moyenne à zone cardio identique · plus haut = plus rapide</p>
-      {% set chart = runner_identity.pace_chart|default({}) %}
-      {% if chart.has_data %}
-      <svg viewBox="0 0 760 290" role="img" aria-label="Allure en minutes par kilomètre selon la pente, toi et médiane du collectif">
-        <rect x="58" y="32" width="330" height="210" fill="#f2f0fc"/><rect x="388" y="32" width="330" height="210" fill="#edf7f3"/>
-        {% for tick in chart.ticks %}<path d="M58 {{ tick.y }}H718" class="rs-grid"/><text x="45" y="{{ tick.y+4 }}" text-anchor="end">{{ tick.label }}</text>{% endfor %}
-        <path d="M388 32V242" class="rs-zero"/>
-        {% for series in chart.series %}
-        {% set personal = loop.first %}
-        {% for path in series.paths %}<path d="{{ path }}" class="rs-line{% if not personal %} rs-line--cohort{% endif %}"/>{% endfor %}
-        {% for point in series.points %}<circle cx="{{ point.x }}" cy="{{ point.y }}" r="4" class="rs-dot{% if not personal %} rs-dot--cohort{% endif %}"><title>{{ 'Toi' if personal else 'Collectif' }} · {{ point.label }}</title></circle>{% endfor %}
-        {% endfor %}
-        <text x="58" y="265">−30 %</text><text x="223" y="265" text-anchor="middle">−15 %</text><text x="388" y="265" text-anchor="middle">0 %</text><text x="553" y="265" text-anchor="middle">+15 %</text><text x="718" y="265" text-anchor="end">+30 %</text>
-      </svg>
-      {% else %}<div class="rs-empty">Tes courbes apparaîtront dès que tes sorties contiendront suffisamment de données de pente et de cardio.</div>{% endif %}
-      <div class="rs-legend"><span>● Toi</span><span>┄ Médiane du collectif, si disponible</span><small>Descente ← pente → Montée</small></div>
-    </article>
-    <aside class="rs-terrain">
-      <h3>Comparaison au collectif</h3>
-      {% for item in runner_identity.terrain or [] %}
-      <article class="rs-terrain-card rs-terrain--{{ item.key }}">
-        <div><span>{{ item.label }}</span><b>{{ '↗' if item.key == 'climb' else '↘' if item.key == 'descent' else '→' }}</b></div>
-        <strong>{{ item.value if item.value is not none else '—' }} <small>{{ item.unit }}</small></strong>
-        <p>{{ item.metric_label }} · {{ item.zone or 'Zone à documenter' }}</p>
-        <div class="rs-track"><i style="width:{{ item.score or 0 }}%"></i></div>
-        <small>{{ item.comparison }}</small>
-      </article>
-      {% endfor %}
-    </aside>
-  </div>
-  <div class="rs-bottom">
-    <article class="rs-panel">
-      <span class="rs-eyebrow">02 / DÉNIVELÉ</span><h3>Ta capacité en montée</h3><p class="rs-caption">Meilleures VAM des courses parmi tes dernières activités</p>
-      {% set records = runner_identity.vam_records|default([]) %}
-      {% set peak = records|map(attribute='value')|max if records else 0 %}
-      {% for record in records %}<div class="rs-vam"><span>{{ record.label }}</span><div class="rs-track"><i style="width:{{ (record.value / peak * 100) if peak else 0 }}%"></i></div><strong>{{ record.value if record.value else '—' }} <small>m/h</small></strong></div>{% endfor %}
-    </article>
-    <article class="rs-panel">
-      <span class="rs-eyebrow">03 / CARDIO</span><h3>Ton intensité récente</h3>
-      {% set usage = fc_info.recent_usage if fc_info and fc_info.recent_usage else none %}
-      {% if usage and usage.total_seconds %}
-        <p class="rs-caption">Temps observé par zone · {{ usage.window_days }} derniers jours</p>
-        <div class="rs-heart-rows">
-          {% for zone in usage.zones %}
-          <div class="rs-heart-row" style="--zone-color:var(--rs-z{{ loop.index }})">
-            <span class="rs-heart-label"><i></i>{{ zone.label }}</span>
-            <div class="rs-heart-track"><i style="width:{{ zone.percent }}%"></i></div>
-            <span class="rs-heart-duration">{{ zone.duration_str }}</span>
-            <strong>{{ ('%.1f'|format(zone.percent)).replace('.', ',') }}<small> %</small></strong>
-          </div>
-          {% endfor %}
-        </div>
-      {% else %}
-        <p class="rs-caption">Moyenne sur les activités récentes disponibles</p>
-        <div class="rs-cardio-number">{{ runner_identity.average_hr or '—' }} <small>bpm</small></div>
-        <p class="rs-caption">{{ runner_identity.heart_load or '—' }} % de ta FC max de référence ({{ runner_identity.max_hr or '—' }} bpm).</p>
-      {% endif %}
-    </article>
-  </div>
-  <p class="rs-note">Comparaisons estimées par zone cardio et pente, disponibles à partir de 8 autres coureurs. Les cases sans données restent vides.</p>
-</section>
-{% endif %}
 </div>
+{% endif %}
 
 <!-- ================== DERNIÈRES ACTIVITÉS (split map | VAM) ================== -->
 <div class="home-view-panel{% if not plan_builder_enabled %} is-active{% endif %}" data-home-view-panel="activities">
@@ -3243,7 +3729,7 @@
     </div>
     <div class="home-activity-profiles">
       <div class="home-activity-profile"><span class="home-activity-profile-label">Profil × zones cardio</span>{% if a.cardio_profile %}<svg viewBox="0 0 {{ a.cardio_profile.width }} {{ a.cardio_profile.height }}" role="img" aria-label="Profil altimétrique coloré selon les zones cardio">{% for segment in a.cardio_profile.segments %}<path d="{{ segment.path }}" fill="{{ segment.color }}" opacity=".88"></path>{% endfor %}<path d="{{ a.cardio_profile.outline }}" fill="none" stroke="#17243e" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"></path></svg>{% else %}<span class="home-activity-profile-empty">Profil cardio indisponible</span>{% endif %}</div>
-      <div class="home-activity-profile"><span class="home-activity-profile-label">Profil × glycémie</span>{% if a.glucose_profile %}<svg viewBox="0 0 {{ a.glucose_profile.width }} {{ a.glucose_profile.height }}" role="img" aria-label="Profil altimétrique coloré selon la glycémie">{% for segment in a.glucose_profile.segments %}<path d="{{ segment.path }}" fill="{{ segment.color }}" opacity=".88"></path>{% endfor %}<path d="{{ a.glucose_profile.outline }}" fill="none" stroke="#17243e" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"></path></svg>{% elif show_daily_glucose %}<span class="home-activity-profile-empty">Aucune donnée glycémique sur cette sortie</span>{% else %}<div class="home-activity-cgm-cta"><strong>Tu n’as pas encore de capteur ?</strong><span>Découvre comment ajouter le suivi glycémique à tes activités.</span><div class="home-activity-cgm-links"><a href="/capteurs/dexcom-one-plus">Guide Dexcom ONE+ →</a><a href="/suivi-glycemie-sport">Découvrir le suivi →</a></div></div>{% endif %}</div>
+      <div class="home-activity-profile"><span class="home-activity-profile-label">Profil × glycémie</span>{% if a.glucose_profile %}<svg viewBox="0 0 {{ a.glucose_profile.width }} {{ a.glucose_profile.height }}" role="img" aria-label="Profil altimétrique coloré selon la glycémie">{% for segment in a.glucose_profile.segments %}<path d="{{ segment.path }}" fill="{{ segment.color }}" opacity=".88"></path>{% endfor %}<path d="{{ a.glucose_profile.outline }}" fill="none" stroke="#17243e" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"></path></svg>{% else %}<span class="home-activity-profile-empty">Profil glycémique indisponible pour cette sortie</span>{% endif %}</div>
     </div>
     <div class="home-activity-windows">
       <span><strong>Meilleur D+ glissant</strong></span>
@@ -3254,26 +3740,13 @@
   <div class="plan-library-empty">Aucune activité disponible pour le moment.</div>
 {% endfor %}
 </div>
-</div>
-
-{% if not custom_course_mode and not plan_builder_enabled %}
-<script>
-  (() => {
-    const buttons = [...document.querySelectorAll('[data-home-view-button]')];
-    const panels = [...document.querySelectorAll('[data-home-view-panel]')];
-    const showView = (view) => {
-      buttons.forEach((button) => {
-        const active = button.dataset.homeViewButton === view;
-        button.classList.toggle('is-active', active);
-        button.setAttribute('aria-selected', active ? 'true' : 'false');
-      });
-      panels.forEach((panel) => panel.classList.toggle('is-active', panel.dataset.homeViewPanel === view));
-    };
-    buttons.forEach((button) => button.addEventListener('click', () => showView(button.dataset.homeViewButton)));
-    showView('activities');
-  })();
-</script>
+{% if not custom_course_mode and not plan_builder_enabled and not show_daily_glucose and (last_activities|rejectattr('glucose_profile')|list) %}
+<aside class="home-glucose-discovery">
+  <div><strong>La glycémie, en option</strong><p>Découvre le suivi glycémique dans tes activités.</p></div>
+  <div><a href="/suivi-glycemie-sport">Découvrir le suivi →</a><a href="/capteurs/dexcom-one-plus">Guide Dexcom ONE+ →</a></div>
+</aside>
 {% endif %}
+</div>
 
 <script>
   try {

@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}Train &amp; Rando · Running Data Plan{% endblock %}
+{% block extra_head %}
+<link rel="stylesheet" href="/static/css/train-rando.css?v=1">
+{% endblock %}
+{% block content %}
+<main class="train-page">
+  <header class="train-hero">
+    <p class="train-eyebrow">MOBILITÉ &amp; AVENTURE</p>
+    <h1>Train &amp; Rando</h1>
+    <p>Les prochains trains pour préparer tes sorties de gare à gare.</p>
+  </header>
+  <nav class="train-tabs" aria-label="Rubriques Train et Rando">
+    <span aria-current="page">🚆 Temps réel</span>
+    <span aria-disabled="true">🥾 Rando &amp; Train <small>À venir</small></span>
+    <span aria-disabled="true">🗺️ Exploration <small>À venir</small></span>
+  </nav>
+  <p class="train-notice">Données temps réel partielles, généralement pour les trains circulant dans les 60 prochaines minutes. Ce n’est pas une liste exhaustive des horaires ni des derniers trains. Vérifie ton trajet auprès du transporteur.</p>
+  <section class="train-panel" aria-labelledby="search-title">
+    <div class="train-section-heading"><div><p class="train-eyebrow">RECHERCHE</p><h2 id="search-title">Trouver un train</h2></div><span>Horaires en heure de Paris</span></div>
+    <form id="train-search">
+      <div class="train-search-grid">
+        <div class="station-field">
+          <label for="train-origin">Gare de départ</label>
+          <input id="train-origin" type="search" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="origin-options" placeholder="Ex. Annecy" required>
+          <div class="station-options" id="origin-options" role="listbox" hidden></div>
+        </div>
+        <button type="button" class="train-swap" id="train-swap" aria-label="Inverser les gares">⇄</button>
+        <div class="station-field">
+          <label for="train-destination">Gare d’arrivée <span>facultative</span></label>
+          <input id="train-destination" type="search" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="destination-options" placeholder="Ex. Rumilly">
+          <div class="station-options" id="destination-options" role="listbox" hidden></div>
+        </div>
+      </div>
+      <button type="button" id="train-locate" class="train-link">⌖ Gares proches de moi</button>
+      <p class="train-hint">Trajets directs uniquement : les correspondances ne sont pas proposées.</p>
+      <fieldset class="train-filters"><legend>Catégories de la source <span>facultatif</span></legend>
+        <label><input type="checkbox" value="Régional"> Régional (TER)</label>
+        <label><input type="checkbox" value="Grande vitesse"> Grande vitesse (TGV)</label>
+        <label><input type="checkbox" value="Longue distance"> Longue distance (Intercités)</label>
+      </fieldset>
+      <p class="train-hint">Catégories indicatives : le flux ne précise pas toujours la marque commerciale. Activer un filtre exclut les catégories inconnues.</p>
+      <div class="train-actions"><button class="train-primary" type="submit">Rechercher</button><button type="reset">Réinitialiser</button></div>
+    </form>
+  </section>
+  <div id="train-status" class="train-status" role="status" aria-live="polite">Sélectionne une gare de départ pour commencer.</div>
+  <section id="train-results" hidden aria-labelledby="results-title">
+    <div class="train-section-heading"><div><p class="train-eyebrow">TEMPS RÉEL</p><h2 id="results-title">Prochains trains identifiés</h2></div><button id="train-refresh" type="button">↻ Actualiser</button></div>
+    <p id="train-refresh-info" class="train-hint"></p>
+    <p id="train-coverage" class="train-hint"></p>
+    <div class="train-metrics" id="train-metrics"></div>
+    <div class="train-panel train-table-wrap">
+      <table class="train-table"><thead><tr><th>Train</th><th>Départ estimé</th><th>Arrivée estimée</th><th>Destination finale</th><th>Durée</th><th>Voie</th><th>Statut</th><th></th></tr></thead><tbody id="train-list"></tbody></table>
+      <p id="train-empty" class="train-hint" hidden>Aucun train identifié dans les données temps réel disponibles.</p>
+    </div>
+    <section class="train-panel" aria-labelledby="alerts-title"><div class="train-section-heading"><div><p class="train-eyebrow">INFORMATION TRAFIC</p><h2 id="alerts-title">Perturbations associées</h2></div></div><div id="train-alerts"></div></section>
+  </section>
+  <section id="train-detail" class="train-panel" hidden aria-live="polite"></section>
+</main>
+{% endblock %}
+{% block extra_js %}<script src="/static/js/train-rando.js?v=1" defer></script>{% endblock %}

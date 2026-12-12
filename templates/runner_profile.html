@@ -5,6 +5,7 @@
 <script src="/static/js/chart-lazy.js?v=2"></script>
 <script src="/static/js/pace-curve.js?v=2"></script>
 <link rel="stylesheet" href="/static/css/runner_profile-1.css?v=3">
+<link rel="stylesheet" href="/static/css/runner-story.css?v=1">
 {% set needs_chart_js = modeled_pace_lookup_by_slope or (profile.zones and profile.zones|length > 0) or (show_glucose_tabs and (
   (glucose_chart_24h and glucose_chart_24h|length > 1)
   or (glucose_activity_chart.labels and glucose_activity_chart.labels|length > 0)
@@ -55,14 +56,14 @@
 <div class="runner-intro">
   {% set runner_name = user.first_name or user.email.split('@')[0] %}
   <div>
-    <p class="runner-eyebrow">Performance data</p>
-    <h2>Ton profil de course</h2>
+    <p class="runner-eyebrow">Tes données, ton parcours</p>
+    <h1>Ton profil de course</h1>
     <p>
       {{ runner_name }}, tes repères d’allure, de cardio et de terrain{% if show_glucose_tabs %}, avec la glycémie{% endif %}.
     </p>
   </div>
   <form method="get"
-          action="{{ request.url.path }}"
+          action="{{ request.url.path }}#runner-map-title"
           class="runner-filter-form">
 
       <input type="hidden" name="sport" value="{{ sport }}">
@@ -88,47 +89,163 @@
           1 dernier mois
         </option>
       </select>
+      <small class="runner-story-note">Les archives mensuelles incluent le mois de début entier.</small>
   </form>
 </div>
 
-{% set available_projections = distance_projections|selectattr('available')|list if distance_projections else [] %}
-<section class="runner-data-strip" aria-label="Synthèse du profil coureur">
-  <article class="runner-data-kpi"><span class="runner-data-kpi-label">Volume récent</span><strong class="runner-data-kpi-value">{% if volume_weekly_summary and volume_weekly_summary.latest_weekly_km %}{{ volume_weekly_summary.latest_weekly_km|round(1) }} km{% else %}—{% endif %}</strong><span class="runner-data-kpi-note">par semaine{% if runner_analytics.volume_delta_pct is not none %} · {{ '%+d'|format(runner_analytics.volume_delta_pct) }} %{% endif %}<br>{{ runner_analytics.training_hours }} h sportives archivées</span></article>
-  <article class="runner-data-kpi"><span class="runner-data-kpi-label">Endurance roulante</span><strong class="runner-data-kpi-value">{{ runner_analytics.endurance_pace or '—' }}</strong><span class="runner-data-kpi-note">Zone 2 · pente ±5 % · {{ runner_analytics.endurance_hours }} h observées</span></article>
-  <article class="runner-data-kpi"><span class="runner-data-kpi-label">Meilleur rendement</span><strong class="runner-data-kpi-value">{% if runner_analytics.best_climb_vam %}+{{ runner_analytics.best_climb_vam }} m/h{% else %}—{% endif %}</strong><span class="runner-data-kpi-note">{{ runner_analytics.best_climb_slope or 'montée à consolider' }}</span></article>
-  <article class="runner-data-kpi"><span class="runner-data-kpi-label">Descente observée</span><strong class="runner-data-kpi-value">{% if runner_analytics.best_descent_vam %}{{ runner_analytics.best_descent_vam }} m/h{% else %}—{% endif %}</strong><span class="runner-data-kpi-note">vitesse verticale · {{ runner_analytics.best_descent_slope or 'données à consolider' }}</span></article>
-  <article class="runner-data-kpi"><span class="runner-data-kpi-label">Dérive cardiaque</span><strong class="runner-data-kpi-value">{% if cardiac_drift_history.available %}{{ '%+.1f'|format(cardiac_drift_history.average) }} %{% else %}—{% endif %}</strong><span class="runner-data-kpi-note">{{ cardiac_drift_history.trend if cardiac_drift_history.available else 'sorties comparables requises' }}</span></article>
-  <article class="runner-data-kpi"><span class="runner-data-kpi-label">{% if show_glucose_tabs %}Temps dans la plage{% else %}Cadence endurance{% endif %}</span><strong class="runner-data-kpi-value">{% if show_glucose_tabs and glucose_dashboard_metrics.has_data %}{{ glucose_dashboard_metrics.time_in_range_pct|round(1) if glucose_dashboard_metrics.time_in_range_pct is not none else "—" }} %{% elif runner_analytics.endurance_cadence %}{{ runner_analytics.endurance_cadence }} ppm{% else %}—{% endif %}</strong><span class="runner-data-kpi-note">{% if show_glucose_tabs %}temps dans la cible · 24 h{% else %}Zone 2 · pente ±5 %{% endif %}</span></article>
+{% macro duration(seconds) %}{{ (seconds // 3600)|int }} h {{ '%02d'|format(((seconds % 3600) // 60)|int) }}{% endmacro %}
+{% if archive_stale %}
+<section class="runner-story-card" role="status">
+  <strong>Historique préservé, mais certains calculs peuvent être anciens.</strong>
+  <p>Des archives nécessaires ne peuvent pas être vérifiées. Certains calculs ont été conservés sans mise à jour ou ne sont pas disponibles, notamment lorsque le volume dépend d’un mois précédent incomplet.</p>
+</section>
+{% endif %}
+<section class="runner-story-card runner-map" aria-labelledby="runner-map-title">
+  <span class="runner-story-kicker">01 / TON PROFIL</span>
+  <h2 id="runner-map-title">Ta course, en un coup d’œil.</h2>
+  <p>Ton profil prend forme à chaque sortie, sans réduire tes efforts à un seul score.</p>
+  <p class="runner-story-note">{{ runner_analytics.activities_count }} sorties archivées · {{ runner_analytics.coverage_hours }} h terrain et cardio exploitables sur {{ runner_analytics.training_hours }} h archivées · période sélectionnée</p>
+  {% if sport == 'run' %}<p class="runner-story-note">La catégorie course peut aussi contenir de la marche ou de la randonnée, notamment dans les archives anciennes.</p>{% endif %}
+  <div class="runner-map-grid">
+    <article><span>Endurance roulante</span><strong>{{ runner_analytics.endurance_pace or '—' }}</strong><small>Zone 2 · pente ±5 % · {{ runner_analytics.endurance_hours }} h observées</small></article>
+    <article><span>VAM en montée observée</span><strong>{% if runner_analytics.best_climb_vam is not none %}+{{ runner_analytics.best_climb_vam }} m/h{% else %}—{% endif %}</strong><small>{{ runner_analytics.best_climb_slope or 'Données à consolider' }}</small></article>
+    <article><span>Dérive cardiaque</span><strong>{% if cardiac_drift_history.available %}{{ '%+.1f'|format(cardiac_drift_history.average) }} %{% else %}—{% endif %}</strong><small>Dernières sorties comparables · période sélectionnée</small></article>
+    <article><span>Cadence en endurance</span><strong>{% if runner_analytics.endurance_cadence is not none %}{{ runner_analytics.endurance_cadence }} pas/min{% else %}—{% endif %}</strong><small>Zone 2 · pente ±5 %</small></article>
+  </div>
 </section>
 
-{% if not show_glucose_tabs %}
-<section class="glucose-discovery" aria-label="Découvrir le suivi de glycémie">
-  <h2>Ajouter la glycémie à ton profil coureur</h2>
-  <p>Connecte une source CGM compatible pour rapprocher tes tendances de glucose de ton volume, de tes intensités et de tes activités. Découvre les capteurs, la connexion et les indicateurs disponibles.</p>
-  <a href="/suivi-glycemie-sport">Comment fonctionne le suivi glycémique →</a>
+<section class="runner-story-card" aria-labelledby="runner-recent-title">
+  <span class="runner-story-kicker">EN CE MOMENT</span>
+  <h2 id="runner-recent-title">Tes 28 derniers jours.</h2>
+  <p>Un aperçu personnel, indépendant du filtre de période et des records historiques.</p>
+  <div class="runner-endurance-stats">
+    <div><span>Sorties archivées</span><strong>{{ runner_training_map.activity_count }}</strong><small>sport sélectionné</small></div>
+    <div><span>Semaines actives</span><strong>{{ runner_training_map.active_weeks }} / 4</strong><small>périodes de 7 jours</small></div>
+    <div><span>Allure endurance roulante</span><strong>{% if runner_training_map.recent_pace is not none %}{{ runner_training_map.recent_pace // 60 }}:{{ '%02d'|format(runner_training_map.recent_pace % 60) }}/km{% else %}—{% endif %}</strong><small>{% if runner_training_map.pace_change_seconds is not none %}{{ '%+d'|format(runner_training_map.pace_change_seconds) }} s/km par rapport aux 28 jours précédents{% else %}Données comparables insuffisantes{% endif %}</small></div>
+  </div>
+  <p class="runner-story-note">Allure en zone 2, pente ±5 % : au moins 20 minutes et deux sorties par période. Une variation négative indique une allure plus rapide ; les conditions de sortie peuvent différer.</p>
+  {% if runner_training_map.sport_counts %}
+  <p class="runner-story-note"><strong>Volumes par sport déclaré :</strong>
+    {% for label, totals in runner_training_map.sport_totals %}
+      {{ label }} : {{ totals.count }} sortie{% if totals.count > 1 %}s{% endif %}{% if not totals.missing_distance %} · {{ '%.1f'|format(totals.distance_m / 1000) }} km{% endif %}{% if not totals.missing_seconds %} · {{ duration(totals.seconds) }}{% endif %}{% if not loop.last %} ; {% endif %}
+    {% endfor %}.
+    Une distance ou durée nulle dans les archives est considérée comme indisponible : le total correspondant est alors masqué. Les anciens imports et les GPX classés automatiquement restent non précisés ; les autres analyses restent regroupées par famille.
+  </p>
+  {% for label, totals in runner_training_map.sport_totals %}
+    {% if totals.zone_seconds %}
+    <p class="runner-story-note"><strong>{{ label }} · cardio et terrain :</strong>
+      {{ duration(totals.zone2_seconds) }} en zone 2 sur {{ duration(totals.zone_seconds) }} exploitables.
+      {% if sport == 'run' %}
+        Allure endurance roulante :
+        {% if totals.recent_pace is not none %}
+          {{ totals.recent_pace // 60 }}:{{ '%02d'|format(totals.recent_pace % 60) }}/km
+          {% if totals.pace_change_seconds is not none %}({{ '%+d'|format(totals.pace_change_seconds) }} s/km par rapport aux 28 jours précédents){% else %}(comparaison précédente insuffisante){% endif %}.
+        {% else %}données insuffisantes.{% endif %}
+      {% endif %}
+    </p>
+    {% endif %}
+  {% endfor %}
+  <p class="runner-story-note">Ces indicateurs par sport utilisent uniquement les sorties dont le sport précis est confirmé et les portions avec cardio et pente exploitables. Les comparaisons portent sur le même sport ; les autres analyses restent regroupées par famille.</p>
+  {% endif %}
+</section>
+
+{% if exclusion_enabled %}
+<section class="runner-story-card" id="runner-exclusions" aria-labelledby="runner-exclusions-title">
+  <h2 id="runner-exclusions-title">Sorties prises en compte</h2>
+  <p>Exclure une sortie ne la supprime pas et ne change pas sa glycémie. La modification est refusée si les archives nécessaires ne peuvent pas être vérifiées.</p>
+  <details{% if exclusion_page > 1 or request.query_params.get('exclusion_page') %} open{% endif %}>
+    <summary>Gérer les sorties archivées</summary>
+    {% for activity, exclusion_id in exclusion_choices %}
+    <form method="post" action="/ui/user/{{ user.id }}/runner-profile/activity-exclusion">
+      <input type="hidden" name="csrf_token" value="{{ runner_comparison_csrf }}">
+      <input type="hidden" name="strava_activity_id" value="{{ activity.strava_activity_id }}">
+      <input type="hidden" name="choice" value="{{ 'restore' if exclusion_id else 'exclude' }}">
+      <input type="hidden" name="sport" value="{{ sport }}">
+      <input type="hidden" name="period" value="{{ period }}">
+      <input type="hidden" name="tab" value="{{ tab }}">
+      <input type="hidden" name="exclusion_page" value="{{ exclusion_page }}">
+      <span>{{ activity.activity_name or 'Sortie archivée' }} · {{ activity.activity_start_date.strftime('%d/%m/%Y') }}{% if exclusion_id %} · Exclue{% endif %}</span>
+      <button type="submit">{{ 'Réintégrer' if exclusion_id else 'Exclure des calculs sportifs' }}</button>
+    </form>
+    {% else %}
+    <p>Aucune sortie archivée sur cette page.</p>
+    {% endfor %}
+    {% if exclusion_links %}
+    <nav aria-label="Pagination des sorties archivées">
+      {% if exclusion_links.previous %}<a href="{{ exclusion_links.previous }}">Page précédente</a>{% endif %}
+      {% if exclusion_links.next %}<a href="{{ exclusion_links.next }}">Page suivante</a>{% endif %}
+    </nav>
+    {% endif %}
+  </details>
 </section>
 {% endif %}
 
-<section class="analytics-panel" aria-label="Lecture analytique du profil">
-  <div>
-    <span class="runner-data-kpi-label">À retenir</span>
-    <h3>Ce que tes données racontent</h3>
-
-    <span class="data-confidence">Fiabilité {{ runner_analytics.confidence }}</span>
-    <div class="profile-coverage">
-      <span>{{ runner_analytics.activities_count }} sorties · {{ runner_analytics.coverage_hours }} h exploitables / {{ runner_analytics.training_hours }} h</span>
-      {% if runner_analytics.coverage_pct is not none %}<meter min="0" max="100" value="{{ runner_analytics.coverage_pct }}" aria-label="Couverture terrain et cardio">{{ runner_analytics.coverage_pct }} %</meter>{% endif %}
-      {% if athlete_summary.energy_count %}<span title="Dépense de locomotion estimée sur les portions enregistrées de la période sélectionnée">Énergie · <strong>≈ {{ athlete_summary.kcal|round|int }} kcal</strong> sur {{ athlete_summary.energy_count }} sorties</span>{% endif %}
-    </div>
+<section class="runner-story-card" id="runner-endurance" aria-labelledby="runner-endurance-title">
+  <span class="runner-story-kicker">02 / CONSTRUIRE L’ENDURANCE</span>
+  <h2 id="runner-endurance-title">Le temps passé à ton rythme.</h2>
+  <p>Sur les 28 derniers jours, indépendamment de la période sélectionnée.</p>
+  {% if runner_training_map.total %}
+  <div class="runner-endurance-stats">
+    <div><span>Temps en zone 2</span><strong>{{ duration(runner_training_map.z2) }}</strong></div>
+    <div><span>Part en zone 2</span><strong>{{ runner_training_map.percent }} %</strong><small>sur {{ duration(runner_training_map.total) }} avec cardio et pente exploitables</small></div>
+    <div><span>Évolution personnelle</span><strong>{% if runner_training_map.change_minutes is not none %}{{ '%+d'|format(runner_training_map.change_minutes) }} min{% else %}—{% endif %}</strong><small>par rapport aux 28 jours précédents</small></div>
   </div>
-  <div class="analytics-list">
-    {% for insight in runner_analytics.insights %}
-      <article class="analytics-item" data-tone="{{ insight.tone }}">
-        <span class="analysis-label">{{ insight.label }}</span>
-        <p>{{ insight.text }}</p>
-      </article>
+  <div class="runner-weeks" aria-label="Temps en zone 2 par semaine de sept jours">
+    {% set max_week = runner_training_map.weeks|map(attribute='total')|max %}
+    {% for week in runner_training_map.weeks %}
+    <div><span>Semaine {{ loop.index }}</span><div class="runner-week-track" aria-hidden="true"><i style="width:{{ (100 * week.z2 / max_week) if max_week else 0 }}%"></i></div><strong>{{ duration(week.z2) }}</strong></div>
     {% endfor %}
   </div>
+  <p class="runner-story-note">Les barres sont à la même échelle ; les portions sans cardio ou pente exploitables sont exclues.</p>
+  {% else %}
+  <p class="runner-story-empty">Pas encore de données cardio et terrain exploitables sur ces 28 jours.</p>
+  {% endif %}
+  <p class="runner-story-note">Ici, la zone 2 correspond à 60–70 % de la FC maximale utilisée lors du calcul. Vérifie ta FC max dans <a href="/ui/user/{{ user.id }}/profile">ton compte</a> ; ce découpage reste un repère, pas une définition physiologique universelle.</p>
+</section>
+
+<section class="runner-story-card" id="runner-community" aria-labelledby="runner-community-title">
+  <span class="runner-story-kicker">03 / REPÈRES COLLECTIFS</span>
+  <h2 id="runner-community-title">Te situer, sans te résumer à un classement.</h2>
+  <p>La participation est facultative : elle autorise l’utilisation de tes allures et zones cardio dans cette comparaison et dans les références collectives d’allure utilisées par les plans. La glycémie n’est pas utilisée. Aucun nom ni activité individuelle n’est affiché.</p>
+  {% if runner_community.status == 'available' %}
+    <div class="runner-community-result"><span>Allure en zone 2 · pente ±5 % · {{ runner_community.start.strftime('%m/%Y') }} : {{ runner_community.pace // 60 }}:{{ '%02d'|format(runner_community.pace % 60) }}/km</span><strong>Environ {{ runner_community.percent }} %</strong><p>des autres profils participants ont une allure moins rapide sur le mois précédent.</p><div class="runner-community-track" aria-hidden="true"><i style="width:{{ runner_community.percent }}%"></i></div></div>
+  {% elif runner_community.status == 'insufficient_group' %}
+    <p class="runner-story-empty">Comparaison en construction : au moins 50 autres profils participants et exploitables sont nécessaires.</p>
+  {% elif runner_community.status == 'insufficient_personal' %}
+    <p class="runner-story-empty">Pour cette comparaison, il faut au moins 20 minutes exploitables en zone 2 sur terrain roulant, réparties sur deux activités au cours du mois précédent.</p>
+  {% elif runner_community.status == 'missing_hr' %}
+    <p class="runner-story-empty">Renseigne ta FC maximale dans ton compte pour accéder à la comparaison.</p>
+  {% elif runner_community.status == 'unsupported_sport' %}
+    <p class="runner-story-empty">La comparaison collective concerne la course à pied.</p>
+  {% else %}
+    <p class="runner-story-empty">Active la participation pour contribuer aux repères et consulter ta position lorsqu’ils sont disponibles.</p>
+  {% endif %}
+  <p class="runner-story-note">Mois civil précédent · course à pied · au moins 20 min et deux activités par profil · résultat arrondi à 10 %, égalités exclues. Les données restent des repères sportifs, pas une évaluation médicale.</p>
+  <form method="post" action="/ui/user/{{ user.id }}/runner-profile/comparison">
+    <input type="hidden" name="csrf_token" value="{{ runner_comparison_csrf }}">
+    <input type="hidden" name="sport" value="{{ sport }}">
+    <input type="hidden" name="period" value="{{ period }}">
+    {% if user.runner_comparison_opt_in %}
+      <button class="runner-community-button" type="submit" name="choice" value="disable">Arrêter ma participation</button>
+      <small>Participation activée · tu peux la retirer à tout moment.</small>
+    {% else %}
+      <button class="runner-community-button" type="submit" name="choice" value="enable">Participer aux comparaisons</button>
+      <small>En participant, tu autorises l’utilisation de tes allures et zones cardio pour ces repères collectifs.</small>
+    {% endif %}
+  </form>
+</section>
+
+<section class="runner-story-card" aria-labelledby="runner-regularity-title">
+  <span class="runner-story-kicker">04 / RÉGULARITÉ</span>
+  <h2 id="runner-regularity-title">Chaque sortie compte.</h2>
+  <p>Un regard sur tes 28 derniers jours, sans objectif imposé.</p>
+  {% if runner_training_map.activity_count %}
+  <div class="runner-endurance-stats">
+    <div><span>Semaines avec une sortie</span><strong>{{ runner_training_map.active_weeks }} / 4</strong><small>périodes successives de 7 jours</small></div>
+    <div><span>Sorties enregistrées</span><strong>{{ runner_training_map.activity_count }}</strong><small>sport sélectionné · 28 derniers jours</small></div>
+    <div><span>Sortie la plus longue</span><strong>{% if runner_training_map.longest_seconds %}{{ duration(runner_training_map.longest_seconds) }}{% else %}—{% endif %}</strong><small>durée totale enregistrée</small></div>
+  </div>
+  {% else %}<p class="runner-story-empty">Aucune sortie archivée pour ce sport sur les 28 derniers jours.</p>{% endif %}
 </section>
 
 <!-- ╔══════════════════════════════╗ -->
@@ -136,88 +253,30 @@
 <!-- ╚══════════════════════════════╝ -->
 <div class="runner-layout">
 
-  <!-- 🧭 Colonne gauche : menu onglets -->
-  <aside class="card runner-sidebar" style="padding:12px; font-size:0.9rem;">
-    <div class="runner-sidebar-title">
-      Explorer les données
-    </div>
-
-    {% set base_url = request.url.path %}
-
-    <a href="{{ base_url }}?sport={{ sport }}&period={{ period }}&tab=cardio"
-       class="runner-nav-link {% if tab == 'cardio' %}is-active{% endif %}">
-      Cardio & endurance
-    </a>
-
-    <!-- Onglet Allure + projections -->
-    <a href="{{ base_url }}?sport={{ sport }}&period={{ period }}&tab=pace"
-       class="runner-nav-link {% if tab == 'pace' %}is-active{% endif %}">
-      Allures & cardio
-    </a>
-
-    <!-- Onglet Projection chrono route -->
-    <a href="{{ base_url }}?sport={{ sport }}&period={{ period }}&tab=series"
-       class="runner-nav-link {% if tab == 'series' %}is-active{% endif %}">
-      Segments & projections
-    </a>
-
-    <!-- Onglet D+ -->
-    <a href="{{ base_url }}?sport={{ sport }}&period={{ period }}&tab=ascent"
-       class="runner-nav-link {% if tab == 'ascent' %}is-active{% endif %}">
-      Puissance en montée
-    </a>
-
-    <!-- Onglet VAM -->
-    <a href="{{ base_url }}?sport={{ sport }}&period={{ period }}&tab=vam"
-       class="runner-nav-link {% if tab == 'vam' %}is-active{% endif %}">
-      VAM & terrain
-    </a>
-
-    <!-- Onglet Cadence -->
-    <a href="{{ base_url }}?sport={{ sport }}&period={{ period }}&tab=cadence"
-       class="runner-nav-link {% if tab == 'cadence' %}is-active{% endif %}">
-      Cadence & efficacité
-    </a>
-
-    {% if show_glucose_tabs %}
-      <!-- Onglet Glycémie -->
-      <a href="{{ base_url }}?sport={{ sport }}&period={{ period }}&tab=glucose"
-         class="runner-nav-link {% if tab == 'glucose' %}is-active{% endif %}">
-        Glycémie · synthèse
-      </a>
-
-      <!-- Onglet Glycémie + activités -->
-      <a href="{{ base_url }}?sport={{ sport }}&period={{ period }}&tab=glucose_activities"
-         class="runner-nav-link {% if tab == 'glucose_activities' %}is-active{% endif %}">
-        Glycémie · historique
-      </a>
-    {% endif %}
-  </aside>
-
-  <!-- 🧩 Colonne droite : contenu -->
+  <!-- Analyses par thème -->
   <main>
 
-    <div class="card runner-section {% if tab == 'cardio' %}is-active{% endif %}" data-section="cardio">
+    <div class="card runner-section {% if tab == 'cardio' %}is-active{% endif %}" id="runner-cardio" data-section="cardio">
       <span class="runner-data-kpi-label">Comprendre mon endurance</span>
       <h3>Est-ce que mon cœur reste efficace avec la durée ?</h3>
-      <p class="muted">La dérive cardiaque indique si ton cœur doit progressivement battre plus vite pour produire le même effort. Plus elle est faible, plus ton endurance est stable.</p>
+      <p class="muted">La dérive cardiaque décrit l’évolution de la fréquence cardiaque à effort comparable. Chaleur, terrain et conditions de sortie peuvent influencer ce repère.</p>
 
       {% if cardiac_drift_history.available %}
         {% set drift_value = cardiac_drift_history.average %}
         {% set drift_position = [[drift_value * 10, 0]|max, 100]|min %}
         <section class="drift-hero">
           <div>
-            <span class="runner-data-kpi-label">Ta moyenne récente</span>
+            <span class="runner-data-kpi-label">Moyenne des dernières sorties disponibles</span>
             <strong class="drift-score">{{ '%+.1f'|format(drift_value) }}<small>% de dérive</small></strong>
             <span class="drift-verdict {% if drift_value < 3 %}is-good{% elif drift_value < 5 %}is-watch{% else %}is-alert{% endif %}">
-              {% if drift_value < 0 %}Rendement en amélioration{% elif drift_value < 3 %}Endurance très stable{% elif drift_value < 5 %}Dérive modérée{% elif drift_value < 8 %}Dérive marquée{% else %}Dérive importante{% endif %}
+              {% if drift_value < 0 %}Dérive négative{% elif drift_value < 3 %}Dérive faible{% elif drift_value < 5 %}Dérive modérée{% elif drift_value < 8 %}Dérive marquée{% else %}Dérive importante{% endif %}
             </span>
-            <p class="drift-history-note">{{ cardiac_drift_history.stable_pct }} % de tes sorties analysées restent sous 5 %.</p>
+            <p class="drift-history-note">{{ cardiac_drift_history.stable_pct }} % des {{ cardiac_drift_history.rows|length }} dernières sorties comparables retenues restent sous 5 %.</p>
           </div>
           <div class="drift-explain">
             <h4>Concrètement, qu’est-ce que ça veut dire ?</h4>
             <p>Nous comparons le début et la fin de ta sortie sur des portions qui se ressemblent : même pente et vitesse proche. En montée, nous comparons la VAM ; sur le roulant, la vitesse.</p>
-            <div class="drift-example">Exemple : si tu avances à la même vitesse mais que ta fréquence cardiaque passe de 140 à 150 bpm, ton organisme dépense davantage pour le même résultat. C’est cette perte de rendement que mesure la dérive.</div>
+            <div class="drift-example">Exemple : si tu avances à la même vitesse mais que ta fréquence cardiaque passe de 140 à 150 bpm, le rapport entre vitesse et fréquence cardiaque diminue. Cela ne permet pas à lui seul d’en identifier la cause.</div>
           </div>
         </section>
 
@@ -228,22 +287,22 @@
 
         <div class="drift-thresholds">
           <article class="drift-threshold"><strong>0 à 3 % · Très stable</strong><span>Ton rendement cardio se maintient bien avec la durée.</span></article>
-          <article class="drift-threshold"><strong>3 à 5 % · À observer</strong><span>Une fatigue apparaît, mais elle reste généralement maîtrisée.</span></article>
-          <article class="drift-threshold"><strong>Plus de 5 % · À travailler</strong><span>Hydratation, chaleur, allure ou endurance peuvent expliquer cette hausse.</span></article>
+          <article class="drift-threshold"><strong>3 à 5 % · Modérée</strong><span>Le rendement mesuré varie entre les deux parties de l’effort.</span></article>
+          <article class="drift-threshold"><strong>Plus de 5 % · Marquée</strong><span>Les conditions et la stratégie d’effort peuvent influencer ce repère.</span></article>
         </div>
 
         <h4>Mes dernières sorties comparables</h4>
         <div class="drift-runs">
           {% for row in cardiac_drift_history.rows[:8] %}
-            <a class="drift-run" href="/ui/user/{{ user.id }}/activity/{{ row.activity_id }}">
+            {% if row.activity_id %}<a class="drift-run" href="/ui/user/{{ user.id }}/activity/{{ row.activity_id }}">{% else %}<div class="drift-run">{% endif %}
               <span>{{ row.date.strftime('%d/%m/%Y') if row.date else '—' }}</span>
               <span class="drift-run-name">{{ row.name }}</span>
               <span class="drift-run-status">{% if row.percent < 3 %}Stable{% elif row.percent < 5 %}Modérée{% else %}À surveiller{% endif %}</span>
               <span class="drift-run-value">{{ '%+.1f'|format(row.percent) }} %</span>
-            </a>
+            {% if row.activity_id %}</a>{% else %}</div>{% endif %}
           {% endfor %}
         </div>
-        <p class="drift-history-note">Seules les sorties d’au moins 45 minutes avec suffisamment de portions comparables sont retenues. Cet indicateur décrit une tendance sportive, pas un diagnostic médical.</p>
+        <p class="drift-history-note">Sorties d’au moins 45 minutes avec portions comparables. Les résumés sont conservés pour les nouvelles archives ; les anciennes sorties purgées ne sont pas forcément disponibles. Cet indicateur n’est pas un diagnostic médical.</p>
       {% else %}
         <section class="drift-hero">
           <div><strong class="drift-score">—</strong><span class="drift-verdict is-watch">Données insuffisantes</span></div>
@@ -252,13 +311,13 @@
       {% endif %}
     </div>
 
-    <div class="card runner-section {% if tab == 'ascent' %}is-active{% endif %}" style="padding:14px;" data-section="ascent">
+    <div class="card runner-section {% if tab == 'ascent' %}is-active{% endif %}" id="runner-ascent" style="padding:14px;" data-section="ascent">
         <h3 style="margin:0 0 6px 0; font-size:0.95rem;">Meilleurs D+ par fenêtre glissante</h3>
         <p class="muted" style="margin:0 0 12px 0; font-size:0.8rem;">
-          On parcourt toutes les activités pour trouver l’heure, les 2h, 5h, 10h et 24h où tu as
-          grimpé le plus de dénivelé positif (plutôt qu’une simple activité entière).
+          Meilleurs dénivelés sur la période sélectionnée. Les anciens résultats restent visibles mais leur fenêtre et leur qualité ne sont pas toujours vérifiables.
         </p>
 
+        {% if best_dplus_windows %}
         <div style="overflow-x:auto;">
           <table style="width:100%; border-collapse:collapse; font-size:0.85rem;">
             <thead>
@@ -268,6 +327,7 @@
                 <th style="text-align:right; padding:8px 4px;">D-</th>
                 <th style="text-align:right; padding:8px 4px;">Distance</th>
                 <th style="text-align:right; padding:8px 4px;">D+/h</th>
+                <th style="text-align:right; padding:8px 4px;">Date et qualité</th>
               </tr>
             </thead>
             <tbody>
@@ -282,7 +342,7 @@
                     {% endif %}
                   </td>
                   <td style="padding:8px 4px; text-align:right;">
-                    {% if window.loss_m %}
+                    {% if window.gain_m and window.loss_m is not none %}
                       -{{ window.loss_m|round(0)|int }} m
                     {% else %}
                       –
@@ -302,20 +362,31 @@
                       –
                     {% endif %}
                   </td>
+                  <td style="padding:8px 4px; text-align:right;">{% if window.gain_m %}{{ window.activity_date.strftime('%d/%m/%Y') if window.activity_date else 'Date inconnue' }} · {{ 'fenêtre complète' if window.validated_window else 'archive non vérifiée' }}{% else %}–{% endif %}</td>
                 </tr>
               {% endfor %}
             </tbody>
           </table>
         </div>
+        {% else %}<p class="muted">Pas encore de données de dénivelé exploitables sur cette période.</p>{% endif %}
+        {% if vam_records %}
+        <h4>Meilleurs pics VAM conservés</h4>
+        <p class="muted">Sur tout l’historique, indépendamment du filtre de période. Les anciennes méthodes ou sources manquantes ne peuvent pas toujours être vérifiées ; les pics secondaires déjà purgés ne sont pas forcément disponibles après une suppression.</p>
+        <div class="runner-map-grid">
+          {% for record in vam_records %}
+          <article><span>{{ record.window }} min</span><strong>{{ record.value|round|int }} m/h</strong><small>{{ record.date.strftime('%d/%m/%Y') if record.date else 'Date inconnue' }} · {{ 'fenêtre complète' if record.verified else 'archive non vérifiée' }}</small></article>
+          {% endfor %}
+        </div>
+        {% endif %}
       </div>
 
-    <div class="card runner-section performance-tab {% if tab == 'vam' %}is-active{% endif %}" data-section="vam">
+    <div class="card runner-section performance-tab {% if tab == 'vam' %}is-active{% endif %}" id="runner-vam" data-section="vam">
         {% if modeled_pace_lookup_by_slope or (profile.zones and profile.zones|length > 0) %}
           <header class="performance-hero">
             <div>
               <span class="performance-kicker">Rendement vertical</span>
-              <h3>Où es-tu le plus efficace en montée et en descente ?</h3>
-              <p class="performance-hero-copy">La VAM traduit ta vitesse verticale. Le profil révèle les pentes sur lesquelles tu transformes le mieux ton effort cardio en dénivelé.</p>
+              <h3>Comment évolue ta vitesse verticale ?</h3>
+              <p class="performance-hero-copy">La VAM traduit ta vitesse verticale selon la pente et la zone cardio choisie. Ces valeurs sont des estimations issues du modèle d’allure.</p>
             </div>
             <div class="performance-zone-control">
               <label for="vamZone">Intensité analysée</label>
@@ -339,7 +410,7 @@
               <div class="performance-chart-legend" aria-label="Légende"><span><i></i>Zone sélectionnée · tendance calculée</span></div>
             </div>
             <p>Au-dessus de zéro : montée. En dessous : descente. Une valeur plus éloignée de zéro indique une vitesse verticale plus élevée.</p>
-            <div class="pace-curve-canvas"><canvas id="vamSlopeChart"></canvas></div>
+            <div class="pace-curve-canvas"><canvas id="vamSlopeChart" role="img" aria-label="Vitesse verticale modélisée selon la pente"></canvas></div>
           </article>
 
           <details class="performance-details">
@@ -530,7 +601,7 @@
                   if (metric === 'vam') {
                     const best = modeledRows.filter((row) => slopeCenters[row.slopeId] > 0 && Number.isFinite(row.modeledVam)).sort((a, b) => b.modeledVam - a.modeledVam)[0];
                     const efficiency = document.getElementById('vamBestEfficiency');
-                    if (efficiency) efficiency.innerHTML = best ? `<span class="performance-insight-label">Meilleur rendement</span><div class="vam-efficiency-value">+${Math.round(best.modeledVam)}<small>m/h</small></div><div class="vam-efficiency-copy"><strong>${best.slopeLabel}</strong><span>Sommet de ta courbe modélisée en ${zone}.</span></div>` : '<span class="performance-insight-label">Meilleur rendement</span><div class="vam-efficiency-copy"><strong>Non disponible</strong><span>Continue à enregistrer des sorties avec cardio.</span></div>';
+                    if (efficiency) efficiency.innerHTML = best ? `<span class="performance-insight-label">VAM modélisée maximale</span><div class="vam-efficiency-value">+${Math.round(best.modeledVam)}<small>m/h</small></div><div class="vam-efficiency-copy"><strong>${best.slopeLabel}</strong><span>Sommet de ta courbe modélisée en ${zone}.</span></div>` : '<span class="performance-insight-label">VAM modélisée maximale</span><div class="vam-efficiency-copy"><strong>Non disponible</strong><span>Continue à enregistrer des sorties avec cardio.</span></div>';
                     const vamInsight = (elementId, label, slopeId, copy) => {
                       const element = document.getElementById(elementId);
                       if (!element) return;
@@ -567,12 +638,12 @@
           </script>
         {% else %}
           <p class="muted performance-empty">
-            Aucune donnée d’agrégats trouvée pour ce profil (sport={{ sport }}, période={{ period }}).
+            Pas encore assez de données cardio et terrain pour dessiner ce profil.
           </p>
         {% endif %}
       </div>
 
-    <div class="card runner-section performance-tab {% if tab == 'pace' %}is-active{% endif %}" data-section="pace">
+    <div class="card runner-section performance-tab {% if tab == 'pace' %}is-active{% endif %}" id="runner-pace" data-section="pace">
         {% if modeled_pace_lookup_by_slope or (profile.zones and profile.zones|length > 0) %}
           <header class="performance-hero">
             <div>
@@ -612,7 +683,7 @@
 
           <details class="performance-details">
             <summary>Comparer le modèle aux allures observées</summary>
-            <p class="metric-note">Deux courbes quadratiques se rejoignent avec une tangente horizontale à l’allure optimale. Le minimum et la courbure de chaque côté sont ajustés ensemble ; le modèle ne passe pas forcément par chaque observation. Données personnelles retenues à partir de 5 min et 20 points par pente et zone ; sinon, médiane anonymisée d’au moins 8 autres coureurs. Avec trop peu de pentes disponibles, seuls les repères connus sont affichés.</p>
+            <p class="metric-note">Deux courbes quadratiques se rejoignent avec une tangente horizontale à l’allure optimale. Le minimum et la courbure de chaque côté sont ajustés ensemble ; le modèle ne passe pas forcément par chaque observation. Données personnelles retenues à partir de 5 min et 20 points par pente et zone ; sinon, médiane d’au moins 50 autres coureurs participants. Avec trop peu de pentes disponibles, seuls les repères connus sont affichés.</p>
             <div class="runner-table-scroll">
               <table class="runner-two-column-table" style="width:100%; border-collapse:collapse; font-size:0.8rem;">
                 <thead><tr style="border-bottom:1px solid #e5e7eb;"><th style="text-align:left; padding:4px 2px;">Pente</th><th id="paceZoneTableTitle" style="text-align:right; padding:4px 2px;">Zone 2 · modélisée</th><th style="text-align:right; padding:4px 2px;">Observée</th></tr></thead>
@@ -624,13 +695,13 @@
 
         {% else %}
           <p class="muted performance-empty">
-            Aucune donnée d’agrégats trouvée pour ce profil (sport={{ sport }}, période={{ period }}).
+            Pas encore assez de données cardio et terrain pour dessiner ce profil.
           </p>
         {% endif %}
 
       </div>
 
-    <div class="card runner-section {% if tab == 'cadence' %}is-active{% endif %}" style="padding:14px;" data-section="cadence">
+    <div class="card runner-section {% if tab == 'cadence' %}is-active{% endif %}" id="runner-cadence" style="padding:14px;" data-section="cadence">
         {% if modeled_pace_lookup_by_slope or (profile.zones and profile.zones|length > 0) %}
           <h3 style="margin:0 0 10px 0; font-size:0.95rem;">
             Cadence de pas (pas/min) par % de pente et zone cardio
@@ -680,17 +751,17 @@
           </div>
         {% else %}
           <p class="muted" style="margin:0;">
-            Aucune donnée d’agrégats trouvée pour ce profil (sport={{ sport }}, période={{ period }}).
+            Pas encore assez de données cardio et terrain pour afficher les cadences.
           </p>
         {% endif %}
       </div>
 
-    <div class="card runner-section {% if tab == 'series' %}is-active{% endif %}" style="padding:14px;" data-section="series">
+    <div class="card runner-section {% if tab == 'series' %}is-active{% endif %}" id="runner-series" style="padding:14px;" data-section="series">
         <h3 style="margin:0 0 8px 0; font-size:0.95rem;">
           <span style="color:#dc2626; font-weight:600;">Projection Chrono Route</span> & séances clef
         </h3>
         <p class="muted" style="margin:0 0 12px 0; font-size:0.8rem;">
-          Chaque cellule reprend tes meilleurs blocs répétés (allure moyenne, nombre de séries et stabilité).
+          Chaque cellule reprend les meilleurs blocs réguliers détectés sur la période sélectionnée. Ils ne correspondent pas nécessairement à une séance de fractionné.
         </p>
 
         {% if series_matrix and series_matrix.has_data %}
@@ -770,7 +841,7 @@
                 </div>
               </div>
               <div>
-                <div class="muted" style="font-size:0.7rem;">Derniers calculs</div>
+                <div class="muted" style="font-size:0.7rem;">Dernier calcul archivé</div>
                 <div style="font-size:1rem; font-weight:600; color:#0f172a;">
                   {% if volume_weekly_summary.latest_weekly_km %}
                     {{ volume_weekly_summary.latest_weekly_km|round(1) }} km/sem
@@ -785,6 +856,7 @@
                     –
                   {% endif %}
                 </div>
+                <p class="muted">Ce dernier calcul est rattaché à une activité du mois et ne représente pas nécessairement les 28 jours précédant aujourd’hui.</p>
               </div>
               <div>
                 <div class="muted" style="font-size:0.7rem;">Dernière sortie longue &gt; 20 km</div>
@@ -808,11 +880,10 @@
 
         {% if distance_projections %}
           <div class="card" style="margin-top:14px; padding:14px; border:1px solid #e5e7eb; background:#fff;">
-            <h4 style="margin:0 0 8px 0; font-size:0.9rem;">
-              Projections chrono (route)
-            </h4>
+            <h4 style="margin:0 0 8px 0; font-size:0.9rem;">Repères chrono route · 90 derniers jours</h4>
+            <p class="muted">Calculés uniquement à partir des activités déclarées « course à pied » (hors trail et sport non précisé), indépendamment du filtre. Le type déclaré ne garantit pas un terrain routier. Ces estimations restent indicatives.</p>
             <div class="projection-grid">
-              {% for proj in distance_projections %}
+              {% for proj in recent_projections %}
                 <div class="projection-card">
                   <div class="title">{{ proj.label }}</div>
                   {% if proj.available %}
@@ -820,6 +891,7 @@
                     <div style="color:#0f172a; font-size:0.78rem;">
                       Allure : {{ proj.pace_str }} /km
                     </div>
+                    <div class="muted">{{ proj.source }}{% if proj.source_date %} · {{ proj.source_date.strftime('%d/%m/%Y') }}{% endif %}</div>
                     {% if proj.validation_keys %}
                       <div style="font-size:0.7rem; color:#6b7280; margin-top:2px;">
                         Séances clef : {{ proj.validation_keys|join(' · ') }}
@@ -838,12 +910,21 @@
                 </div>
               {% endfor %}
             </div>
+            <details style="margin-top:16px;">
+              <summary>Voir les repères de la période sélectionnée</summary>
+              <p class="muted">Ces repères peuvent provenir de performances anciennes et ne décrivent pas nécessairement ta forme actuelle.</p>
+              <div class="projection-grid">
+                {% for proj in distance_projections %}
+                <div class="projection-card"><div class="title">{{ proj.label }}</div>{% if proj.available %}<div class="value">{{ proj.chrono_str }}</div><div class="muted">{{ proj.source }}{% if proj.source_date %} · {{ proj.source_date.strftime('%d/%m/%Y') }}{% else %} · date inconnue{% endif %}</div>{% else %}<div class="muted">{{ proj.reason }}</div>{% endif %}</div>
+                {% endfor %}
+              </div>
+            </details>
           </div>
         {% endif %}
       </div>
 
     {% if show_glucose_tabs %}
-    <div class="runner-section {% if tab == 'glucose' %}is-active{% endif %}" data-section="glucose">
+    <div class="runner-section {% if tab == 'glucose' %}is-active{% endif %}" id="runner-glucose" data-section="glucose">
 
       <div class="card glucose-dashboard">
         <div class="glucose-header">
@@ -863,13 +944,13 @@
             </article>
             <article class="glucose-now-card">
               <span class="glucose-now-label">Tendance récente</span>
-              <strong class="glucose-now-value glucose-trend {% if glucose_dashboard_metrics.trend_tone == 'up' %}is-up{% elif glucose_dashboard_metrics.trend_tone == 'down' %}is-down{% endif %}">{% if glucose_dashboard_metrics.trend_tone == 'up' %}↗{% elif glucose_dashboard_metrics.trend_tone == 'down' %}↘{% else %}→{% endif %} {{ glucose_dashboard_metrics.trend_label }}</strong>
+              <strong class="glucose-now-value glucose-trend {% if glucose_dashboard_metrics.trend_tone == 'up' %}is-up{% elif glucose_dashboard_metrics.trend_tone == 'down' %}is-down{% endif %}">{% if glucose_dashboard_metrics.trend_tone == 'up' %}↗{% elif glucose_dashboard_metrics.trend_tone == 'down' %}↘{% elif glucose_dashboard_metrics.trend_tone == 'stable' %}→{% endif %} {{ glucose_dashboard_metrics.trend_label }}</strong>
               <span class="glucose-now-detail">{% if glucose_dashboard_metrics.delta_mgdl is not none %}{{ '%+d'|format(glucose_dashboard_metrics.delta_mgdl) }} mg/dL entre les deux dernières mesures{% else %}Pas encore assez de mesures{% endif %}</span>
             </article>
             <article class="glucose-now-card">
               <span class="glucose-now-label">Temps dans la cible · 24 h</span>
               <strong class="glucose-now-value">{{ glucose_dashboard_metrics.time_in_range_pct|round(1) if glucose_dashboard_metrics.time_in_range_pct is not none else "—" }} <small>%</small></strong>
-              <span class="glucose-now-detail">Couverture {{ glucose_dashboard_metrics.coverage_percent|round|int if glucose_dashboard_metrics.coverage_percent is not none else "—" }} % · 70–180 mg/dL · hypo {{ glucose_dashboard_metrics.low_pct|round(1) if glucose_dashboard_metrics.low_pct is not none else "—" }}% · élevé {{ glucose_dashboard_metrics.high_pct|round(1) if glucose_dashboard_metrics.high_pct is not none else "—" }}%</span>
+              <span class="glucose-now-detail">{% if glucose_dashboard_metrics.coverage_percent is none or glucose_dashboard_metrics.coverage_percent < 100 %}Données partielles · {% endif %}70–180 mg/dL · hypo {{ glucose_dashboard_metrics.low_pct|round(1) if glucose_dashboard_metrics.low_pct is not none else "—" }}% · élevé {{ glucose_dashboard_metrics.high_pct|round(1) if glucose_dashboard_metrics.high_pct is not none else "—" }}%</span>
             </article>
             <article class="glucose-now-card">
               <span class="glucose-now-label">Variabilité · 24 h</span>
@@ -885,6 +966,7 @@
           {% for summary in glucose_zone_summary %}
             <article class="glucose-period">
               <div class="glucose-period-head"><h4>{{ summary.label }}</h4><span class="glucose-period-total">{{ summary.total_time_str }}</span></div>
+              {% if summary.has_data %}
               <div class="glucose-range-bar" aria-label="Répartition par zone de glycémie">
                 {% for row in summary.rows %}<span class="glucose-zone-{{ row.id|lower }}" style="flex:{{ row.percent }}" title="{{ row.description }} · {{ row.percent }}%"></span>{% endfor %}
               </div>
@@ -894,6 +976,7 @@
                 {% endfor %}
               </div>
               <span class="glucose-now-detail">Moyenne : {% if summary.avg_mgdl is not none %}{{ summary.avg_mgdl|round(0)|int }} mg/dL{% else %}—{% endif %}</span>
+              {% else %}<p>Pas assez de mesures pour calculer la répartition.</p>{% endif %}
             </article>
           {% endfor %}
         </div>
@@ -1039,12 +1122,12 @@
       {% endif %}
     </div>
 
-    <div class="runner-section {% if tab == 'glucose_activities' %}is-active{% endif %}" data-section="glucose-activities">
+    <div class="runner-section {% if tab == 'glucose_activities' %}is-active{% endif %}" id="runner-glucose-activities" data-section="glucose-activities">
       <div class="card" style="padding:14px;">
         <h3 style="margin:0 0 6px 0; font-size:0.95rem;">Glycémie sur les 20 dernières activités</h3>
         <p class="muted" style="margin:0 0 12px 0; font-size:0.8rem;">
           Compare la glycémie au départ, la moyenne sur l’activité et le temps passé dans la cible
-          (100–180 mg/dL) pour tes 20 dernières sorties {{ sport }} avec données CGM.
+          (70–180 mg/dL) pour tes 20 dernières sorties {{ sport }} avec données CGM.
         </p>
 
         {% if glucose_activity_chart.labels and glucose_activity_chart.labels|length > 0 %}
@@ -1115,8 +1198,9 @@
                 {% for row in glucose_activity_table %}
                   <tr style="border-bottom:1px solid #f3f4f6;">
                     <td style="padding:6px 4px;">
-                      <div style="font-weight:600;">{{ row.name }}</div>
+                      <div style="font-weight:600;">{% if row.id %}<a href="/ui/user/{{ user.id }}/activity/{{ row.id }}">{{ row.name }}</a>{% else %}{{ row.name }}{% endif %}</div>
                       <div class="muted" style="font-size:0.75rem;">{{ row.start_label }}</div>
+                      {% if row.partial_glucose %}<div class="muted" style="font-size:0.75rem;">Données glycémiques partielles ou anciennes</div>{% endif %}
                     </td>
                     <td style="padding:6px 4px;">
                       {% if row.distance_km is not none %}
@@ -1273,6 +1357,12 @@
         </script>
       {% endif %}
     </div>
+    {% else %}
+    <section class="runner-story-card" aria-labelledby="runner-glucose-discovery">
+      <h2 id="runner-glucose-discovery">La glycémie, si tu le souhaites.</h2>
+      <p>Un capteur compatible peut apporter une autre lecture de tes sorties.</p>
+      <a href="/suivi-glycemie-sport">Découvrir le suivi glycémique →</a>
+    </section>
     {% endif %}
 
   </main>
@@ -1672,11 +1762,11 @@
 </script>
 
 <script>
-  window.addEventListener('DOMContentLoaded', () => {
-    if (!window.matchMedia('(max-width: 900px)').matches) return;
-    const activeTab = document.querySelector('.runner-sidebar .runner-nav-link.is-active');
-    if (activeTab) activeTab.scrollIntoView({ behavior:'auto', block:'nearest', inline:'center' });
-  });
+  if (!location.hash) {
+    const tab = new URLSearchParams(location.search).get('tab');
+    const sections = {cardio:'runner-cardio', ascent:'runner-ascent', vam:'runner-vam', pace:'runner-pace', cadence:'runner-cadence', series:'runner-series', glucose:'runner-glucose', glucose_activities:'runner-glucose-activities'};
+    if (Object.hasOwn(sections, tab)) window.addEventListener('DOMContentLoaded', () => document.getElementById(sections[tab])?.scrollIntoView());
+  }
 </script>
 
 </div>

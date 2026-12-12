@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Créer un compte · Running Data Plan{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="/static/css/signup.css?v=1">{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="/static/css/signup.css?v=2">{% endblock %}
 
 {% block content %}
 {% set values = form_values|default({}) %}
@@ -10,18 +10,6 @@
     <p class="signup-eyebrow">Chaque sortie compte</p>
     <h1 id="signup-title">Tes sorties.<br>De nouveaux repères.</h1>
     <p class="signup-lead">Comprends ton effort, découvre ton profil et prépare tes prochaines courses.</p>
-    <div class="signup-illustration" aria-hidden="true">
-      <svg viewBox="0 0 460 230" fill="none">
-        <circle cx="365" cy="52" r="31" fill="#e1ec9a"/>
-        <path d="M0 164Q65 78 126 123T258 98T460 128V230H0Z" fill="#d7e9e4"/>
-        <path d="M0 195Q60 134 133 163T290 145T460 180V230H0Z" fill="#b9d7cf"/>
-        <path d="M-10 130Q66 28 145 91T292 65T470 104M-10 112Q66 10 145 73T292 47T470 86" stroke="#fff" stroke-width="1.5"/>
-        <path d="M28 164C85 162 91 88 149 102S228 184 291 127 370 85 431 110" stroke="white" stroke-width="13" stroke-linecap="round"/>
-        <path d="M28 164C85 162 91 88 149 102S228 184 291 127 370 85 431 110" stroke="#4259d8" stroke-width="4" stroke-linecap="round"/>
-        <g fill="#4259d8" stroke="white" stroke-width="3"><circle cx="28" cy="164" r="7"/><circle cx="149" cy="102" r="7"/><circle cx="291" cy="127" r="7"/><circle cx="431" cy="110" r="7"/></g>
-      </svg>
-      <span>Du terrain aux repères</span>
-    </div>
     <ul class="signup-benefits">
       <li><span aria-hidden="true">01</span><div><strong>Connecte tes sorties</strong><small>Strava ou import de fichiers après l’inscription.</small></div></li>
       <li><span aria-hidden="true">02</span><div><strong>Explore tes données</strong><small>Terrain, allures, cardio et glycémie si tu la suis.</small></div></li>
@@ -33,7 +21,7 @@
     <div class="signup-card-heading">
       <p class="signup-eyebrow">Bienvenue sur Running Data Plan</p>
       <h2>Crée ton compte</h2>
-      <p>Déjà inscrit ? <a href="/ui/login">Se connecter →</a></p>
+      <p>Déjà inscrit ? <a href="/ui/login?espace=sportif">Se connecter →</a></p>
     </div>
     {% if signup_error %}
     <div class="signup-error" id="signup-email-error" role="alert">

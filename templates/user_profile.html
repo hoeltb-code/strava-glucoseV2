@@ -3,97 +3,50 @@
 {% block title %}Profil · {{ user.email }}{% endblock %}
 
 {% block extra_head %}
-<link rel="stylesheet" href="/static/css/user_profile-1.css?v=2">
+<link rel="stylesheet" href="/static/css/user_profile-1.css?v=4">
 {% endblock %}
 
 {% block content %}
 <div class="profile-page">
 
-<!-- ========================================================= -->
-<!-- 🧍 En-tête style Strava avec avatar pentagone (version bleue) -->
-<!-- ========================================================= -->
-<div style="
-  display:flex;
-  align-items:center;
-  justify-content:space-between;
-  padding:16px 0 12px;
-  border-bottom:1px solid var(--border-soft);
-  margin-bottom:16px;
-">
-  <div style="display:flex; align-items:center; gap:14px;">
-    <div>
-      <div style="font-size:1.1rem; font-weight:600; color:var(--text-main);">
-        {% if user.first_name or user.last_name %}
-          {{ user.first_name or "" }} {{ user.last_name or "" }}
-        {% else %}
-          {{ user.email }}
-        {% endif %}
-      </div>
-      <div style="font-size:0.9rem; color:var(--text-muted); margin-top:2px;">
-        Ton compte coureur
-        {% if selected_club %}
-          · Club : {{ selected_club.name }}
-        {% endif %}
-      </div>
-    </div>
-  </div>
-</div>
+<header class="profile-hero">
+  <span class="profile-kicker">MON ESPACE</span>
+  <h1>Ton compte, à ton rythme.</h1>
+  <p>Retrouve tes informations, tes connexions et tes préférences au même endroit.</p>
+</header>
 
-
-<!-- ========================================================= -->
-<!-- Navigation des réglages + contenu -->
-<!-- ========================================================= -->
 <div class="settings-shell">
-  <nav class="settings-nav" aria-label="Sections des réglages">
-    <p class="settings-nav-title">Toi</p>
-    <a href="#settings-general" data-settings-link="general">Mon profil</a>
-    <a href="#settings-club" data-settings-link="club">Mon club</a>
-    <p class="settings-nav-title">Connexions</p>
-    <a href="#settings-strava" data-settings-link="strava">Strava</a>
-    <a href="#settings-cgm" data-settings-link="cgm">Capteur de glycémie</a>
-    <p class="settings-nav-title">Partage & plans</p>
-    <a href="#settings-enrich" data-settings-link="enrich">Enrichir Strava</a>
-    {% if plan_payment_enabled %}<a href="#settings-subscription" data-settings-link="subscription">Mes crédits & plans</a>{% endif %}
-    <div class="settings-mobile-picker">
-      <label for="settings-mobile-select">Profil</label>
-      <select id="settings-mobile-select" aria-label="Choisir une rubrique de réglages">
-        <option value="general">Mon profil</option>
-        <option value="strava">Strava</option>
-        <option value="cgm">Capteur de glycémie</option>
-        <option value="club">Club</option>
-        <option value="enrich">Enrichir Strava</option>
-        {% if plan_payment_enabled %}<option value="subscription">Mes crédits & plans</option>{% endif %}
-      </select>
-    </div>
-  </nav>
-
   <div class="profile-layout">
     <section id="settings-general" class="settings-panel" data-settings-panel="general">
       <div class="card" style="padding:18px;">
-      <h2 class="settings-panel-title">Informations générales</h2>
+      <span class="profile-kicker">MON PROFIL</span>
+      <h2 class="settings-panel-title">Mes informations</h2>
       <p class="settings-panel-intro">Tes informations personnelles et les données utilisées pour personnaliser les analyses.</p>
 
       <form method="post" action="/ui/user/{{ user.id }}/profile" enctype="multipart/form-data">
-
+        <input type="hidden" name="profile_section" value="general">
+        {% if request.query_params.get('saved') == 'general' %}<p class="profile-saved" role="status">Modifications enregistrées.</p>{% endif %}
         <!-- Bloc identité -->
         <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px;">
-          <div><label>Prénom</label><input type="text" name="first_name" value="{{ user.first_name or '' }}"></div>
-          <div><label>Nom</label><input type="text" name="last_name" value="{{ user.last_name or '' }}"></div>
-          <div><label>Localisation</label><input type="text" name="location" value="{{ user.location or '' }}" placeholder="Ex: Aix-les-Bains"></div>
+          <div><label for="profile-first-name">Prénom</label><input id="profile-first-name" type="text" name="first_name" value="{{ user.first_name or '' }}"></div>
+          <div><label for="profile-last-name">Nom</label><input id="profile-last-name" type="text" name="last_name" value="{{ user.last_name or '' }}"></div>
+          <div><label for="profile-location">Localisation</label><input id="profile-location" type="text" name="location" value="{{ user.location or '' }}" placeholder="Ex: Aix-les-Bains"></div>
           <div><label>Adresse e-mail</label><input type="email" value="{{ user.email }}" readonly aria-label="Adresse e-mail du compte" style="background:#fbfaf7; color:var(--text-muted); cursor:not-allowed;"></div>
         </div>
 
         <hr style="margin:16px 0; border:none; border-top:1px solid #e5e7eb;">
 
         <!-- Bloc physiologie -->
+        <h3 class="profile-subtitle">Mes données sportives</h3>
+        <p class="profile-hint">Ta FC max sert à calculer tes zones cardio ; ton poids contribue aux estimations d’énergie. Si ta FC max change, les analyses déjà calculées ne sont pas forcément mises à jour automatiquement.</p>
         <div class="profile-physiology-grid">
           <div>
-            <label style="display:block; font-size:0.8rem; color:#4b5563; margin-bottom:2px;">Date de naissance</label>
-            <input class="profile-birthdate-field" type="date" name="birthdate" value="{{ user.birthdate if user.birthdate is not none }}">
+            <label for="profile-birthdate">Date de naissance</label>
+            <input id="profile-birthdate" class="profile-birthdate-field" type="date" name="birthdate" value="{{ user.birthdate if user.birthdate is not none }}">
           </div>
           <div>
-            <label style="display:block; font-size:0.8rem; color:#4b5563; margin-bottom:2px;">Sexe</label>
-            <select name="sex">
+            <label for="profile-sex">Sexe</label>
+            <select id="profile-sex" name="sex">
               <option value="" {% if not user.sex %}selected{% endif %}>Non renseigné</option>
               <option value="male" {% if user.sex == 'male' %}selected{% endif %}>Homme</option>
               <option value="female" {% if user.sex == 'female' %}selected{% endif %}>Femme</option>
@@ -101,53 +54,32 @@
             </select>
           </div>
           <div>
-            <label style="display:block; font-size:0.8rem; color:#4b5563; margin-bottom:2px;">FC max (bpm)</label>
-            <input type="number" name="max_heartrate" min="80" max="230" value="{{ user.max_heartrate or '' }}" placeholder="Ex: 190">
+            <label for="profile-hr">FC max (bpm)</label>
+            <input id="profile-hr" type="number" name="max_heartrate" min="80" max="230" value="{{ user.max_heartrate or '' }}" placeholder="Ex: 190">
           </div>
           <div>
-            <label style="display:block; font-size:0.8rem; color:#4b5563; margin-bottom:2px;">Taille (cm)</label>
-            <input type="number" step="0.1" name="height_cm" value="{{ user.height_cm or '' }}" placeholder="Ex: 175">
+            <label for="profile-height">Taille (cm)</label>
+            <input id="profile-height" type="number" min="0.1" step="0.1" name="height_cm" value="{{ user.height_cm or '' }}" placeholder="Ex: 175">
           </div>
           <div>
-            <label style="display:block; font-size:0.8rem; color:#4b5563; margin-bottom:2px;">Poids (kg)</label>
-            <input type="number" step="0.1" name="weight_kg" value="{{ user.weight_kg or '' }}" placeholder="Ex: 70.5">
+            <label for="profile-weight">Poids (kg)</label>
+            <input id="profile-weight" type="number" min="0.1" step="0.1" name="weight_kg" value="{{ user.weight_kg or '' }}" placeholder="Ex: 70.5">
           </div>
-        </div>
-
-        <div style="margin-top:12px;">
-          <label style="display:flex; align-items:center; gap:6px; font-size:0.85rem; color:#374151;">
-            <input type="checkbox" name="is_pro" value="1" {% if user.is_pro %}checked{% endif %}> Abonné à la version Pro
-          </label>
         </div>
 
         <div class="settings-panel-actions">
-          <input type="hidden" name="club_slug" value="{{ selected_club.slug if selected_club else '' }}">
-          {% if share_show_club_logo %}<input type="hidden" name="share_show_club_logo" value="1">{% endif %}
-          {% if auto_block_enabled %}<input type="hidden" name="desc_enable_auto_block" value="1">{% endif %}
           <button type="submit" class="btn-primary">Enregistrer mes informations</button>
         </div>
       </form>
       </div>
 
-      <div class="card danger-card">
-        <h3 style="margin-top:0; color:#b91c1c;">Supprimer mon compte</h3>
-        <p style="margin:0 0 12px 0; font-size:0.9rem; color:#4b5563;">
-          Cette action efface définitivement ton profil, tes activités, tokens, crédits et données de glycémie. Impossible de revenir en arrière.
-        </p>
-        <form method="post" action="/ui/user/{{ user.id }}/delete-account"
-              onsubmit="return confirm('Supprimer définitivement ton compte et toutes les données associées ?');">
-          <button type="submit" class="btn-danger">
-            Supprimer mon compte
-          </button>
-        </form>
-      </div>
-
     </section>
 
     {% if plan_payment_enabled %}
-    <section id="settings-subscription" class="settings-panel" data-settings-panel="subscription" hidden>
+    <section id="settings-subscription" class="settings-panel" data-settings-panel="subscription">
       <div class="card" style="padding:18px;">
-        <h2 class="settings-panel-title">Ton abonnement</h2>
+        <span class="profile-kicker">MES PLANS</span>
+        <h2 class="settings-panel-title">Mes crédits et plans</h2>
         <p class="settings-panel-intro">Retrouve tes crédits de plans et recharge-les lorsque tu en as besoin.</p>
         <section class="plan-credits-card" aria-labelledby="plan-credits-title">
           <h3 id="plan-credits-title" class="settings-panel-title">Mes crédits</h3>
@@ -178,15 +110,16 @@
     </section>
     {% endif %}
 
-    <section id="settings-club" class="settings-panel" data-settings-panel="club" hidden>
+    <section id="settings-club" class="settings-panel" data-settings-panel="club">
       <div class="card" style="padding:18px;">
-        <h2 class="settings-panel-title">Club</h2>
+        <span class="profile-kicker">MES PRÉFÉRENCES</span>
+        <h2 class="settings-panel-title">Mon club</h2>
         <p class="settings-panel-intro">Choisis ton club et l’affichage éventuel de son logo sur tes partages PNG.</p>
         <form method="post" action="/ui/user/{{ user.id }}/profile">
-          {% include "_profile_hidden_fields.html" ignore missing %}
-          {% if auto_block_enabled %}<input type="hidden" name="desc_enable_auto_block" value="1">{% endif %}
+          <input type="hidden" name="profile_section" value="club">
+          {% if request.query_params.get('saved') == 'club' %}<p class="profile-saved" role="status">Modifications enregistrées.</p>{% endif %}
           <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px;">
-            <div><label>Club</label><select name="club_slug"><option value="">Aucun club</option>{% if selected_club and selected_club.missing %}<option value="{{ selected_club.slug }}" selected>{{ selected_club.name }} (indisponible)</option>{% endif %}{% for club in club_options %}<option value="{{ club.slug }}" {% if selected_club and selected_club.slug == club.slug %}selected{% endif %}>{{ club.name }}</option>{% endfor %}</select></div>
+            <div><label for="profile-club">Club</label><select id="profile-club" name="club_slug"><option value="">Aucun club</option>{% if selected_club and selected_club.missing %}<option value="{{ selected_club.slug }}" selected>{{ selected_club.name }} (indisponible)</option>{% endif %}{% for club in club_options %}<option value="{{ club.slug }}" {% if selected_club and selected_club.slug == club.slug %}selected{% endif %}>{{ club.name }}</option>{% endfor %}</select></div>
             <label style="display:flex; align-items:flex-end; gap:8px; font-size:.85rem;"><input type="checkbox" name="share_show_club_logo" value="1" {% if share_show_club_logo %}checked{% endif %}> Afficher le logo dans mes PNG</label>
           </div>
           {% if selected_club %}<p class="muted" style="font-size:.82rem;">Club actuel : <strong>{{ selected_club.name }}</strong></p>{% endif %}
@@ -196,23 +129,37 @@
 
     </section>
 
-    <section id="settings-enrich" class="settings-panel" data-settings-panel="enrich" hidden>
+    <section id="settings-enrich" class="settings-panel" data-settings-panel="enrich">
       <div class="card" style="padding:18px;">
+        <span class="profile-kicker">MES PRÉFÉRENCES</span>
         <h2 class="settings-panel-title">Enrichir Strava</h2>
         <p class="settings-panel-intro">Choisis si Running Data Plan complète automatiquement la description de tes nouvelles activités Strava.</p>
         <form method="post" action="/ui/user/{{ user.id }}/profile">
-          {% include "_profile_hidden_fields.html" ignore missing %}
-          <input type="hidden" name="club_slug" value="{{ selected_club.slug if selected_club else '' }}">
-          {% if share_show_club_logo %}<input type="hidden" name="share_show_club_logo" value="1">{% endif %}
+          <input type="hidden" name="profile_section" value="enrich">
+          {% if request.query_params.get('saved') == 'enrich' %}<p class="profile-saved" role="status">Modifications enregistrées.</p>{% endif %}
           <input type="hidden" name="desc_settings_present" value="1">
+          <input type="hidden" name="report_settings_present" value="1">
+          <label style="display:block;margin:12px 0"><input type="checkbox" name="report_include_glucose" value="1" {% if report_glucose %}checked{% endif %}> J’autorise explicitement l’inclusion de ma glycémie et de ses croisements avec l’effort dans les prochaines descriptions Strava</label>
+          <label style="display:block;margin:12px 0"><input type="checkbox" name="report_include_terrain" value="1" {% if report_terrain %}checked{% endif %}> Inclure le relief et les montées</label>
+          <label style="display:block;margin:12px 0"><input type="checkbox" name="report_include_pace" value="1" {% if report_pace %}checked{% endif %}> Inclure les allures et vitesses</label>
+          <label style="display:block;margin:12px 0"><input type="checkbox" name="report_include_cadence" value="1" {% if report_cadence %}checked{% endif %}> Inclure la cadence vélo</label>
+          <p class="data-note">La publication est désactivée par défaut. Cocher cette case enregistre ton choix explicite. La glycémie est une donnée sensible : la description est visible selon les paramètres de confidentialité de ton activité Strava. Désactiver l’option ne modifie pas les descriptions déjà publiées.</p>
           <label style="display:block;margin:12px 0"><input type="checkbox" name="desc_include_energy" value="1" {% if energy_enabled %}checked{% endif %}> Ajouter l’énergie estimée aux prochaines descriptions</label>
-          <label>Présentation énergie<select name="desc_format"><option value="compact" {% if energy_format != 'terrain' %}selected{% endif %}>Flash · une ligne kcal + couverture</option><option value="terrain" {% if energy_format == 'terrain' %}selected{% endif %}>Terrain · pente, allure, cardio et kcal</option></select></label>
-          <details><summary>Voir les exemples Strava</summary><div class="data-comparison-grid"><div><h3>Flash</h3><pre class="data-description-preview">🔥 Énergie estimée : 860 kcal · terrain couvert 94 %</pre></div><div><h3>Terrain</h3><pre class="data-description-preview">🔥 Énergie estimée : 860 kcal · terrain couvert 94 %
+          <label for="profile-energy-format">Présentation énergie</label><select id="profile-energy-format" name="desc_format"><option value="compact" {% if energy_format != 'terrain' %}selected{% endif %}>Flash · une ligne kcal + couverture</option><option value="terrain" {% if energy_format == 'terrain' %}selected{% endif %}>Terrain · pente, allure, cardio et kcal</option></select>
+          <details><summary>Voir un exemple de Data Report</summary><pre class="data-description-preview">━━ RUNNING DATA REPORT ━━
+🔬 Glycémie · moyenne 128 mg/dL
+🟩🟩🟩🟩🟩🟩🟩🟩🟨🟥 80 % entre 70–180 mg/dL (temps observé)
+↔ Cardio × glycémie : Z2 125 mg/dL · Z3 135 mg/dL
+↔ Terrain × glycémie : montée 132 mg/dL · descente 120 mg/dL
+
+⚡ Allures max : 1′ : 4:20/km · 5′ : 4:50/km
+🔥 Énergie de locomotion estimée (portions analysées) : 860 kcal · terrain couvert 94 %
 ↗ Montée +12 % · 9:20/km · FC 155 bpm · ≈ 510 kcal
 → Roulant +1 % · 5:40/km · FC 140 bpm · ≈ 210 kcal
 ↘ Descente −8 % · 5:10/km · FC 132 bpm · ≈ 140 kcal
-Dépense de locomotion estimée, pas un objectif d’apport alimentaire.</pre></div></div>
-          <p class="data-note">Exemples fictifs · ton texte personnel est conservé.</p></details>
+Dépense de locomotion estimée, pas un objectif d’apport alimentaire.
+━━ FIN DATA REPORT ━━</pre>
+          <p class="data-note">Exemple fictif, non personnalisé : les lignes dépendent de tes choix, du sport et des données disponibles. La répartition glucides/lipides ne peut pas être déduite de ces mesures.</p></details>
           <label style="display:flex; align-items:center; gap:8px;"><input type="checkbox" name="desc_enable_auto_block" {% if auto_block_enabled %}checked{% endif %}> Publier automatiquement les statistiques dans la description Strava</label>
           <div class="settings-panel-actions"><button type="submit" class="btn-primary">Enregistrer cette préférence</button></div>
         </form>
@@ -222,34 +169,29 @@ Dépense de locomotion estimée, pas un objectif d’apport alimentaire.</pre></
         <h3 class="settings-panel-title">Importer des activités passées</h3>
         <p class="muted" style="margin:0 0 10px; font-size:0.85rem;">
           Strava ne renvoie que les activités créées après ton inscription sur Running Data Plan. Pour compléter ton historique,
-          exporte un fichier GPX ou FIT depuis Strava, puis dépose-le ici pour lancer l’orchestrateur.
+          exporte un fichier GPX ou FIT depuis Strava, puis ajoute-le ici.
         </p>
 
-        <div id="profile-dropzone"
-          class="dropzone-panel"
-          ondragover="this.style.borderColor='var(--accent)'; event.preventDefault();"
-          ondragleave="this.style.borderColor='#cbd5e1';"
-          onclick="document.getElementById('profile-file-input').click();">
-          📁 <strong>Clique ici pour choisir ton fichier</strong><br>
+        <label id="profile-dropzone" class="dropzone-panel" for="profile-file-input">
+          <strong>Choisis ou dépose ton fichier</strong><br>
           <span style="font-size:0.8rem;">Formats acceptés : GPX / FIT</span>
-        </div>
-
-        <input id="profile-file-input" type="file" accept=".gpx,.fit" style="display:none;"
-          onchange="document.getElementById('profile-selected-file').textContent = this.files[0].name;">
+        </label>
+        <input id="profile-file-input" class="profile-file-input" type="file" accept=".gpx,.fit">
 
         <p id="profile-selected-file" style="font-size:0.85rem; color:#444; margin-top:10px; min-height:18px;"></p>
         <p id="profile-import-status" role="status" aria-live="polite" style="font-size:0.85rem; color:var(--text-muted); margin:6px 0 0; min-height:18px;"></p>
 
         <div style="margin-top:12px; text-align:right;">
           <button id="profile-import-button" type="button" class="btn-primary">
-            ⚙️ Lancer l'orchestrateur
+            Importer mon activité
           </button>
         </div>
       </div>
     </section>
 
-    <section id="settings-strava" class="settings-panel" data-settings-panel="strava" hidden>
+    <section id="settings-strava" class="settings-panel" data-settings-panel="strava">
       <div class="card" style="padding:18px;">
+        <span class="profile-kicker">MES CONNEXIONS</span>
         <h2 class="settings-panel-title">Strava</h2>
         <p class="settings-panel-intro">Connecte ton compte pour synchroniser tes activités et construire ton profil de performance.</p>
         <div style="border:1px solid #e5e7eb; border-radius:10px; padding:14px;">
@@ -282,9 +224,10 @@ Dépense de locomotion estimée, pas un objectif d’apport alimentaire.</pre></
       </div>
     </section>
 
-    <section id="settings-cgm" class="settings-panel" data-settings-panel="cgm" hidden>
+    <section id="settings-cgm" class="settings-panel" data-settings-panel="cgm">
       <div class="card" style="padding:18px;">
-        <h2 class="settings-panel-title">Connexion CGM</h2>
+        <span class="profile-kicker">MES CONNEXIONS</span>
+        <h2 class="settings-panel-title">Capteur de glycémie</h2>
         <p class="settings-panel-intro">Connecte ton capteur de glucose. Une seule source est active à la fois pour l’enrichissement des activités.</p>
         {% if not has_libre and not has_dexcom and not has_carelink and not has_nightscout %}
         <aside class="cgm-start-card">
@@ -341,17 +284,17 @@ Dépense de locomotion estimée, pas un objectif d’apport alimentaire.</pre></
               {% endif %}
             </div>
             <form method="post" action="/ui/user/{{ user.id }}/libre/credentials" style="display:grid; gap:10px;">
-              <div><label>Email LibreLinkUp</label><input type="email" name="email" value="{{ libre_email or '' }}" required></div>
+              <div><label for="libre-email">Email LibreLinkUp</label><input id="libre-email" type="email" name="email" value="{{ libre_email or '' }}" required></div>
               <div>
-                <label>Mot de passe</label>
+                <label for="libre-password">Mot de passe</label>
                 <div style="display:flex; gap:8px;">
                   <input type="password" name="password" id="libre-password" required autocomplete="current-password" placeholder="{% if has_libre %}Mot de passe enregistré{% endif %}" style="flex:1;">
                   <button type="button" onclick="togglePassword('libre-password', this)" class="btn-secondary">Afficher</button>
                 </div>
               </div>
               <div>
-                <label>Région</label>
-                <select name="region">
+                <label for="libre-region">Région</label>
+                <select id="libre-region" name="region">
                   <option value="fr" {% if libre_region == "fr" %}selected{% endif %}>France / Europe (fr)</option>
                   <option value="eu" {% if libre_region == "eu" %}selected{% endif %}>Europe (eu)</option>
                   <option value="us" {% if libre_region == "us" %}selected{% endif %}>USA (us)</option>
@@ -399,17 +342,17 @@ Dépense de locomotion estimée, pas un objectif d’apport alimentaire.</pre></
               {% endif %}
             </div>
             <form method="post" action="/ui/user/{{ user.id }}/dexcom/credentials" style="display:grid; gap:10px;">
-              <div><label>Identifiant Dexcom (mail ou tél. au format +33…)</label><input name="username" type="text" value="{{ dexcom_username or '' }}" autocomplete="username" placeholder="Mail ou tél. (+33…)"></div>
+              <div><label for="dexcom-username">Identifiant Dexcom (mail ou tél. au format +33…)</label><input id="dexcom-username" name="username" type="text" value="{{ dexcom_username or '' }}" autocomplete="username" placeholder="Mail ou tél. (+33…)"></div>
               <div>
-                <label>Mot de passe</label>
+                <label for="dexcom-password">Mot de passe</label>
                 <div style="display:flex; gap:8px;">
                   <input id="dexcom-password" name="password" type="password" value="" autocomplete="current-password" placeholder="{% if has_dexcom %}Mot de passe enregistré{% endif %}" style="flex:1;">
                   <button type="button" onclick="togglePassword('dexcom-password', this)" class="btn-secondary">Afficher</button>
                 </div>
               </div>
               <div>
-                <label>Région Share</label>
-                <select name="region">
+                <label for="dexcom-region">Région Share</label>
+                <select id="dexcom-region" name="region">
                   <option value="ous" {% if dexcom_region == "ous" %}selected{% endif %}>OUS / Europe</option>
                   <option value="us" {% if dexcom_region == "us" %}selected{% endif %}>US</option>
                   <option value="jp" {% if dexcom_region == "jp" %}selected{% endif %}>JP</option>
@@ -460,17 +403,17 @@ Dépense de locomotion estimée, pas un objectif d’apport alimentaire.</pre></
               {% endif %}
             </div>
             <form method="post" action="/ui/user/{{ user.id }}/carelink/credentials" style="display:grid; gap:10px;">
-              <div><label>Identifiant CareLink</label><input name="username" type="text" value="{{ carelink_username or '' }}" autocomplete="username" placeholder="Email ou identifiant CareLink"></div>
+              <div><label for="carelink-username">Identifiant CareLink</label><input id="carelink-username" name="username" type="text" value="{{ carelink_username or '' }}" autocomplete="username" placeholder="Email ou identifiant CareLink"></div>
               <div>
-                <label>Mot de passe CareLink</label>
+                <label for="carelink-password">Mot de passe CareLink</label>
                 <div style="display:flex; gap:8px;">
                   <input id="carelink-password" name="password" type="password" value="" autocomplete="current-password" placeholder="{% if has_carelink %}Mot de passe enregistré{% endif %}" style="flex:1;">
                   <button type="button" onclick="togglePassword('carelink-password', this)" class="btn-secondary">Afficher</button>
                 </div>
               </div>
               <div>
-                <label>Région</label>
-                <select name="region">
+                <label for="carelink-region">Région</label>
+                <select id="carelink-region" name="region">
                   <option value="EU" {% if carelink_region == "EU" %}selected{% endif %}>Europe</option>
                   <option value="US" {% if carelink_region == "US" %}selected{% endif %}>États-Unis</option>
                 </select>
@@ -518,12 +461,12 @@ Dépense de locomotion estimée, pas un objectif d’apport alimentaire.</pre></
             </div>
             <form method="post" action="/ui/user/{{ user.id }}/nightscout/credentials" style="display:grid; gap:10px;">
               <div>
-                <label>URL Nightscout</label>
-                <input type="url" name="url" value="{{ nightscout_url or '' }}" required placeholder="https://mon-nightscout.fly.dev">
+                <label for="nightscout-url">URL Nightscout</label>
+                <input id="nightscout-url" type="url" name="url" value="{{ nightscout_url or '' }}" required placeholder="https://mon-nightscout.fly.dev">
               </div>
               <div>
-                <label>Token de lecture / access token</label>
-                <input type="password" name="read_token" value="" placeholder="{% if nightscout_token_configured %}Token enregistré{% else %}Optionnel{% endif %}">
+                <label for="nightscout-token">Token de lecture / access token</label>
+                <input id="nightscout-token" type="password" name="read_token" value="" placeholder="{% if nightscout_token_configured %}Token enregistré{% else %}Optionnel{% endif %}">
               </div>
               <div style="font-size:0.76rem; color:var(--text-muted);">
                 Exemples : https://mon-nightscout.fly.dev · https://mon-nightscout.herokuapp.com · https://mon-domaine.com
@@ -533,6 +476,18 @@ Dépense de locomotion estimée, pas un objectif d’apport alimentaire.</pre></
           </div>
         </details>
 
+      </div>
+    </section>
+    <section class="settings-panel" id="settings-account">
+      <div class="card danger-card">
+        <h2 class="settings-panel-title">Supprimer mon compte</h2>
+        <p>Tu peux d’abord récupérer une copie de tes données personnelles au format JSON.</p>
+        <p><a href="/ui/user/{{ user.id }}/export">Télécharger mes données</a></p>
+        <p>La suppression efface ton profil, tes activités, connexions, crédits et données de glycémie. Les montants, devises, statuts et références Stripe des paiements sont conservés sans rattachement à ton compte; les coordonnées et le contenu des plans ne sont pas inclus dans cette archive comptable.</p>
+        <form method="post" action="/ui/user/{{ user.id }}/delete-account"
+              onsubmit="return confirm('Supprimer définitivement ton compte et toutes les données associées ?');">
+          <button type="submit" class="btn-danger">Supprimer mon compte</button>
+        </form>
       </div>
     </section>
 </div>
@@ -575,41 +530,18 @@ Dépense de locomotion estimée, pas un objectif d’apport alimentaire.</pre></
     btn.textContent = isPassword ? 'Masquer' : 'Afficher';
   }
 
-  (function setupSettingsPanels() {
-    const panels = Array.from(document.querySelectorAll('[data-settings-panel]'));
-    const links = Array.from(document.querySelectorAll('[data-settings-link]'));
-    const mobilePicker = document.getElementById('settings-mobile-select');
-    if (!panels.length || !links.length) return;
-
-    const knownPanels = new Set(links.map((link) => link.dataset.settingsLink));
-    const cgmAnchors = new Set(['#libre', '#dexcom', '#carelink', '#nightscout']);
-
-    function keyFromHash() {
-      const hash = window.location.hash;
-      if (cgmAnchors.has(hash)) return 'cgm';
-      if (hash.startsWith('#settings-')) return hash.slice('#settings-'.length);
-      return 'general';
+  (function openProviderFromHash() {
+    function openProvider() {
+      const id = location.hash.slice(1);
+      if (!['libre', 'dexcom', 'carelink', 'nightscout'].includes(id)) return;
+      const provider = document.getElementById(id);
+      if (provider) {
+        provider.open = true;
+        provider.scrollIntoView();
+      }
     }
-
-    function activate(key, updateUrl) {
-      const selected = knownPanels.has(key) ? key : 'general';
-      panels.forEach((panel) => {
-        panel.hidden = panel.dataset.settingsPanel !== selected;
-      });
-      links.forEach((link) => {
-        link.classList.toggle('is-active', link.dataset.settingsLink === selected);
-      });
-      if (mobilePicker) mobilePicker.value = selected;
-      if (updateUrl) history.replaceState(null, '', `#settings-${selected}`);
-    }
-
-    links.forEach((link) => link.addEventListener('click', (event) => {
-      event.preventDefault();
-      activate(link.dataset.settingsLink, true);
-    }));
-    if (mobilePicker) mobilePicker.addEventListener('change', () => activate(mobilePicker.value, true));
-    window.addEventListener('hashchange', () => activate(keyFromHash(), false));
-    activate(keyFromHash(), false);
+    window.addEventListener('hashchange', openProvider);
+    openProvider();
   })();
 </script>
 
@@ -620,35 +552,69 @@ Dépense de locomotion estimée, pas un objectif d’apport alimentaire.</pre></
     const button = document.getElementById('profile-import-button');
     const fileInput = document.getElementById('profile-file-input');
     const status = document.getElementById('profile-import-status');
-    if (!button || !fileInput || !status) return;
+    const dropzone = document.getElementById('profile-dropzone');
+    const filename = document.getElementById('profile-selected-file');
+    if (!button || !fileInput || !status || !dropzone || !filename) return;
+    let selectedFile = null;
+
+    function selectFile(files) {
+      selectedFile = null;
+      filename.textContent = '';
+      if (!files.length) return;
+      if (files.length !== 1 || !/\.(gpx|fit)$/i.test(files[0].name)) {
+        status.textContent = 'Choisis un seul fichier au format GPX ou FIT.';
+        fileInput.value = '';
+        return;
+      }
+      selectedFile = files[0];
+      filename.textContent = selectedFile.name;
+      status.textContent = '';
+    }
+
+    fileInput.addEventListener('change', () => selectFile(fileInput.files));
+    dropzone.addEventListener('dragover', (event) => {
+      event.preventDefault();
+      dropzone.classList.add('is-dragging');
+    });
+    dropzone.addEventListener('dragleave', () => dropzone.classList.remove('is-dragging'));
+    dropzone.addEventListener('drop', (event) => {
+      event.preventDefault();
+      dropzone.classList.remove('is-dragging');
+      if (!button.disabled) selectFile(event.dataTransfer.files);
+    });
 
     button.addEventListener('click', async () => {
-      if (!fileInput.files.length) {
+      if (!selectedFile) {
         status.textContent = 'Sélectionne d’abord un fichier GPX ou FIT.';
         return;
       }
 
       button.disabled = true;
+      fileInput.disabled = true;
       button.textContent = 'Import en cours…';
       status.textContent = 'Fichier envoyé ; traitement en arrière-plan…';
 
       const formData = new FormData();
-      formData.append('file', fileInput.files[0]);
+      formData.append('file', selectedFile);
       try {
         const response = await fetch(`/api/users/{{ user.id }}/import-activity`, {
           method: 'POST',
           body: formData,
         });
-        const payload = await response.json().catch(() => ({}));
+        const payload = await response.json();
         if (!response.ok) throw new Error(payload.detail || "Erreur lors de l'import.");
+        if (payload.status !== 'queued') throw new Error("Le serveur n’a pas confirmé le lancement de l’import.");
         status.textContent = "Import lancé. Tu peux continuer à utiliser le site ; l'activité apparaîtra dans l'historique une fois traitée.";
-        button.disabled = false;
-        button.textContent = '✓ Import lancé — importer un autre fichier';
+        selectedFile = null;
+        fileInput.value = '';
+        filename.textContent = '';
       } catch (error) {
         console.error(error);
         status.textContent = error.message || "L'import n'a pas pu être lancé.";
+      } finally {
         button.disabled = false;
-        button.textContent = "⚙️ Lancer l'orchestrateur";
+        fileInput.disabled = false;
+        button.textContent = "Importer mon activité";
       }
     });
   })();

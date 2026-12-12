@@ -19,6 +19,10 @@ class Settings(BaseSettings):
     STRAVA_CLIENT_SECRET: str = Field(...)
     STRAVA_REDIRECT_URI: str = Field(...)
     STRAVA_VERIFY_TOKEN: str = Field(...)
+    STRAVA_API_BASE_URL: str = Field(default="https://www.strava.com/api/v3")
+    STRAVA_WEBHOOK_SUBSCRIPTION_ID: int | None = Field(default=None)
+    STRAVA_WEBHOOKS_ENABLED: bool = Field(default=False)
+    STRAVA_CLEANUP_EXECUTE: bool = Field(default=False)
 
     # === DATABASE ===
     DATABASE_URL: str = Field(default="sqlite:///./strava_glucose.db")
@@ -62,6 +66,9 @@ class Settings(BaseSettings):
     # === CARTOGRAPHIE (optionnel : démonstration Cesium / MapTiler) ===
     # La clé est limitée par domaine dans le tableau de bord MapTiler.
     MAPTILER_API_KEY: str | None = Field(default=None)
+    # Clé navigateur Google Maps, à restreindre par domaine et à l'API
+    # Maps JavaScript. Elle est exposée uniquement à la page GPS 3D Studio.
+    GOOGLE_MAPS_API_KEY: str | None = Field(default=None)
 
     # === PAIEMENTS STRIPE (désactivés par défaut) ===
     STRIPE_SECRET_KEY: str | None = Field(default=None)
@@ -70,6 +77,11 @@ class Settings(BaseSettings):
     PLAN_PAYMENTS_ENABLED: bool = Field(default=False)
     PLAN_PAYMENT_TEST_USER_ID: int | None = Field(default=None)
     PLAN_ADMIN_EMAIL: str | None = Field(default=None)
+    # Destinataire des parcours validés sur la page organisateur GPS 3D.
+    # À défaut : PLAN_ADMIN_EMAIL, SUPPORT_EMAIL puis l'adresse d'envoi SMTP.
+    GPS_ORGANIZER_ADMIN_EMAIL: str | None = Field(default=None)
+    TURNSTILE_SITE_KEY: str | None = Field(default=None)
+    TURNSTILE_SECRET_KEY: str | None = Field(default=None)
     STRIPE_PRICE_FIRST_PLAN_ID: str | None = Field(default=None)
     STRIPE_PRICE_ONE_PLAN_ID: str | None = Field(default=None)
     STRIPE_PRICE_THREE_PLANS_ID: str | None = Field(default=None)

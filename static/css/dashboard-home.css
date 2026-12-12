@@ -1,0 +1,117 @@
+.dashboard-page.dashboard-home {
+  --home-navy:#152138;
+  --home-paper:#f8f9fd;
+  --text-muted:#64748b;
+}
+
+.dashboard-home.dashboard-page .dashboard-hero {
+  padding:clamp(24px, 3vw, 36px);
+  border:1px solid #e3e8f1;
+  border-radius:16px;
+  box-shadow:0 6px 24px rgba(21,33,56,.04);
+}
+.dashboard-home.dashboard-page .dashboard-eyebrow {
+  margin-bottom:12px;
+  color:#4054db;
+  font-family:inherit;
+}
+.dashboard-home.dashboard-page .dashboard-hero h1 {
+  color:#152138;
+  letter-spacing:-.035em;
+}
+.dashboard-home.dashboard-page .dashboard-hero p:not(.dashboard-eyebrow) {
+  margin:12px 0 22px;
+  color:#64748b;
+}
+.dashboard-home.dashboard-page .plan-entry { background:#4054db; }
+.dashboard-home.dashboard-page .plan-entry:hover { background:#3045b4; }
+.dashboard-home.dashboard-page .studio-owner-link { margin-left:12px; }
+.dashboard-home .home-section-heading { margin-bottom:14px; }
+.dashboard-home .home-section-heading h2 { color:#152138; font-size:1.35rem; }
+.dashboard-home .home-section-heading a { color:#4054db; font-weight:700; }
+.dashboard-home .dashboard-activities-grid { gap:16px; }
+.dashboard-home.dashboard-page .home-activity-card {
+  position:relative;
+  border:1px solid #e3e8f1;
+  border-radius:16px;
+  box-shadow:0 4px 18px rgba(21,33,56,.035);
+}
+.dashboard-home .home-activity-card::before {
+  content:"";
+  position:absolute;
+  left:14px;
+  bottom:6px;
+  z-index:1;
+  width:42px;
+  height:22px;
+  background:url("/static/images/rdp-triangles.png") left center / contain no-repeat;
+  opacity:.26;
+  pointer-events:none;
+}
+.dashboard-home.dashboard-page .home-activity-main {
+  padding:20px;
+  border-left:3px solid #4054db;
+  background:#f2f4ff;
+}
+.dashboard-home .home-activity-main a { font-size:1rem; color:#152138; }
+.dashboard-home .home-activity-main .home-activity-type,
+.dashboard-home .home-activity-date,
+.dashboard-home .home-activity-stat span,
+.dashboard-home .home-activity-profile-label {
+  color:#64748b;
+  font-family:inherit;
+  letter-spacing:.04em;
+}
+.dashboard-home .home-activity-stat { border-color:#edf0f5; }
+.dashboard-home .home-activity-stat strong {
+  color:#152138;
+  font-size:1.05rem;
+  font-variant-numeric:tabular-nums;
+}
+.dashboard-home .home-activity-profiles {
+  gap:24px;
+  padding:18px 20px;
+  border-color:#edf0f5;
+}
+.dashboard-home .home-activity-profile { min-width:0; }
+.dashboard-home .home-activity-profile svg { height:96px; margin-top:10px; }
+.dashboard-home .home-activity-profile-empty {
+  height:96px;
+  margin-top:10px;
+  padding:12px;
+  background:#f6f8fb;
+  color:#64748b;
+  text-align:center;
+}
+.dashboard-home .home-activity-windows { grid-template-columns:minmax(185px,1fr) repeat(4,minmax(0,1fr)); border-color:#edf0f5; background:#edf0f5; }
+.dashboard-home .home-activity-windows > span { background:#f8f9fd; }
+.dashboard-home .home-activity-windows > span:first-child { padding-left:64px; }
+.dashboard-home .home-glucose-discovery {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:16px;
+  margin-top:20px;
+  padding:20px;
+  border:1px solid #e3e8f1;
+  border-radius:16px;
+  background:#fff;
+}
+.dashboard-home .home-glucose-discovery strong { color:#152138; }
+.dashboard-home .home-glucose-discovery p { margin:4px 0 0; color:#64748b; font-size:.85rem; }
+.dashboard-home .home-glucose-discovery > div:last-child { display:flex; flex-wrap:wrap; gap:8px 18px; }
+.dashboard-home .home-glucose-discovery a { color:#4054db; font-size:.8rem; font-weight:700; }
+
+@media (max-width:800px) {
+  .dashboard-home .home-activity-windows { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .dashboard-home .home-activity-windows > span:first-child { grid-column:1/-1; padding-left:12px; }
+  .dashboard-home .home-activity-windows > span:nth-child(4) { padding-left:64px; }
+}
+@media (max-width:760px) {
+  .dashboard-home.dashboard-page .studio-owner-link { margin-left:0; margin-right:12px; }
+  .dashboard-home .home-glucose-discovery { align-items:flex-start; flex-direction:column; }
+}
+@media (max-width:620px) {
+  .dashboard-home .home-activity-stat { padding:14px 20px; }
+  .dashboard-home .home-activity-profiles { gap:18px; }
+}

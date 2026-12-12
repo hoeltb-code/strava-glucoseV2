@@ -30,15 +30,47 @@ def _ensure_column(table_name: str, column_name: str, ddl: str):
 
 
 def _run_local_schema_fixes():
-    _ensure_column("activities", "analytics_summary", "analytics_summary JSON")
-    _ensure_column("user_settings", "desc_include_energy", "desc_include_energy BOOLEAN DEFAULT FALSE")
     is_sqlite = DATABASE_URL.startswith("sqlite")
+    strava_lock_datetime_type = "DATETIME" if is_sqlite else "TIMESTAMP"
+    _ensure_column("activities", "analytics_summary", "analytics_summary JSON")
+    _ensure_column("strava_tokens", "refresh_lock_owner", "refresh_lock_owner VARCHAR(64)")
+    _ensure_column(
+        "strava_tokens",
+        "refresh_lock_until",
+        f"refresh_lock_until {strava_lock_datetime_type}",
+    )
+    for column, ddl in (
+        ("user_id", "user_id INTEGER"),
+        ("athlete_id", "athlete_id BIGINT"),
+        ("reason", "reason VARCHAR(32)"),
+        ("expired_access_tokens", "expired_access_tokens INTEGER NOT NULL DEFAULT 0"),
+        ("activities_examined", "activities_examined INTEGER NOT NULL DEFAULT 0"),
+        ("derived_records_examined", "derived_records_examined INTEGER NOT NULL DEFAULT 0"),
+        ("last_error", "last_error VARCHAR(64)"),
+    ):
+        _ensure_column("strava_cleanup_runs", column, ddl)
+    _ensure_column("activities", "activity_type_source", "activity_type_source VARCHAR(32)")
+    _ensure_column("user_vam_prs", "source_strava_activity_id", "source_strava_activity_id BIGINT")
+    for column in ("vam_observed_seconds", "cadence_observed_seconds", "velocity_observed_seconds"):
+        _ensure_column("activity_zone_slope_aggs", column, f"{column} FLOAT")
+    _ensure_column("activity_enrichment_jobs", "strava_report_suppressed", "strava_report_suppressed BOOLEAN NOT NULL DEFAULT FALSE")
+    _ensure_column("user_settings", "desc_include_energy", "desc_include_energy BOOLEAN DEFAULT FALSE")
+    for column in ("report_include_terrain", "report_include_pace", "report_include_cadence"):
+        _ensure_column("user_settings", column, f"{column} BOOLEAN NOT NULL DEFAULT TRUE")
+    _ensure_column("user_settings", "report_include_glucose", "report_include_glucose BOOLEAN NOT NULL DEFAULT FALSE")
+    _ensure_column(
+        "user_settings",
+        "glucose_report_consent_at",
+        f"glucose_report_consent_at {'DATETIME' if is_sqlite else 'TIMESTAMP'}",
+    )
     libre_last_fetch_type = "DATETIME" if is_sqlite else "TIMESTAMP"
     carelink_datetime_type = "DATETIME" if is_sqlite else "TIMESTAMP"
 
     _ensure_column("users", "glucose_provider", "glucose_provider VARCHAR(32)")
     _ensure_column("users", "glucose_source_active", "glucose_source_active VARCHAR(32)")
     _ensure_column("users", "club_slug", "club_slug VARCHAR(128)")
+    _ensure_column("users", "runner_comparison_opt_in", "runner_comparison_opt_in BOOLEAN NOT NULL DEFAULT FALSE")
+    _ensure_column("users", "runner_comparison_consent_at", f"runner_comparison_consent_at {carelink_datetime_type}")
     _ensure_column("plan_payment_attempts", "payment_confirmation_sent_at", f"payment_confirmation_sent_at {carelink_datetime_type}")
     _ensure_column("plan_payment_attempts", "course_plan_id", "course_plan_id VARCHAR(36)")
     _ensure_column("course_plan_downloads", "course_plan_id", "course_plan_id VARCHAR(36)")

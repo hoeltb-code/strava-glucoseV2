@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import datetime as dt
+import ipaddress
+import socket
 from typing import Any
 from urllib.parse import urlparse
 
 import requests
+from requests.adapters import HTTPAdapter
 
 from app.providers.base import ProviderConnectionResult, common_point, ensure_utc
 from app.secrets import decrypt_secret
@@ -22,6 +25,28 @@ class NightscoutNoRecentDataError(NightscoutError):
     """L'API répond, mais ne contient pas de glycémie exploitable sur la période."""
 
 
+class _PinnedAddressAdapter(HTTPAdapter):
+    def __init__(self, hostname: str, address: str):
+        super().__init__()
+        self.hostname = hostname
+        self.address = address
+
+    def get_connection_with_tls_context(self, request, verify, proxies=None, cert=None):
+        if proxies:
+            raise NightscoutError("Les proxys réseau ne sont pas autorisés pour Nightscout.")
+        parsed = urlparse(request.url)
+        _, pool_kwargs = self.build_connection_pool_key_attributes(request, verify, cert)
+        if parsed.scheme.lower() == "https":
+            pool_kwargs["server_hostname"] = self.hostname
+            pool_kwargs["assert_hostname"] = self.hostname
+        return self.poolmanager.connection_from_host(
+            self.address,
+            port=parsed.port or (443 if parsed.scheme.lower() == "https" else 80),
+            scheme=parsed.scheme,
+            pool_kwargs=pool_kwargs,
+        )
+
+
 def is_configured(user) -> bool:
     cred = getattr(user, "nightscout_credentials", None)
     return bool(cred and getattr(cred, "base_url", None))
@@ -31,13 +56,43 @@ def normalize_base_url(raw_url: str) -> str:
     value = (raw_url or "").strip()
     if not value:
         raise NightscoutError("URL Nightscout requise.")
-    if not value.startswith(("http://", "https://")):
+    if not value.lower().startswith(("http://", "https://")):
         raise NightscoutError("L'URL Nightscout doit commencer par http:// ou https://.")
 
     parsed = urlparse(value)
-    if not parsed.scheme or not parsed.netloc:
+    if (
+        parsed.scheme.lower() not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
         raise NightscoutError("URL Nightscout invalide.")
     return value.rstrip("/")
+
+
+def _validate_public_host(base_url: str) -> str:
+    parsed = urlparse(base_url)
+    host = parsed.hostname
+    if not host or host.lower() == "localhost" or host.lower().endswith((".localhost", ".local", ".internal")):
+        raise NightscoutError("L'URL Nightscout doit pointer vers un hôte public.")
+
+    try:
+        resolved = [
+            ipaddress.ip_address(item[4][0].split("%", 1)[0])
+            for item in socket.getaddrinfo(
+                host,
+                parsed.port or (443 if parsed.scheme.lower() == "https" else 80),
+                type=socket.SOCK_STREAM,
+            )
+        ]
+    except (OSError, ValueError) as exc:
+        raise NightscoutError("Impossible de vérifier l'hôte Nightscout.") from exc
+
+    if not resolved or any(not address.is_global for address in resolved):
+        raise NightscoutError("L'URL Nightscout doit résoudre uniquement vers des adresses publiques.")
+    return str(resolved[0])
 
 
 def _build_headers(token: str | None) -> dict[str, str]:
@@ -51,23 +106,38 @@ def _build_headers(token: str | None) -> dict[str, str]:
 
 
 def _request_entries(base_url: str, token: str | None, params: dict[str, Any]) -> list[dict[str, Any]]:
+    parsed_base_url = urlparse(base_url)
+    hostname = parsed_base_url.hostname
+    if not hostname:
+        raise NightscoutError("URL Nightscout invalide.")
+    if token and parsed_base_url.scheme.lower() != "https":
+        raise NightscoutError("Un token Nightscout ne peut être envoyé qu'en HTTPS.")
+    resolved_address = _validate_public_host(base_url)
     headers = _build_headers(token)
+    headers["Host"] = parsed_base_url.netloc
     request_params = dict(params)
-    if token:
-        request_params.setdefault("token", token)
 
     try:
-        response = requests.get(
-            f"{base_url}/api/v1/entries.json",
-            headers=headers,
-            params=request_params,
-            timeout=NIGHTSCOUT_TIMEOUT_SECONDS,
-        )
+        with requests.Session() as session:
+            session.trust_env = False
+            session.mount(
+                f"{parsed_base_url.scheme.lower()}://",
+                _PinnedAddressAdapter(hostname, resolved_address),
+            )
+            response = session.get(
+                f"{base_url}/api/v1/entries.json",
+                headers=headers,
+                params=request_params,
+                timeout=NIGHTSCOUT_TIMEOUT_SECONDS,
+                allow_redirects=False,
+            )
     except requests.Timeout as exc:
         raise NightscoutError("Nightscout ne répond pas dans le délai imparti.") from exc
     except requests.RequestException as exc:
         raise NightscoutError(f"Impossible de joindre Nightscout : {exc}") from exc
 
+    if 300 <= response.status_code < 400:
+        raise NightscoutError("Nightscout a demandé une redirection, refusée pour des raisons de sécurité.")
     if response.status_code in {401, 403}:
         raise NightscoutError("Connexion impossible : vérifiez l'URL ou le token.")
     if response.status_code >= 400:

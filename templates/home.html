@@ -6,9 +6,9 @@
 <style>
   .admin-page {
     --admin-surface: #ffffff;
-    --admin-surface-soft: #fffaf1;
-    --admin-surface-gold: #fff3dc;
-    --admin-border: rgba(248, 184, 88, 0.42);
+    --admin-surface-soft: #ffffff;
+    --admin-surface-gold: #f3f6ff;
+    --admin-border: #e0e6ef;
   }
   .admin-page [style*="background:#fff"],
   .admin-page [style*="background:#ffffff"],
@@ -40,10 +40,17 @@
     overflow-x: auto;
   }
   .admin-signup-chart { margin-top:12px; padding:8px 4px 0; border-radius:10px; background:#fff; border:1px solid rgba(248,184,88,.24); overflow-x:auto; }
-  .admin-signup-chart svg { display:block; width:100%; min-width:560px; height:auto; }
-  .admin-connection-charts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin-top:14px; }
-  .admin-connection-charts .admin-subcard { min-width:0; margin-top:0 !important; }
-  .admin-connection-charts .admin-signup-chart svg { min-width:300px; }
+  .admin-signup-chart svg { display:block; width:100%; height:auto; }
+  .admin-header { padding:22px; background:#fff; border:1px solid var(--admin-border); border-radius:18px; margin-bottom:16px; }
+  .admin-header h1 { margin:0 0 12px; }
+  .admin-nav { display:flex; flex-wrap:wrap; gap:8px; }
+  .admin-nav a { padding:8px 12px; border-radius:10px; text-decoration:none; border:1px solid var(--admin-border); }
+  .admin-nav a[aria-current="page"] { background:#4054db; color:#fff; }
+  .admin-overview-kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr)); gap:10px; margin:14px 0; }
+  .admin-overview-kpis strong { display:block; color:#18263f; font-size:1.55rem; }
+  .admin-filter-row { display:flex; align-items:end; flex-wrap:wrap; gap:12px; margin:12px 0; }
+  .admin-filter-row label { display:grid; gap:5px; }
+  .admin-page .admin-table-wrap :is(th,td) { border-bottom:1px solid var(--admin-border); vertical-align:top; }
   .admin-page .admin-kpi {
     padding:11px;
     border:1px solid rgba(248,184,88,.34);
@@ -58,10 +65,6 @@
     color:var(--text-main); background:#fff3dc;
     text-decoration:none; font-size:.78rem; font-weight:700;
   }
-  @media(max-width:1050px) {
-    .admin-connection-charts { grid-template-columns:1fr; }
-    .admin-connection-charts .admin-signup-chart svg { min-width:560px; }
-  }
 </style>
 {% endblock %}
 
@@ -75,46 +78,40 @@
   {% set admin_message = admin_message|default(None) %}
   {% set course_plan_usage = course_plan_usage|default({'total': 0, 'last_30_days': 0, 'unique_users': 0}) %}
   {% set course_plan_downloads = course_plan_downloads|default([]) %}
-  {% set signup_trend = signup_trend|default([]) %}
-  {% set signup_trend_max = signup_trend_max|default(1) %}
-  {% set plan_download_trend = plan_download_trend|default([]) %}
-  {% set plan_download_trend_max = plan_download_trend_max|default(1) %}
-  {% set login_trend = login_trend|default([]) %}
-  {% set login_trend_max = login_trend_max|default(1) %}
-  {% macro admin_daily_chart(title, subtitle, points, max_count, metric='sum') %}
+  {% macro admin_daily_chart(title, subtitle, points, max_count, total) %}
     <section class="card admin-subcard" style="margin-top:14px; padding:14px;">
       <div style="display:flex; justify-content:space-between; align-items:baseline; gap:10px; flex-wrap:wrap;">
         <div><h3 style="margin:0; font-size:1rem;">{{ title }}</h3><p style="margin:4px 0 0; color:var(--text-muted); font-size:.8rem;">{{ subtitle }}</p></div>
-        <strong style="font-size:1.25rem; color:var(--accent);">{{ points[-1].count if metric == 'latest' and points else points|sum(attribute='count') }}</strong>
+        <strong style="font-size:1.25rem; color:var(--accent);">{{ total }}</strong>
       </div>
       <div class="admin-signup-chart" aria-label="{{ title }}">
         <svg viewBox="0 0 720 180" role="img" aria-label="{{ title }}">
           <line x1="28" y1="145" x2="704" y2="145" stroke="rgba(148,174,214,.28)" stroke-width="1"/>
+          <line x1="28" y1="33" x2="704" y2="33" stroke="#e0e6ef"/>
+          <text x="24" y="38" text-anchor="end" fill="var(--text-muted)" font-size="12">{{ max_count }}</text>
+          <text x="24" y="145" text-anchor="end" fill="var(--text-muted)" font-size="12">0</text>
           {% for point in points %}
             {% set bar_height = (point.count / max_count * 112) if max_count else 0 %}
-            {% set x = 30 + loop.index0 * (668 / (points|length or 1)) %}
-            <rect x="{{ x }}" y="{{ 145 - bar_height }}" width="{{ 668 / (points|length or 1) - 3 }}" height="{{ bar_height }}" rx="3" fill="var(--accent)"><title>{{ point.label }} · {{ point.count }}</title></rect>
-            <text x="{{ x + 9 }}" y="{{ [12, 140 - bar_height - 5]|max }}" text-anchor="middle" fill="var(--text-main)" font-size="8" font-weight="700">{{ point.count }}</text>
-            {% if loop.index0 % 5 == 0 or loop.last %}<text x="{{ x + 9 }}" y="162" text-anchor="middle" fill="var(--text-muted)" font-size="9">{{ point.label }}</text>{% endif %}
+            {% set slot = 668 / (points|length or 1) %}
+            {% set x = 30 + (loop.index0 + 0.5) * slot %}
+            {% set width = [slot - 3, 32]|min %}
+            <rect x="{{ x - width / 2 }}" y="{{ 145 - bar_height }}" width="{{ width }}" height="{{ bar_height }}" rx="2" fill="#4054db"><title>{{ point.label }} · {{ point.count }}</title></rect>
+            {% if points|length <= 7 %}<text x="{{ x }}" y="{{ 139 - bar_height }}" text-anchor="middle" fill="var(--text-main)" font-size="12">{{ point.count }}</text>{% endif %}
+            {% if loop.last or (loop.revindex > points|length // 12 and loop.index0 % ([1, points|length // 6]|max) == 0) %}<text x="{{ x }}" y="162" text-anchor="middle" fill="var(--text-muted)" font-size="12">{{ point.label }}</text>{% endif %}
           {% endfor %}
         </svg>
       </div>
     </section>
   {% endmacro %}
-  <div class="card">
-    <h2>👥 Utilisateurs</h2>
-    <p style="color: var(--text-muted); margin-top: -4px;">
-      Statut des connexions Strava / LibreLinkUp / Dexcom
-    </p>
-
-    {% if current_user_id == 1 %}
-      <div style="margin-top:10px;">
-        <a href="/admin/glucose-dashboard"
-           style="display:inline-block; text-decoration:none;">
-          <button type="button">📊 Dashboard Glucose</button>
-        </a>
-      </div>
-    {% endif %}
+  <header class="admin-header">
+    <h1>Administration</h1>
+    <nav class="admin-nav" aria-label="Administration">
+      {% for key, label in [('overview','Vue d’ensemble'),('users','Utilisateurs'),('sync','Synchronisations'),('plans','Plans et produits'),('settings','Paramètres')] %}
+      <a href="/ui?view={{ key }}&amp;days={{ admin_days }}" {% if admin_view == key %}aria-current="page"{% endif %}>{{ label }}</a>
+      {% endfor %}
+      <a href="/admin/glucose-dashboard">Tableau glycémie</a>
+    </nav>
+  </header>
 
     {% if admin_status and admin_message %}
       <div style="margin-top:12px; padding:10px 12px; border-radius:8px;
@@ -129,25 +126,74 @@
       </div>
     {% endif %}
 
-    {{ admin_daily_chart('Inscriptions · 30 derniers jours', 'Nouveaux comptes créés par jour.', signup_trend, signup_trend_max) }}
-    {{ admin_daily_chart('Plans téléchargés · 30 derniers jours', 'Utilisateurs uniques ayant téléchargé au moins un plan par jour.', plan_download_trend, plan_download_trend_max) }}
-    {{ admin_daily_chart('Connexions uniques · 30 derniers jours', 'Utilisateurs uniques authentifiés dans l’application par jour. Le suivi démarre à partir de maintenant.', login_trend, login_trend_max) }}
-
-    <section class="card admin-subcard" style="margin-top:14px; padding:14px; background:#fff9ee; border-color:rgba(248,184,88,.48);">
-      <h3 style="margin:0 0 5px; font-size:1rem;">🔗 Connexions aux services</h3>
-      <p style="margin:0 0 12px; color:var(--text-muted); font-size:.82rem;">État des comptes actuellement reliés et variation depuis le précédent relevé quotidien.</p>
-      <div style="display:grid; grid-template-columns:repeat(3,minmax(140px,1fr)); gap:9px;">
-        <div class="admin-kpi admin-kpi--gold"><strong style="display:block; font-size:1.3rem;">{{ connection_counts.strava }}</strong><span style="color:var(--text-muted); font-size:.72rem;">connectés à Strava · {% if connection_counts.strava_delta > 0 %}+{% endif %}{{ connection_counts.strava_delta }} depuis le relevé précédent</span></div>
-        <div class="admin-kpi"><strong style="display:block; font-size:1.3rem;">{{ connection_counts.cgm }}</strong><span style="color:var(--text-muted); font-size:.72rem;">connectés à un capteur CGM · {% if connection_counts.cgm_delta > 0 %}+{% endif %}{{ connection_counts.cgm_delta }} depuis le relevé précédent</span></div>
-        <div class="admin-kpi admin-kpi--gold"><strong style="display:block; font-size:1.3rem;">{{ connection_counts.dexcom }}</strong><span style="color:var(--text-muted); font-size:.72rem;">connectés à Dexcom · {% if connection_counts.dexcom_delta > 0 %}+{% endif %}{{ connection_counts.dexcom_delta }} depuis le relevé précédent</span></div>
-      </div>
-      <div class="admin-connection-charts">
-        {{ admin_daily_chart('Utilisateurs connectés à Strava', 'Nombre total de comptes reliés lors de chaque relevé quotidien.', strava_connection_trend, strava_connection_trend_max, 'latest') }}
-        {{ admin_daily_chart('Utilisateurs connectés à un capteur', 'Au moins une connexion Libre, Dexcom, CareLink ou Nightscout.', cgm_connection_trend, cgm_connection_trend_max, 'latest') }}
-        {{ admin_daily_chart('Utilisateurs connectés à Dexcom', 'Nombre total de comptes disposant d’une connexion Dexcom active.', dexcom_connection_trend, dexcom_connection_trend_max, 'latest') }}
-      </div>
+  {% if admin_view == 'settings' %}
+    <section class="card admin-subcard">
+      <h2>Administrateur principal</h2>
+      <p>Le compte administrateur principal contrôle l’accès aux fonctions d’administration. L’utilisateur 1 reste la valeur par défaut tant qu’un autre compte n’est pas choisi ici.</p>
+      <form method="post" action="/admin/settings/administrator" style="display:grid; gap:12px; max-width:520px;">
+        <input type="hidden" name="csrf_token" value="{{ admin_settings_csrf }}">
+        <label for="admin-user-select">Compte administrateur</label>
+        <select id="admin-user-select" name="admin_user_id" required>
+          {% for admin_user in admin_users %}
+          <option value="{{ admin_user.id }}" {% if admin_user.id == configured_admin_user_id %}selected{% endif %}>#{{ admin_user.id }} · {{ admin_user.email }}</option>
+          {% endfor %}
+        </select>
+        <p class="muted" style="margin:0;">Après transfert, la session de l’ancien administrateur sera fermée. Le nouveau compte devra se reconnecter.</p>
+        <button type="submit">Enregistrer l’administrateur</button>
+      </form>
     </section>
+  {% endif %}
 
+  {% if admin_view in ['overview', 'plans'] %}
+  <form method="get" action="/ui" class="admin-filter-row">
+    <input type="hidden" name="view" value="{{ admin_view }}">
+    <label>Période (UTC)<select name="days">{% for days in [7,30,90] %}<option value="{{ days }}" {% if admin_days == days %}selected{% endif %}>{{ days }} jours</option>{% endfor %}</select></label>
+    {% if admin_view == 'overview' %}
+    <label>Graphique d’usage<select name="metric">{% for value, label in [('signup','Inscriptions'),('login','Authentifications'),('plans','Téléchargements')] %}<option value="{{ value }}" {% if chart_metric == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+    {% endif %}
+    <button type="submit">Appliquer</button>
+  </form>
+  {% endif %}
+  {% if admin_view == 'overview' %}
+    <section aria-label="Synthèse sur la période" class="admin-overview-kpis">
+      <div class="admin-kpi"><strong>{{ usage_totals.signup }}</strong>Nouveaux comptes</div>
+      <div class="admin-kpi"><strong>{{ usage_totals.login }}</strong>Utilisateurs authentifiés distincts</div>
+      <div class="admin-kpi"><strong>{{ usage_totals.plans }}</strong>Téléchargements de plans</div>
+    </section>
+    <section class="card admin-subcard">
+      <h2>À traiter maintenant</h2>
+      <p>{{ enrichment_dashboard.status_counts.failed }} en échec · {{ enrichment_dashboard.status_counts.retry }} à relancer</p>
+      <a href="/ui?view=sync&amp;job_status=attention">Ouvrir les synchronisations à traiter →</a>
+    </section>
+    {{ admin_daily_chart({'signup':'Inscriptions par jour','login':'Utilisateurs authentifiés par jour','plans':'Téléchargements par jour'}[chart_metric], 'Le total correspond à la période sélectionnée. Le suivi dépend des événements enregistrés.', usage_trend, usage_trend_max, usage_totals[chart_metric]) }}
+    <section class="card admin-subcard">
+      <h2>Intégrations configurées</h2>
+      <p>Maintenant : {{ connection_counts.strava }} comptes Strava · {{ connection_counts.cgm }} comptes avec un capteur. Une configuration ne confirme pas une synchronisation réussie.</p>
+      {% if integration_points %}
+      <div class="admin-signup-chart">
+        <svg viewBox="0 0 720 160" role="img" aria-label="Comptes Strava et capteurs configurés par jour de relevé">
+          <line x1="48" y1="130" x2="690" y2="130" stroke="#d8e0ec"/>
+          <line x1="48" y1="25" x2="690" y2="25" stroke="#e0e6ef"/>
+          <text x="43" y="29" text-anchor="end" fill="var(--text-muted)" font-size="12">{{ integration_max }}</text>
+          <text x="43" y="130" text-anchor="end" fill="var(--text-muted)" font-size="12">0</text>
+          {% for point in integration_points %}
+            {% set x = 48 + point.index * 642 / (admin_days - 1) %}
+            <circle cx="{{ x }}" cy="{{ 130 - 105 * point.strava / integration_max }}" r="4" fill="#4054db"><title>{{ point.label }} · Strava : {{ point.strava }}</title></circle>
+            <rect x="{{ x - 2 }}" y="{{ 130 - 105 * point.cgm / integration_max - 2 }}" width="4" height="4" fill="#136951"><title>{{ point.label }} · Capteurs : {{ point.cgm }}</title></rect>
+          {% endfor %}
+          <text x="48" y="151" text-anchor="middle" font-size="13">{{ integration_start }}</text>
+          <text x="690" y="151" text-anchor="middle" font-size="13">{{ integration_end }}</text>
+        </svg>
+      </div>
+      <p>● Strava · ◼ Capteurs. Pas de point les jours sans relevé ({{ integration_points|length }} sur {{ admin_days }}).</p>
+      {% else %}
+      <p>Aucun relevé disponible sur cette période.</p>
+      {% endif %}
+      <details><summary>Détail Dexcom actuel</summary>{{ connection_counts.dexcom }} comptes configurés.</details>
+    </section>
+  {% endif %}
+
+  {% if admin_view == 'plans' %}
     <section class="card admin-subcard" style="margin-top:14px; padding:14px; background:#fff9ee; border-color:rgba(248,184,88,.48);">
       <h3 style="margin:0 0 5px; font-size:1rem;">🛒 Intérêt pour Dexcom ONE+</h3>
       <p style="margin:0 0 10px; color:var(--text-muted); font-size:.82rem;">Clics authentifiés sur le bouton de comparaison Google Shopping.</p>
@@ -162,8 +208,8 @@
       <p style="margin:0 0 12px; color:var(--text-muted); font-size:.82rem;">Chaque envoi avec téléchargement PDF est archivé pour suivre l’usage du simulateur.</p>
       <div style="display:grid; grid-template-columns:repeat(3,minmax(120px,1fr)); gap:9px; margin-bottom:13px;">
         <div class="admin-kpi admin-kpi--gold"><strong style="display:block; font-size:1.15rem;">{{ course_plan_usage.total }}</strong><span style="color:var(--text-muted); font-size:.72rem;">plans délivrés</span></div>
-        <div class="admin-kpi"><strong style="display:block; font-size:1.15rem;">{{ course_plan_usage.last_30_days }}</strong><span style="color:var(--text-muted); font-size:.72rem;">sur 30 jours</span></div>
-        <div class="admin-kpi admin-kpi--gold"><strong style="display:block; font-size:1.15rem;">{{ course_plan_usage.unique_users }}</strong><span style="color:var(--text-muted); font-size:.72rem;">coureurs concernés</span></div>
+        <div class="admin-kpi"><strong style="display:block; font-size:1.15rem;">{{ course_plan_usage.period_downloads }}</strong><span style="color:var(--text-muted); font-size:.72rem;">sur {{ admin_days }} jours</span></div>
+        <div class="admin-kpi admin-kpi--gold"><strong style="display:block; font-size:1.15rem;">{{ course_plan_usage.unique_users }}</strong><span style="color:var(--text-muted); font-size:.72rem;">utilisateurs distincts sur la période</span></div>
       </div>
       <a href="/admin/course-plan-downloads" class="admin-action-link">Voir l’historique complet des plans →</a>
       {% if course_plan_downloads %}
@@ -180,11 +226,24 @@
         </nav>
         {% endif %}
       {% else %}
-        <p style="margin:0; color:var(--text-muted); font-size:.8rem;">Aucun plan téléchargé pour l’instant.</p>
+        <p style="margin:0; color:var(--text-muted); font-size:.8rem;">Aucun plan téléchargé sur cette période.</p>
       {% endif %}
     </section>
+  {% endif %}
 
+  {% if admin_view == 'users' %}
+  <section class="card admin-subcard">
+    <h2>Utilisateurs</h2>
     <form method="get" action="/ui" style="margin-top:14px; display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:10px; align-items:end;">
+      <input type="hidden" name="view" value="users">
+      <label>Rechercher par email ou ID <input name="q" value="{{ search }}"></label>
+      <label>Capteur configuré
+        <select name="cgm_filter">
+          {% for value, label in [('all','Tous'),('connected','Oui'),('disconnected','Non')] %}
+          <option value="{{ value }}" {% if cgm_filter == value %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
       <input type="hidden" name="activity_page" value="{{ activity_pagination.page or 1 }}">
       <div>
         <label style="display:block; font-size:0.82rem; color:var(--text-muted); margin-bottom:4px;">Strava</label>
@@ -194,6 +253,9 @@
           <option value="disconnected" {% if filters.strava == 'disconnected' %}selected{% endif %}>Non connectés</option>
         </select>
       </div>
+      <details style="grid-column:1/-1;" {% if filters.libre != 'all' or filters.dexcom != 'all' or filters.carelink != 'all' or filters.nightscout != 'all' %}open{% endif %}>
+      <summary>Plus de filtres</summary>
+      <div class="admin-filter-row">
       <div>
         <label style="display:block; font-size:0.82rem; color:var(--text-muted); margin-bottom:4px;">LibreLinkUp</label>
         <select name="libre_filter">
@@ -234,21 +296,27 @@
           <option value="100" {% if user_pagination.page_size == 100 %}selected{% endif %}>100</option>
         </select>
       </div>
+      </div>
+      </details>
       <input type="hidden" name="user_page" value="1">
       <div style="display:flex; gap:8px;">
         <button type="submit">Filtrer</button>
-        <a href="/ui" style="display:inline-flex; align-items:center; justify-content:center; padding:8px 12px; border-radius:8px; border:1px solid var(--border); text-decoration:none; color:var(--text-main); background:#fff;">
+        <a href="/ui?view=users" style="display:inline-flex; align-items:center; justify-content:center; padding:8px 12px; border-radius:8px; border:1px solid var(--border); text-decoration:none; color:var(--text-main); background:#fff;">
           Réinitialiser
         </a>
       </div>
     </form>
 
-    <div class="card admin-subcard" style="margin-top:14px; padding:14px; background:#f8fafc;">
-      <h3 style="margin:0 0 8px 0; font-size:1rem;">✉️ Email ciblé</h3>
+    <details class="card admin-subcard" style="margin-top:14px; padding:14px;">
+      <summary>Email ciblé · {{ email_recipient_count }} destinataire(s)</summary>
       <p style="margin:0 0 10px 0; color:var(--text-muted); font-size:0.88rem;">
         L’email sera envoyé à tous les utilisateurs correspondant aux filtres actuels.
       </p>
-      <form method="post" action="/admin/users/send-email" style="display:grid; gap:10px;">
+      <form method="post" action="/admin/users/send-email" style="display:grid; gap:10px;" onsubmit="return confirm('Envoyer cet email aux {{ email_recipient_count }} comptes filtrés, toutes pages confondues ?');">
+        <input type="hidden" name="csrf_token" value="{{ admin_email_csrf }}">
+        <input type="hidden" name="expected_count" value="{{ email_recipient_count }}">
+        <input type="hidden" name="q" value="{{ search }}">
+        <input type="hidden" name="cgm_filter" value="{{ cgm_filter }}">
         <input type="hidden" name="strava_filter" value="{{ filters.strava }}">
         <input type="hidden" name="libre_filter" value="{{ filters.libre }}">
         <input type="hidden" name="dexcom_filter" value="{{ filters.dexcom }}">
@@ -263,11 +331,13 @@
           <textarea name="body" rows="5" required style="width:100%; border:1px solid var(--border); border-radius:8px; padding:10px;"></textarea>
         </div>
         <div>
-          <button type="submit">Envoyer l’email aux utilisateurs filtrés</button>
-        </div>
+          <button type="submit" {% if not email_recipient_count %}disabled{% endif %}>Envoyer à {{ email_recipient_count }} destinataire(s)</button>
+        </details>
       </form>
-    </div>
+    </section>
+    {% endif %}
 
+    {% if admin_view == 'sync' %}
     {% if users %}
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-top:12px;">
         <div style="color:var(--text-muted); font-size:0.9rem;">
@@ -320,27 +390,19 @@
           <button type="button" onclick="toggleAdminUserSelection(true)">Tout cocher (affichés)</button>
           <button type="button" onclick="toggleAdminUserSelection(false)">Tout décocher</button>
           <button type="submit" form="bulk-delete-form" style="background:#991b1b; color:#fff;">Supprimer la sélection</button>
-          <span style="font-size:0.85rem; color:var(--text-muted);">
-            Astuce : filtre `Strava = Non connectés`, puis supprime la sélection affichée.
-          </span>
         </div>
 
         <table style="width: 100%; border-collapse: collapse; margin-top: 12px;">
           <thead>
             <tr style="border-bottom: 1px solid var(--border); color: var(--text-muted);">
               <th style="text-align:center; padding: 6px; width:36px;">
-                <input type="checkbox" onclick="toggleAdminUserSelection(this.checked)">
+                <input type="checkbox" aria-label="Sélectionner les comptes affichés" onclick="toggleAdminUserSelection(this.checked)">
               </th>
               <th style="text-align:left; padding: 6px;">ID</th>
               <th style="text-align:left; padding: 6px;">Utilisateur</th>
               <th style="text-align:left; padding: 6px;">Inscription</th>
               <th style="text-align:left; padding: 6px;">Strava</th>
-              <th style="text-align:left; padding: 6px;">LibreLinkUp</th>
-              <th style="text-align:left; padding: 6px;">Dexcom</th>
-              <th style="text-align:left; padding: 6px;">CareLink</th>
-              <th style="text-align:left; padding: 6px;">Nightscout</th>
-              <th style="text-align:left; padding: 6px;">Provider</th>
-              <th style="text-align:left; padding: 6px;">Crédits plans</th>
+              <th style="text-align:left; padding: 6px;">Capteurs</th>
               <th style="text-align:right; padding: 6px;">Actions</th>
             </tr>
           </thead>
@@ -348,74 +410,40 @@
             {% for u in users %}
               <tr style="border-bottom: 1px solid rgba(255,255,255,0.08);">
                 <td style="padding: 6px; text-align:center;">
-                  <input class="admin-user-checkbox" type="checkbox" name="selected_user_ids" value="{{ u.id }}" form="bulk-delete-form">
+                  {% if u.id != current_user_id %}<input class="admin-user-checkbox" type="checkbox" name="selected_user_ids" value="{{ u.id }}" form="bulk-delete-form" aria-label="Sélectionner le compte {{ u.id }}">{% endif %}
                 </td>
                 <td style="padding: 6px;">#{{ u.id }}</td>
                 <td style="padding: 6px;">{{ u.email }}</td>
                 <td style="padding: 6px; white-space:nowrap;">{{ u.created_at.strftime('%d/%m/%Y') if u.created_at else '—' }}</td>
                 <td style="padding: 6px;">
                   {% if u.has_strava %}
-                    <span style="color: #4ade80;">Connecté</span>
+                    <span>Configuré</span>
                   {% else %}
-                    <span style="color: #f87171;">Non connecté</span>
+                    <span class="muted">Non configuré</span>
                   {% endif %}
                 </td>
                 <td style="padding: 6px;">
-                  {% if u.libre_email %}
-                    <span style="color: #4ade80;">{{ u.libre_email }}</span>
-                  {% elif u.has_dexcom %}
-                    <span style="color: #facc15;">Dexcom actif</span>
+                  {% if u.libre_email or u.has_dexcom or u.has_carelink or u.has_nightscout %}
+                  <details>
+                    <summary>{{ [ 'Libre' if u.libre_email else '', 'Dexcom' if u.has_dexcom else '', 'CareLink' if u.has_carelink else '', 'Nightscout' if u.has_nightscout else '' ]|reject('equalto', '')|join(' · ') }}</summary>
+                    <div class="muted">Source : {{ u.glucose_provider or u.cgm_source or 'Auto' }}</div>
+                    {% if u.has_carelink and u.carelink_status %}<div>CareLink : {{ u.carelink_status }}</div>{% endif %}
+                    {% if u.has_carelink and u.carelink_last_sync_at %}<div>Dernière synchro : {{ u.carelink_last_sync_at.strftime('%d/%m/%Y · %H:%M') }}</div>{% endif %}
+                    {% if u.has_carelink and u.carelink_error_message %}<div>{{ u.carelink_error_message }}</div>{% endif %}
+                  </details>
                   {% else %}
-                    <span style="color: #f87171;">Non configuré</span>
+                    <span class="muted">Aucun</span>
                   {% endif %}
                 </td>
                 <td style="padding: 6px;">
-                  {% if u.has_dexcom %}
-                    <span style="color: #4ade80;">Connecté</span>
-                  {% else %}
-                    <span style="color: #f87171;">Non connecté</span>
-                  {% endif %}
-                </td>
-                <td style="padding: 6px;">
-                  {% if u.has_carelink %}
-                    <span style="color: #4ade80;">{{ u.carelink_status or "Connecté" }}</span>
-                    {% if u.carelink_region %}<span style="color: var(--text-muted);"> · {{ u.carelink_region }}</span>{% endif %}
-                    {% if u.carelink_last_sync_at %}
-                      <div style="font-size:0.78rem; color:var(--text-muted); margin-top:2px;">
-                        Dernière synchro: {{ u.carelink_last_sync_at.strftime('%Y-%m-%d %H:%M') }}
-                      </div>
-                    {% endif %}
-                    {% if u.carelink_error_message %}
-                      <div style="font-size:0.78rem; color:#fca5a5; margin-top:2px;">
-                        {{ u.carelink_error_message }}
-                      </div>
-                    {% endif %}
-                  {% else %}
-                    <span style="color: #f87171;">Non connecté</span>
-                  {% endif %}
-                </td>
-                <td style="padding: 6px;">
-                  {% if u.has_nightscout %}
-                    <span style="color: #4ade80;">Connecté</span>
-                    {% if u.nightscout_url %}
-                      <div style="font-size:0.78rem; color:var(--text-muted); margin-top:2px; word-break:break-all;">
-                        {{ u.nightscout_url }}
-                      </div>
-                    {% endif %}
-                  {% else %}
-                    <span style="color: #f87171;">Non connecté</span>
-                  {% endif %}
-                </td>
-                <td style="padding: 6px;">{{ u.glucose_provider or u.cgm_source or "AUTO" }}</td>
-                <td style="padding: 6px; min-width:170px;">
-                  <strong>{{ u.plan_credits }}</strong> crédit{% if u.plan_credits != 1 %}s{% endif %}
+                  <a href="/ui/user/{{ u.id }}">Voir le compte</a>
+                  <details>
+                  <summary>Actions · {{ u.plan_credits }} crédit(s)</summary>
                   <form method="post" action="/admin/users/{{ u.id }}/plan-credits" style="display:flex; gap:4px; margin-top:5px;">
                     <input type="hidden" name="return_to" value="{{ request.url.path }}{% if request.url.query %}?{{ request.url.query }}{% endif %}">
                     <input type="number" name="credits" value="1" min="1" max="100" aria-label="Crédits à ajouter pour {{ u.email }}" style="width:52px; padding:4px;">
                     <button type="submit" style="padding:4px 7px; white-space:nowrap;">Ajouter</button>
                   </form>
-                </td>
-                <td style="text-align:right; padding: 6px;">
                   <form method="post" action="/ui/enrich-last" style="display:inline;">
                     <input type="hidden" name="user_id" value="{{ u.id }}">
                     <button type="submit"
@@ -424,10 +452,7 @@
                       Enrichir
                     </button>
                   </form>
-                  <a href="/ui/user/{{ u.id }}"
-                     style="margin-left: 6px; color: var(--accent); font-size: 0.9rem;">
-                    Voir
-                  </a>
+                  </details>
                 </td>
               </tr>
             {% endfor %}
@@ -456,23 +481,23 @@
 
     <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:10px; margin-top:12px;">
       <div class="card admin-subcard" style="padding:12px;">
-        <div style="font-size:0.8rem; color:var(--text-muted);">Pending</div>
+        <div style="font-size:0.8rem; color:var(--text-muted);">En attente</div>
         <div style="font-size:1.4rem; font-weight:700;">{{ enrichment_dashboard.status_counts.pending }}</div>
       </div>
       <div class="card admin-subcard" style="padding:12px;">
-        <div style="font-size:0.8rem; color:var(--text-muted);">Processing</div>
+        <div style="font-size:0.8rem; color:var(--text-muted);">En cours</div>
         <div style="font-size:1.4rem; font-weight:700;">{{ enrichment_dashboard.status_counts.processing }}</div>
       </div>
       <div class="card admin-subcard" style="padding:12px;">
-        <div style="font-size:0.8rem; color:var(--text-muted);">Retry</div>
+        <div style="font-size:0.8rem; color:var(--text-muted);">À relancer</div>
         <div style="font-size:1.4rem; font-weight:700;">{{ enrichment_dashboard.status_counts.retry }}</div>
       </div>
       <div class="card admin-subcard" style="padding:12px;">
-        <div style="font-size:0.8rem; color:var(--text-muted);">Succeeded</div>
+        <div style="font-size:0.8rem; color:var(--text-muted);">Réussis</div>
         <div style="font-size:1.4rem; font-weight:700;">{{ enrichment_dashboard.status_counts.succeeded }}</div>
       </div>
       <div class="card admin-subcard" style="padding:12px;">
-        <div style="font-size:0.8rem; color:var(--text-muted);">Failed</div>
+        <div style="font-size:0.8rem; color:var(--text-muted);">Échecs</div>
         <div style="font-size:1.4rem; font-weight:700;">{{ enrichment_dashboard.status_counts.failed }}</div>
       </div>
       <div class="card admin-subcard" style="padding:12px;">
@@ -485,6 +510,20 @@
       Worker: toutes les {{ enrichment_dashboard.worker_poll_seconds }}s · retry initial: {{ enrichment_dashboard.retry_base_seconds }}s · retry max: {{ enrichment_dashboard.retry_max_seconds }}s · tentatives max: {{ enrichment_dashboard.max_attempts }}
     </p>
 
+    <form method="get" action="/ui" class="admin-filter-row">
+      <input type="hidden" name="view" value="sync">
+      <label>Statut<select name="job_status">
+        {% for value, label in [('attention','À traiter'),('all','Tous'),('pending','En attente'),('processing','En cours'),('retry','À relancer'),('succeeded','Réussis'),('failed','Échecs')] %}
+        <option value="{{ value }}" {% if job_status == value %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select></label>
+      <label>Dernière mise à jour<select name="job_days">
+        {% for value in [0,7,30,90] %}<option value="{{ value }}" {% if job_days == value %}selected{% endif %}>{{ value ~ ' jours' if value else 'Toutes' }}</option>{% endfor %}
+      </select></label>
+      <label>ID utilisateur<input name="job_user_id" type="number" min="1" value="{{ job_user_id or '' }}"></label>
+      <button type="submit">Filtrer la file</button>
+      <a href="/ui?view=sync">Réinitialiser</a>
+    </form>
     {% if enrichment_dashboard.recent_jobs %}
       <div class="admin-table-wrap" style="margin-top:12px;">
         <table style="width:100%; border-collapse:collapse; font-size:0.88rem;">
@@ -551,7 +590,7 @@
       </div>
     {% else %}
       <p style="margin-top:12px; color:var(--text-muted);">
-        Aucun job d’enrichissement enregistré pour le moment.
+        Aucune tâche d’enrichissement ne correspond à ces filtres.
       </p>
     {% endif %}
   </div>
@@ -566,7 +605,7 @@
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-top:12px;">
         <div style="color:var(--text-muted); font-size:0.9rem;">
           {% if activity_pagination.total %}
-            {{ activity_pagination.start_index }}–{{ activity_pagination.end_index }} / {{ activity_pagination.total }}
+            Activités {{ activity_pagination.start_index }}–{{ activity_pagination.end_index }}
           {% else %}
             0 activité
           {% endif %}
@@ -615,17 +654,6 @@
                   {% if row.dplus is not none %}{{ row.dplus }} m{% else %}–{% endif %}
                 </td>
               </tr>
-              <tr style="border-bottom:1px solid rgba(255,255,255,0.08); background:#ffffff;">
-                <td colspan="7" style="padding:8px 6px;">
-                  {% if row.summary_block %}
-                    <div style="font-size:0.8rem; color:#0f172a; white-space:pre-line; max-height:180px; overflow:auto;">
-                      {{ row.summary_block }}
-                    </div>
-                  {% else %}
-                    <span style="color:#6b7280;">— Aucun commentaire Strava</span>
-                  {% endif %}
-                </td>
-              </tr>
             {% endfor %}
           </tbody>
         </table>
@@ -637,15 +665,7 @@
     {% endif %}
   </div>
 
-  <div class="card">
-    <h3>ℹ️ Aide rapide</h3>
-    <ul style="color: var(--text-muted); line-height: 1.5;">
-      <li>1️⃣ Crée un utilisateur (email + mot de passe).</li>
-      <li>2️⃣ Connecte ton compte Strava via le flux OAuth.</li>
-      <li>3️⃣ Configure ton compte LibreLinkUp.</li>
-      <li>4️⃣ Clique sur <em>“Enrichir”</em> pour récupérer la glycémie et la lier à la dernière activité Strava.</li>
-    </ul>
-  </div>
+  {% endif %}
 
   <script>
     function toggleAdminUserSelection(checked) {

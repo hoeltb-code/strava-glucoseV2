@@ -1,0 +1,213 @@
+{% extends "base.html" %}
+{% block title %}Studio Visuels · Running Data Plan{% endblock %}
+{% block extra_head %}
+<link rel="stylesheet" href="/static/css/gps-3d-visual-studio.css?v=8">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@300;600;700;800&amp;display=swap">
+{% endblock %}
+{% block content %}
+<div class="visual-studio">
+  <header class="visual-hero">
+    <div>
+      <p class="visual-kicker">Running Data Plan / Atelier organisateurs</p>
+      <h1>Studio Visuels<span>.</span></h1>
+      <p>Du profil de course au post Instagram.</p>
+    </div>
+    <a href="/ui/gps-3d-studio">← GPS 3D Studio</a>
+  </header>
+  <div class="visual-tabs" role="tablist" aria-label="Module du Studio Visuels">
+    <button id="studio-preview-tab" type="button" role="tab" aria-selected="true" aria-controls="studio-preview-panel">Course Preview</button>
+    <button id="studio-race-tab" type="button" role="tab" aria-selected="false" aria-controls="studio-race-panel" tabindex="-1">Race Analysis</button>
+  </div>
+  <details class="visual-card visual-follow">
+    <summary>Carte finale · Suivez-moi</summary>
+    <p class="visual-note">Renseignez vos abonnés pour chaque réseau. Les nombres sont conservés dans ce navigateur ; laissez vide si le nombre est inconnu.</p>
+    <div class="visual-fields">
+      <label>Abonnés Instagram<input id="follow-instagram" type="number" min="0" max="999999999999" step="1" inputmode="numeric"></label>
+      <label>Abonnés Facebook<input id="follow-facebook" type="number" min="0" max="999999999999" step="1" inputmode="numeric"></label>
+      <label>Abonnés TikTok<input id="follow-tiktok" type="number" min="0" max="999999999999" step="1" inputmode="numeric"></label>
+    </div>
+    <div class="visual-stage">
+      <div class="visual-slide"><canvas id="follow-poster" width="1080" height="1350" role="img" aria-label="Carte finale de suivi"></canvas></div>
+    </div>
+    <div class="visual-actions visual-footer">
+      <span>Carte finale · 1080 × 1350</span>
+      <button id="follow-export" class="visual-primary" type="button" disabled>Télécharger la carte finale ↓</button>
+    </div>
+    <p id="follow-status" class="visual-status" role="status"></p>
+  </details>
+  <div id="studio-preview-panel" class="visual-workspace" role="tabpanel" aria-labelledby="studio-preview-tab">
+    <div class="visual-settings">
+      <section class="visual-card" aria-labelledby="visual-route-title">
+        <p class="visual-kicker">01 / Le parcours</p>
+        <h2 id="visual-route-title">Importer une trace</h2>
+        <div class="visual-actions">
+          <label class="visual-primary visual-file">Importer un GPX<small>ou GPX Physio</small><input id="visual-file" type="file" accept=".gpx,application/gpx+xml"></label>
+        </div>
+        <p class="visual-note">GPX jusqu’à 100 Mo. Traitement local dans le navigateur.</p>
+        <p id="visual-status" class="visual-status" role="status"></p>
+        <div class="visual-fields">
+          <label>Distance officielle (km)<input id="visual-distance" type="number" min="0.01" step="any"></label>
+          <label>D+ officiel (m)<input id="visual-gain" type="number" min="0" step="1"></label>
+          <label id="visual-time-field" hidden>Chrono (h:mm:ss ou m:ss)<input id="visual-time" type="text"
+            pattern="[0-9]{1,6}:[0-5][0-9](:[0-5][0-9])?" maxlength="12" placeholder="4:32:18"></label>
+        </div>
+        <p class="visual-note">Facultatif : laissez les champs vides pour conserver les valeurs du GPX.</p>
+        <p id="visual-corrections-status" class="visual-status" data-error="true" role="status" hidden></p>
+      </section>
+      <section class="visual-card" aria-labelledby="visual-section-title">
+        <p class="visual-kicker">02 / Le tronçon</p>
+        <h2 id="visual-section-title">Encadrer le passage</h2>
+        <p class="visual-note">Déplacez les poignées, ou faites glisser la fenêtre colorée pour explorer la trace.</p>
+        <div id="visual-profile-window" class="visual-profile-window">
+          <canvas id="visual-profile" width="900" height="240" aria-label="Profil global du parcours"></canvas>
+          <div id="visual-selection" class="visual-selection" aria-hidden="true"></div>
+        </div>
+        <div class="visual-fields visual-range">
+          <label>Début · <output id="visual-start-value" for="visual-start"></output><input id="visual-start" type="range" min="0" max="1000" aria-label="Début du tronçon"></label>
+          <label>Fin · <output id="visual-end-value" for="visual-end"></output><input id="visual-end" type="range" min="0" max="1000" aria-label="Fin du tronçon"></label>
+        </div>
+        <p id="visual-segment-stats" class="visual-status"></p>
+      </section>
+    </div>
+    <section class="visual-card visual-preview" aria-labelledby="visual-preview-title">
+      <p class="visual-kicker">03 / Le visuel</p>
+      <h2 id="visual-preview-title">Composer le post</h2>
+      <div class="visual-fields">
+        <label>Nom de la course<input id="visual-name" maxlength="70"></label>
+        <label>Titre du visuel<input id="visual-title" maxlength="70" placeholder="Titre du modèle"></label>
+        <label>Sous-titre (facultatif)<input id="visual-subtitle" maxlength="70"></label>
+      </div>
+      <div class="visual-actions visual-models" role="group" aria-label="Modèle de visuel">
+        <button type="button" data-visual-model="cover">Couverture</button>
+        <button type="button" data-visual-model="profile">Profil</button>
+        <button type="button" data-visual-model="terrain">Terrain</button>
+        <button type="button" data-visual-model="splits">Tronçons</button>
+        <button type="button" data-visual-model="map">Trace</button>
+        <button type="button" data-visual-model="story">Story</button>
+      </div>
+      <div id="visual-highlight-controls" class="visual-earth">
+        <p class="visual-kicker">Passages clés / Course complète</p>
+        <div class="visual-actions visual-models" role="group" aria-label="Passages clés de la course">
+          <button type="button" data-visual-model="climb1" hidden>Montée 1 · D+</button>
+          <button type="button" data-visual-model="climb2" hidden>Montée 2 · D+</button>
+          <button type="button" data-visual-model="descent" hidden>Descente la plus raide</button>
+          <button type="button" data-visual-model="hardest" hidden>Montée la plus difficile</button>
+        </div>
+        <p id="visual-highlight-status" class="visual-note" role="status"></p>
+      </div>
+      <div id="visual-physio-controls" class="visual-earth" hidden>
+        <p class="visual-kicker">Série Physio / Course complète</p>
+        <div class="visual-actions visual-models" role="group" aria-label="Slides Physio">
+          <button type="button" data-visual-model="physio-summary">1 · Course</button>
+          <button type="button" data-visual-model="physio-cadence">2 · Cadence</button>
+          <button type="button" data-visual-model="physio-pace">3 · Allures 5 min</button>
+          <button type="button" data-visual-model="physio-splits">4 · Tronçons</button>
+        </div>
+        <p id="visual-physio-status" class="visual-note" role="status"></p>
+      </div>
+      <div id="visual-topo-controls" class="visual-earth" hidden>
+        <button id="visual-google-toggle" type="button" aria-pressed="false">Aperçu Google Maps 3D</button>
+        <p id="visual-google-status" class="visual-note" role="status">Vue satellite interactive uniquement. Le PNG utilise le fond topo si vous l’activez ci-dessous.</p>
+        <label><input id="visual-topo" type="checkbox" autocomplete="off"> Afficher le fond topo dans le PNG</label>
+        <p class="visual-note">Seules les zones de carte demandées sont communiquées au fournisseur. Fond <a href="https://opentopomap.org/about" target="_blank" rel="noopener noreferrer">OpenTopoMap</a>, <a href="https://creativecommons.org/licenses/by-sa/3.0/" target="_blank" rel="noopener noreferrer">CC BY-SA 3.0</a> : lors du partage, conservez les crédits et la même licence pour la carte.</p>
+        <p id="visual-topo-status" class="visual-status" role="status"></p>
+      </div>
+      <div class="visual-stage">
+        <div id="visual-slide" class="visual-slide">
+          <canvas id="visual-poster" width="1080" height="1350" role="img" aria-label="Aperçu du visuel"></canvas>
+          <div id="visual-google-frame" class="visual-google-frame" aria-label="Aperçu Google Maps 3D du parcours"
+               {% if google_maps_api_key %}data-src="https://maps.googleapis.com/maps/api/js?loading=async&amp;key={{ google_maps_api_key|urlencode }}&amp;v=beta&amp;libraries=maps3d&amp;callback=visualGoogleMapsReady"{% endif %} hidden></div>
+        </div>
+      </div>
+      <div class="visual-actions visual-footer">
+        <span id="visual-size"></span>
+        <button id="visual-export" class="visual-primary" type="button">Télécharger le PNG ↓</button>
+      </div>
+      <div id="visual-earth" class="visual-earth" hidden>
+        <button id="visual-kml" type="button">Télécharger la trace KML ↓</button>
+        <p class="visual-note">Importez le KML dans <a href="https://earth.google.com/web/" target="_blank" rel="noopener noreferrer">Google Earth ↗</a> pour voir le parcours complet sur le fond satellite. Le PNG reste sans fond Google.</p>
+      </div>
+      <p id="visual-export-status" class="visual-note" role="status"></p>
+    </section>
+  </div>
+  <div id="studio-race-panel" class="race-workspace" role="tabpanel" aria-labelledby="studio-race-tab" hidden>
+    <section class="visual-card race-settings" aria-labelledby="race-settings-title">
+      <p class="visual-kicker">Running Data Tech / Race Analysis</p>
+      <h2 id="race-settings-title">Résultats de course</h2>
+      <label class="visual-primary visual-file">Importer le JSON<input id="race-file" type="file" accept=".json,application/json"></label>
+      <p class="visual-note">Export RDT 1.0.x. Traitement local uniquement.</p>
+      <p id="race-import-status" class="visual-status" role="status">Importez les résultats pour commencer.</p>
+      <details id="race-diagnostics" hidden>
+        <summary id="race-diagnostic-title"></summary>
+        <p class="visual-note">Diagnostic informatif, sans blocage de publication.</p>
+        <ul id="race-issues" class="visual-note"></ul>
+      </details>
+      <fieldset id="race-controls" disabled>
+        <legend class="visual-kicker">Configurer la carte</legend>
+        <div class="visual-fields">
+          <label>Course<select id="race-course"></select></label>
+          <label>Modèle<select id="race-model"></select></label>
+          <label>Population<select id="race-sex"></select></label>
+          <label id="race-metric-field" hidden>Effectifs<select id="race-metric">
+            <option value="starters">Partants</option><option value="finishers">Finishers</option>
+            <option value="withdrawn">Abandons</option><option value="sexes">Partants Hommes / Femmes</option>
+          </select></label>
+          <label id="race-view-field" hidden>Présentation<select id="race-view"></select></label>
+          <label id="race-age-field" hidden>Âges<select id="race-age-mode">
+            <option value="categories">Catégories officielles</option><option value="bands">Tranches de cinq ans</option>
+          </select></label>
+          <label id="race-sort-field" hidden>Classement<select id="race-sort">
+            <option value="count">Effectif décroissant</option><option value="time">Chrono médian croissant</option>
+            <option value="index">Index médian décroissant</option>
+          </select></label>
+          <label id="race-min-field" hidden>Partants minimum<input id="race-min-count" type="number" min="1" step="1" value="10"></label>
+          <label>Titre<input id="race-title" maxlength="70" placeholder="Nom de la course"></label>
+          <label>Sous-titre<input id="race-subtitle" maxlength="70" placeholder="Sous-titre du modèle"></label>
+          <label>Échelle du titre · <output id="race-title-size-value"></output><input id="race-title-size" type="range" min="52" max="78" step="2" value="78"></label>
+          <label>Couleur d’accent<input id="race-accent" type="color" value="#3157e8"></label>
+          <label class="race-check"><input id="race-logo" type="checkbox" checked> Triangles en filigrane</label>
+          <label class="race-check"><input id="race-mascot" type="checkbox" checked> Personnage</label>
+          <label class="race-check"><input id="race-number" type="checkbox"> Numéro de carte</label>
+        </div>
+      </fieldset>
+      <p id="race-availability" class="visual-status" role="status"></p>
+      <p id="race-validation-status" class="visual-status" role="status" data-error="true"></p>
+    </section>
+    <section class="visual-card race-preview" aria-labelledby="race-preview-title">
+      <p class="visual-kicker">Aperçu / 1080 × 1350</p>
+      <h2 id="race-preview-title">Le visuel</h2>
+      <div class="visual-stage">
+        <div class="visual-slide"><canvas id="race-poster" width="1080" height="1350" role="img" aria-label="Importez un JSON de résultats pour créer un visuel"></canvas></div>
+      </div>
+      <div id="race-pagination" class="visual-actions visual-footer" hidden>
+        <button id="race-previous" type="button" aria-label="Page précédente du modèle">←</button>
+        <span id="race-page"></span>
+        <button id="race-next" type="button" aria-label="Page suivante du modèle">→</button>
+      </div>
+      <div class="visual-actions visual-footer">
+        <button id="race-export" class="visual-primary" type="button" disabled>Télécharger le PNG ↓</button>
+        <button id="race-add" type="button" disabled>Ajouter au carrousel +</button>
+      </div>
+      <p id="race-artwork-status" class="visual-status" role="status"></p>
+      <p id="race-export-status" class="visual-status" role="status"></p>
+    </section>
+    <section class="visual-card race-carousel" aria-labelledby="race-carousel-title">
+      <p class="visual-kicker">Composer / Exporter</p>
+      <h2 id="race-carousel-title">Le carrousel <span id="race-card-count">(0)</span></h2>
+      <p class="visual-note">Sélectionnez une carte pour la modifier. Glissez pour réordonner, ou utilisez les flèches.</p>
+      <ol id="race-cards" class="race-cards" aria-label="Cartes du carrousel"></ol>
+      <label class="race-follow-option"><input id="race-include-follow" type="checkbox" checked> Ajouter la carte finale de suivi à la fin du ZIP</label>
+      <div class="visual-actions">
+        <button id="race-zip" class="visual-primary" type="button" disabled>Télécharger le ZIP ↓</button>
+        <button id="race-save" type="button" disabled>Sauvegarder la configuration ↓</button>
+        <label class="visual-file">Recharger une configuration<input id="race-project-file" type="file" accept=".json,application/json"></label>
+        <button id="race-apply" type="button" disabled>Appliquer les cartes à cette course</button>
+      </div>
+      <p id="race-project-status" class="visual-status" role="status"></p>
+    </section>
+  </div>
+</div>
+<script type="module" src="/static/js/gps-3d-visual-studio.js?v=33"></script>
+<script type="module" src="/static/js/gps-3d-visual-follow-studio.js?v=1"></script>
+<script type="module" src="/static/js/race-analysis-studio.js?v=28"></script>
+{% endblock %}

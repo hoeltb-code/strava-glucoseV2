@@ -1,0 +1,87 @@
+.runner-page {
+  --data-orange:#4054db;
+  --data-ink:#152138;
+  --data-muted:#64748b;
+  color:#152138;
+  font-family:"Exo 2",system-ui,sans-serif;
+}
+.runner-page button,.runner-page select,.runner-page h1,.runner-page h2,.runner-page h3,.runner-page h4 { font-family:inherit; }
+.runner-page .runner-topbar { border:0; }
+.runner-page .runner-intro {
+  display:flex;
+  flex-wrap:wrap;
+  gap:20px;
+  align-items:center;
+  padding:clamp(22px,3vw,34px);
+  border:1px solid #e3e8f1;
+  border-radius:16px;
+  box-shadow:none;
+}
+.runner-page .runner-intro::after { display:none; }
+.runner-page .runner-intro h1 { margin:8px 0; color:#152138; font-size:clamp(1.9rem,3.8vw,3rem); line-height:1.12; letter-spacing:-.035em; }
+.runner-page .runner-eyebrow { background:none!important; color:#4054db!important; font-size:.72rem; }
+.runner-page .runner-filter-form { margin:0; padding:0; border:0; }
+.runner-story-card,.runner-page .runner-section {
+  position:relative;
+  min-width:0;
+  margin:20px 0!important;
+  padding:clamp(22px,3vw,36px)!important;
+  overflow:hidden;
+  border:1px solid #e3e8f1!important;
+  border-radius:16px!important;
+  background:#fff!important;
+  box-shadow:0 4px 20px rgba(21,33,56,.035)!important;
+  scroll-margin-top:100px;
+}
+.runner-story-card::before,.runner-page .runner-section::after {
+  content:"";
+  position:absolute;
+  right:20px;
+  bottom:18px;
+  width:120px;
+  height:75px;
+  background:url("/static/images/rdp-triangles.png") center / contain no-repeat;
+  opacity:.055;
+  pointer-events:none;
+}
+.runner-story-card:nth-of-type(even)::before,.runner-page .runner-section:nth-child(even)::after { right:auto; left:20px; }
+.runner-story-card > *,.runner-page .runner-section > * { position:relative; }
+.runner-story-kicker { color:#4054db; font-size:.7rem; font-weight:800; letter-spacing:.09em; text-transform:uppercase; }
+.runner-story-card h2 { margin:10px 0; color:#152138; font-size:clamp(1.5rem,2.4vw,2rem); line-height:1.15; letter-spacing:-.035em; }
+.runner-story-card p { color:#64748b; line-height:1.55; }
+.runner-story-note { font-size:.8rem; }
+.runner-story-card a { color:#4054db; }
+.runner-map-grid,.runner-endurance-stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; margin-top:22px; }
+.runner-map-grid article,.runner-endurance-stats > div { padding:16px; border-radius:12px; background:#f7f9fd; }
+.runner-map-grid span,.runner-endurance-stats span,.runner-community-result > span { display:block; color:#64748b; font-size:.77rem; }
+.runner-map-grid strong,.runner-endurance-stats strong,.runner-community-result strong { display:block; margin:6px 0; color:#152138; font-size:1.35rem; font-variant-numeric:tabular-nums; }
+.runner-map-grid small,.runner-endurance-stats small,.runner-story-card form small { display:block; color:#64748b; font-size:.75rem; line-height:1.4; }
+.runner-weeks { display:grid; gap:9px; margin:22px 0 0; }
+.runner-weeks > div { display:grid; grid-template-columns:90px minmax(0,1fr) 65px; gap:12px; align-items:center; font-size:.78rem; }
+.runner-weeks strong { text-align:right; font-variant-numeric:tabular-nums; }
+.runner-week-track,.runner-community-track { height:8px; overflow:hidden; background:#e9edf6; border-radius:99px; }
+.runner-week-track i,.runner-community-track i { display:block; height:100%; background:#4054db; border-radius:inherit; }
+.runner-story-empty { padding:14px; border-radius:10px; background:#f7f9fd; }
+.runner-community-result { margin:22px 0; padding:18px; border-radius:12px; background:#f7f9fd; }
+.runner-community-result p { margin:4px 0 12px; }
+.runner-community-button { margin:8px 0; padding:11px 16px; border:0; border-radius:10px; background:#4054db; color:#fff; font-weight:700; cursor:pointer; }
+.runner-page .runner-layout { display:block; }
+.runner-page .runner-layout main { padding:0; }
+.runner-page .runner-section { display:block!important; }
+.runner-page .runner-section::before { display:none; }
+.runner-page .runner-section h3 { color:#152138!important; font-size:1.4rem!important; text-shadow:none; }
+.runner-page .runner-section p,.runner-page .runner-section .muted { font-size:.88rem!important; }
+.runner-page .performance-hero { display:block; padding:0; background:transparent!important; }
+.runner-page .performance-zone-control { margin-top:18px; }
+.runner-page .performance-body { padding:20px 0 0; }
+.runner-page .performance-tab { padding:clamp(22px,3vw,36px)!important; }
+.runner-page .glucose-disclaimer { color:#725b22!important; }
+@media(max-width:900px) {
+  .runner-page { padding:0 12px; }
+  .runner-page .runner-intro { margin:0; padding:22px; border:1px solid #e3e8f1; border-radius:16px; }
+  .runner-page .runner-intro h1,.runner-page .runner-eyebrow { text-align:left; }
+  .runner-page .runner-section,.runner-story-card { padding:22px!important; }
+  .runner-page .performance-tab { padding:22px!important; }
+  .runner-page .runner-layout main { padding:0; }
+  .runner-weeks > div { grid-template-columns:78px minmax(0,1fr) 60px; gap:8px; }
+}

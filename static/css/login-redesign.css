@@ -1,0 +1,353 @@
+body:has(.login-page) {
+  background: #f4f6fa;
+}
+
+.login-page {
+  --ink: #152138;
+  --text-muted: #64748b;
+  --line: #e1e6ef;
+  --orange: #4054db;
+}
+
+.login-page :is(.login-choice, .login-hero, .login-card, .login-sources, .login-install, .login-faq, .login-cycle) {
+  border-color: #e1e6ef;
+  border-radius: 16px;
+  box-shadow: none;
+}
+
+.login-page :is(.login-slash, .login-angle-primary, .login-choice-action) {
+  background: #4054db;
+  color: #fff;
+}
+
+.login-page .login-slash {
+  background: #edf0ff;
+  color: #4054db;
+}
+
+.login-page .login-choice .login-slash {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.login-page .login-choice {
+  position: relative;
+  isolation: isolate;
+}
+
+.login-choice-technician {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: -1;
+  width: clamp(94px, 12vw, 150px);
+  height: auto;
+  pointer-events: none;
+}
+
+@media (max-width: 900px) {
+  .login-choice-technician {
+    opacity: .32;
+  }
+}
+
+.login-page .login-choice .login-slash::before {
+  content: "";
+  width: 25px;
+  height: 18px;
+  background: url("/static/images/rdp-triangles.png") center / contain no-repeat;
+}
+
+.login-page :is(.login-title span, .login-step, .login-return) {
+  color: #4054db;
+}
+
+.login-page .login-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.login-page .login-step::before {
+  display: block;
+  width: 25px;
+  height: 18px;
+  margin: 0;
+  background: url("/static/images/rdp-triangles.png") center / contain no-repeat;
+}
+
+.login-page .login-choice-card {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid #d5def0;
+  border-radius: 16px;
+  background: #e9effb;
+  box-shadow: none;
+}
+
+.login-page .login-choice-card::after {
+  content: "";
+  position: absolute;
+  right: -10px;
+  bottom: -6px;
+  width: 90px;
+  height: 63px;
+  background: url("/static/images/rdp-triangles.png") center / contain no-repeat;
+  opacity: .1;
+  pointer-events: none;
+}
+
+.login-page .login-choice-card > strong {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  color: #152138;
+  font-size: clamp(1.55rem, 2.3vw, 1.9rem);
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+.login-page .login-choice-card > strong::before {
+  content: "";
+  flex: 0 0 22px;
+  height: 22px;
+  margin-left: 4px;
+  border-radius: 4px;
+  background: #4054db;
+  transform: rotate(45deg);
+}
+
+.login-page--athlete .login-hero {
+  border: 0;
+  padding: clamp(24px, 4vw, 48px);
+  background: transparent;
+}
+
+.login-page--athlete .login-card {
+  border: 1px solid #e1e6ef;
+  background: #fff;
+  box-shadow: 0 8px 30px #15213806;
+}
+
+.login-page--athlete .login-story {
+  display: grid;
+  gap: 64px;
+  margin-top: 64px;
+}
+
+.login-page--athlete .login-section {
+  grid-template-columns: minmax(0, 35fr) minmax(0, 65fr);
+  gap: 40px;
+  margin: 0;
+}
+
+.login-page--athlete .login-story > .login-section {
+  padding: clamp(20px, 2.5vw, 30px) clamp(20px, 3vw, 40px);
+  border: 1px solid #e1e6ef;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, .05);
+}
+
+.login-page--athlete .login-section.reverse {
+  grid-template-columns: minmax(0, 65fr) minmax(0, 35fr);
+}
+
+.login-page--athlete .login-section h2 {
+  font-size: clamp(1.7rem, 3vw, 2.4rem);
+  line-height: 1.15;
+}
+
+.athlete-features {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  min-width: 0;
+}
+
+.athlete-feature {
+  position: relative;
+  min-width: 0;
+  min-height: 210px;
+  padding: 22px 18px;
+  overflow: hidden;
+  border: 1px solid transparent;
+  border-radius: 16px;
+  color: #152138;
+}
+
+.athlete-feature::after {
+  content: "";
+  position: absolute;
+  right: -14px;
+  bottom: -6px;
+  width: 105px;
+  height: 74px;
+  background: url("/static/images/rdp-triangles.png") center / contain no-repeat;
+  opacity: .1;
+  pointer-events: none;
+}
+
+.athlete-feature--blue { background: #e9edff; }
+.athlete-feature--light { background: #fff; border-color: #e1e6ef; }
+.athlete-feature--slate { background: #e5edf5; }
+.athlete-feature--dark { background: #152138; color: #fff; }
+.athlete-feature--dark::after { opacity: .4; }
+
+.athlete-feature-label {
+  display: inline-block;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #fff;
+  color: #4054db;
+  font-size: .64rem;
+  font-weight: 700;
+  letter-spacing: .04em;
+}
+
+.athlete-feature h3 {
+  position: relative;
+  margin: 24px 0 8px;
+  color: #152138;
+  font-size: 1.1rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.athlete-feature p {
+  position: relative;
+  margin: 0;
+  color: #64748b;
+  font-size: .85rem;
+  line-height: 1.5;
+}
+
+.athlete-feature--dark h3 { color: #fff; }
+.athlete-feature--dark p { color: #d3def0; }
+.athlete-feature--dark .athlete-feature-label { background: #30425f; color: #fff; }
+
+.athlete-chart {
+  margin: 12px 0 0;
+  padding: 22px;
+  border: 1px solid #e1e6ef;
+  border-radius: 16px;
+  background: #fff;
+}
+
+.athlete-chart figcaption {
+  display: flex;
+  justify-content: space-between;
+  align-items: end;
+  gap: 12px;
+}
+
+.athlete-chart figcaption h3 {
+  margin: 8px 0 0;
+  color: #152138;
+  font-size: 1.1rem;
+  font-weight: 600;
+}
+
+.athlete-chart figcaption p,
+.athlete-chart-status {
+  margin: 0;
+  color: #64748b;
+  font-size: .75rem;
+}
+
+.athlete-chart svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-top: 20px;
+  touch-action: pan-y;
+}
+
+.athlete-chart [hidden] { display: none; }
+.athlete-chart-grid { stroke: #e1e6ef; stroke-width: 1; }
+.athlete-chart-axis { fill: #64748b; font-size: 12px; }
+.athlete-chart-cursor { stroke: #4054db; stroke-width: 1; stroke-dasharray: 4 4; }
+.athlete-chart-dot { fill: #fff; stroke: #4054db; stroke-width: 2; }
+
+.athlete-chart-control {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  color: #64748b;
+  font-size: .75rem;
+}
+
+.athlete-chart-control input { width: 100%; accent-color: #4054db; }
+.athlete-chart-control output { color: #152138; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.login-page--athlete .athlete-health-notice {
+  margin-top: 16px;
+  font-size: .76rem;
+}
+
+.login-page--athlete :is(.login-cycle, .login-faq) {
+  margin-top: 64px;
+}
+
+.login-page--athlete .login-cycle {
+  background: #fff;
+}
+
+.login-page--athlete .login-cycle-item {
+  border: 0;
+  border-top: 1px solid #e1e6ef;
+  border-radius: 0;
+}
+
+.login-cycle-intro {
+  color: #64748b;
+}
+
+@media (max-width: 850px) {
+  .login-page--athlete .login-story {
+    gap: 48px;
+    margin-top: 48px;
+  }
+
+  .login-page--athlete .login-section,
+  .login-page--athlete .login-section.reverse {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+  }
+
+  .login-page--athlete .login-section.reverse .login-section-copy {
+    order: 0;
+  }
+
+  .login-page--athlete :is(.login-cycle, .login-faq) {
+    margin-top: 48px;
+  }
+}
+
+@media (max-width: 560px) {
+  .login-page--athlete .login-hero {
+    padding: 22px 0;
+  }
+
+  .athlete-features {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .athlete-feature {
+    min-height: 175px;
+    padding: 18px 15px;
+  }
+
+  .athlete-feature:last-child {
+    grid-column: 1 / -1;
+    min-height: 150px;
+  }
+
+  .athlete-chart { padding: 16px; }
+  .athlete-chart figcaption { align-items: start; flex-direction: column; }
+  .athlete-chart-axis { font-size: 19px; }
+  .athlete-chart-control { grid-template-columns: 1fr auto; }
+  .athlete-chart-control label { grid-column: 1 / -1; }
+}

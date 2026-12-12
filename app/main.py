@@ -87,7 +87,7 @@ from email.message import EmailMessage
 from io import BytesIO
 import json
 from html import escape
-from typing import Optional
+from typing import Literal, Optional
 import statistics
 import threading
 import shutil
@@ -110,7 +110,7 @@ try:
 except ImportError:  # pragma: no cover - couvert par les dépendances de production
     FitFile = None
 
-from dotenv import load_dotenv
+from dotenv import load_dotenv, dotenv_values
 load_dotenv()
 
 from fastapi import (
@@ -126,6 +126,7 @@ from fastapi import (
     BackgroundTasks,
 )
 from fastapi.templating import Jinja2Templates
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import RedirectResponse, JSONResponse, HTMLResponse, Response, FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
@@ -135,6 +136,7 @@ from .logic import (
     compute_stats,
     format_glucose_stats,
     merge_desc,
+    StravaDescriptionError,
     normalize_summary_block_layout,
     compute_hr_zones,
     compute_user_fc_max,
@@ -156,10 +158,15 @@ from .logic import (
     get_cached_distance_efforts,
     rebuild_runner_profile_range_from_contributions,
     sport_column_condition,
+    sport_activity_included,
+    set_activity_sport_exclusion,
+    lock_runner_archive,
     canonicalize_sport_label,
     normalize_activity_type,
     compute_km_highlights_from_streams,
     compute_terrain_adjusted_cardiac_drift,
+    archive_activity_vam_peaks,
+    rebuild_user_vam_records,
     backfill_signed_vertical_speed_for_activity,
     is_valid_activity_stream_interval,
     ensure_activity_meta_contribution,
@@ -172,12 +179,14 @@ from .logic import (
 from .analytics_service import refresh_activity_summary, maintenance_loop
 from .activity_analytics import sparkline, downsample, build_summary as build_activity_analytics
 from .athlete_summary import load_summary as load_athlete_summary
-from .pace_reference import reference_model
+from .pace_reference import MIN_COHORT_RUNNERS, reference_model
 from .pace_trend import fit as fit_pace_trend, evaluate as evaluate_pace_trend
+from .runner_map import training_map, community_pace
 from .energy import activity_energy, strava_energy_block
+from .strava_report import REPORT_START, REPORT_END, glucose_report
 from .glucose_metrics import summarize as summarize_glucose, chart_series as glucose_chart_series, zone_index as glucose_zone_index
 from .settings import settings
-from .strava_client import StravaClient
+from .strava_client import StravaClient, StravaRateLimitError
 from .clubs import build_club_payload, get_available_clubs, get_club_by_slug
 from .libre_client import (
     get_last_libre_status,
@@ -200,6 +209,7 @@ from app.providers.registry import (
 from app.providers.nightscout import normalize_base_url
 from app.database import SessionLocal, init_db, get_db
 from app.models import (
+    ApplicationSetting,
     StravaToken,
     LibreCredentials,
     User,
@@ -773,6 +783,7 @@ def _schedule_enrichment_retry(
     reason: str,
     last_error: str | None = None,
     trigger_source: str | None = None,
+    retry_after_seconds: float | None = None,
 ) -> None:
     attempts = max(int(job.attempts or 0), 1)
     if attempts >= ENRICHMENT_MAX_ATTEMPTS:
@@ -785,7 +796,11 @@ def _schedule_enrichment_retry(
             job.trigger_source = trigger_source[:32]
         return
 
-    delay_seconds = _compute_enrichment_retry_delay_seconds(attempts)
+    delay_seconds = (
+        min(max(1, int(retry_after_seconds)), 86400)
+        if retry_after_seconds is not None
+        else _compute_enrichment_retry_delay_seconds(attempts)
+    )
     retry_at = dt.datetime.utcnow() + dt.timedelta(seconds=delay_seconds)
     job.status = "retry"
     job.last_reason = reason
@@ -1078,7 +1093,7 @@ def _build_anonymized_pace_benchmarks(
     *,
     sport: str = "run",
     excluded_user_id: int | None = None,
-    minimum_runners: int = 8,
+    minimum_runners: int = MIN_COHORT_RUNNERS,
     minimum_cell_duration_sec: int = 300,
 ) -> dict:
     """Construit des repères anonymisés P10/P20/P50/P80/P90 par zone et pente.
@@ -1095,11 +1110,19 @@ def _build_anonymized_pace_benchmarks(
             func.sum(models.RunnerProfileMonthly.sum_pace_x_duration).label("pace_sum"),
             func.sum(models.RunnerProfileMonthly.pace_duration_sec).label("pace_duration"),
         )
+        .join(models.User, models.User.id == models.RunnerProfileMonthly.user_id)
         .filter(
+            models.User.runner_comparison_opt_in.is_(True),
             sport_column_condition(models.RunnerProfileMonthly.sport, canonicalize_sport_label(sport)),
             models.RunnerProfileMonthly.metric_scope == "slope_zone",
             models.RunnerProfileMonthly.hr_zone.isnot(None),
             models.RunnerProfileMonthly.slope_band.isnot(None),
+            ~db.query(models.RunnerProfileArchiveMonth.id).filter(
+                models.RunnerProfileArchiveMonth.user_id == models.RunnerProfileMonthly.user_id,
+                models.RunnerProfileArchiveMonth.sport == canonicalize_sport_label(sport),
+                models.RunnerProfileArchiveMonth.year_month == models.RunnerProfileMonthly.year_month,
+                models.RunnerProfileArchiveMonth.stale.is_(True),
+            ).exists(),
         )
         .group_by(
             models.RunnerProfileMonthly.user_id,
@@ -1255,6 +1278,14 @@ def _classify_activity_profile(zone_durations: dict[str, float]) -> str | None:
 from app import auth
 from app import models
 from app.auth import pwd_context
+from app.auth_security import (
+    clear_auth_email_buckets,
+    clear_login_failures,
+    login_rate_limit_retry_after,
+    password_reset_rate_limit_retry_after,
+    record_login_failure,
+    record_password_reset_attempt,
+)
 from app.cgm_service import (
     run_polling_loop,
     fetch_realtime_points_for_user,
@@ -1264,7 +1295,7 @@ from app.cgm_service import (
     test_libre_credentials_guarded,
 )
 from app.indicators.slope_cadence import build_slope_cadence_data
-from app.routers import auth_strava, auth_dexcom, webhooks
+from app.routers import auth_strava, auth_dexcom, webhooks, train_rando as train_rando_router
 
 from statistics import mean
 import math
@@ -1446,7 +1477,7 @@ def _align_stream_pairs(time_stream, value_stream):
 def _max_speed_cap_for_sport(sport_label: str | None) -> float | None:
     sport = (sport_label or "").lower()
     if sport == "run":
-        return 6.0  # ~3:20 /km
+        return 12.0
     if sport == "ride":
         return 25.0  # ~90 km/h
     if sport in {"ski_alpine", "ski_nordic", "ski_rando"}:
@@ -1455,139 +1486,96 @@ def _max_speed_cap_for_sport(sport_label: str | None) -> float | None:
 
 
 def _compute_best_pace_windows(time_stream, distance_stream, windows_sec: list[int], max_speed_mps: float | None = None) -> dict[int, dict]:
-    pairs = _align_stream_pairs(time_stream, distance_stream)
-    if len(pairs) < 2:
+    if len(time_stream or []) < 2 or len(distance_stream or []) < 2:
         return {}
-
-    times = [p[0] for p in pairs]
-    dist = [p[1] for p in pairs]
-    n = len(times)
-
-    if max_speed_mps is not None and n >= 2:
-        smoothed_dist = [dist[0]]
-        for i in range(1, n):
-            dt_s = times[i] - times[i - 1]
-            if dt_s <= 0:
-                smoothed_dist.append(smoothed_dist[-1])
-                continue
-            delta = dist[i] - dist[i - 1]
-            if delta < 0:
-                delta = 0.0
-            max_delta = max_speed_mps * dt_s
-            if delta > max_delta:
-                delta = max_delta
-            smoothed_dist.append(smoothed_dist[-1] + delta)
-        dist = smoothed_dist
-
     results: dict[int, dict] = {}
+    segments = []
+    current = []
+    for t, d in zip(time_stream, distance_stream):
+        try:
+            t, d = float(t), float(d)
+            valid = math.isfinite(t) and math.isfinite(d)
+        except (TypeError, ValueError):
+            valid = False
+        if valid and current:
+            elapsed = t - current[-1][0]
+            delta = d - current[-1][1]
+            if not 0 < elapsed <= 30 or delta < 0 or (max_speed_mps and delta / elapsed > max_speed_mps):
+                segments.append(current)
+                current = []
+        if valid:
+            current.append((t, d))
+        else:
+            segments.append(current)
+            current = []
+    segments.append(current)
+    for segment in segments:
+        times = [pair[0] for pair in segment]
+        for i, (t, distance) in enumerate(segment):
+            for window in windows_sec:
+                if window <= 0:
+                    continue
+                target = t + window
+                j = bisect_left(times, target, i + 1)
+                if j >= len(segment):
+                    continue
+                t0, d0 = segment[j - 1]
+                t1, d1 = segment[j]
+                end_distance = d0 + (d1 - d0) * (target - t0) / (t1 - t0)
+                gain = end_distance - distance
+                if gain <= 0:
+                    continue
+                pace = window / gain * 1000
+                if window not in results or pace < results[window]["pace_sec_per_km"]:
+                    results[window] = {"duration": window, "distance": gain, "pace_sec_per_km": pace}
+    return results
 
-    for window in windows_sec:
-        best_entry = None
-        best_pace = None
-        for i in range(n - 1):
-            t0 = times[i]
-            target = t0 + window
-            j = bisect_left(times, target, i + 1, n)
-            if j >= n:
-                continue
-            for idx in range(j, min(j + 3, n)):
-                duration = times[idx] - t0
-                if duration <= 0:
+
+def _compute_net_altitude_windows(time_stream, altitude_stream, windows_sec: list[int], direction: int) -> dict[int, dict]:
+    results: dict[int, dict] = {}
+    segments = []
+    current = []
+    for t, altitude in zip(time_stream or [], altitude_stream or []):
+        try:
+            t, altitude = float(t), float(altitude)
+            valid = math.isfinite(t) and math.isfinite(altitude)
+        except (TypeError, ValueError):
+            valid = False
+        if valid and current and not 0 < t - current[-1][0] <= 30:
+            segments.append(current)
+            current = []
+        if valid:
+            current.append((t, altitude))
+        else:
+            segments.append(current)
+            current = []
+    segments.append(current)
+    key = "gain_m" if direction == 1 else "drop_m"
+    for segment in segments:
+        times = [pair[0] for pair in segment]
+        for i, (t, altitude) in enumerate(segment):
+            for window in windows_sec:
+                if window <= 0:
                     continue
-                distance_gain = dist[idx] - dist[i]
-                if distance_gain <= 0:
+                target = t + window
+                j = bisect_left(times, target, i + 1)
+                if j >= len(segment):
                     continue
-                pace_sec_per_km = (duration / distance_gain) * 1000.0
-                if pace_sec_per_km <= 0:
-                    continue
-                if best_pace is None or pace_sec_per_km < best_pace:
-                    best_pace = pace_sec_per_km
-                    best_entry = {
-                        "duration": duration,
-                        "distance": distance_gain,
-                        "pace_sec_per_km": pace_sec_per_km,
-                    }
-        if best_entry:
-            results[window] = best_entry
+                t0, a0 = segment[j - 1]
+                t1, a1 = segment[j]
+                end_altitude = a0 + (a1 - a0) * (target - t0) / (t1 - t0)
+                change = direction * (end_altitude - altitude)
+                if change > 0 and (window not in results or change > results[window][key]):
+                    results[window] = {key: change, "duration": window, "vam_m_per_h": change / window * 3600}
     return results
 
 
 def _compute_best_gain_windows(time_stream, altitude_stream, windows_sec: list[int]) -> dict[int, dict]:
-    pairs = _align_stream_pairs(time_stream, altitude_stream)
-    if len(pairs) < 2:
-        return {}
-
-    times = [p[0] for p in pairs]
-    alts = [p[1] for p in pairs]
-    n = len(times)
-    results: dict[int, dict] = {}
-
-    for window in windows_sec:
-        best_entry = None
-        best_gain = 0.0
-        for i in range(n - 1):
-            t0 = times[i]
-            target = t0 + window
-            j = bisect_left(times, target, i + 1, n)
-            if j >= n:
-                continue
-            for idx in range(j, min(j + 3, n)):
-                duration = times[idx] - t0
-                if duration <= 0:
-                    continue
-                gain = alts[idx] - alts[i]
-                if gain <= 0:
-                    continue
-                if gain > best_gain:
-                    vam = (gain / duration) * 3600.0
-                    best_gain = gain
-                    best_entry = {
-                        "gain_m": gain,
-                        "duration": duration,
-                        "vam_m_per_h": vam,
-                    }
-        if best_entry:
-            results[window] = best_entry
-    return results
+    return _compute_net_altitude_windows(time_stream, altitude_stream, windows_sec, 1)
 
 
 def _compute_best_drop_windows(time_stream, altitude_stream, windows_sec: list[int]) -> dict[int, dict]:
-    pairs = _align_stream_pairs(time_stream, altitude_stream)
-    if len(pairs) < 2:
-        return {}
-
-    times = [p[0] for p in pairs]
-    alts = [p[1] for p in pairs]
-    n = len(times)
-    results: dict[int, dict] = {}
-
-    for window in windows_sec:
-        best_entry = None
-        best_drop = 0.0
-        for i in range(n - 1):
-            t0 = times[i]
-            target = t0 + window
-            j = bisect_left(times, target, i + 1, n)
-            if j >= n:
-                continue
-            for idx in range(j, min(j + 3, n)):
-                duration = times[idx] - t0
-                if duration <= 0:
-                    continue
-                drop = alts[i] - alts[idx]
-                if drop <= 0:
-                    continue
-                if drop > best_drop:
-                    vam = (drop / duration) * 3600.0
-                    best_drop = drop
-                    best_entry = {
-                        "drop_m": drop,
-                        "duration": duration,
-                        "vam_m_per_h": vam,
-                    }
-        if best_entry:
-            results[window] = best_entry
-    return results
+    return _compute_net_altitude_windows(time_stream, altitude_stream, windows_sec, -1)
 
 
 def _compute_cadence_buckets(time_stream, cadence_stream) -> dict[str, float]:
@@ -2090,6 +2078,7 @@ def _compute_slope_distribution_from_gpx(
     *,
     smoothing_radius_m: float = 0.0,
     max_profile_points: int = 800,
+    include_unmeasured_points: bool = False,
 ) -> tuple[dict[str, float], float, list[dict], list[dict]]:
     try:
         root = ET.fromstring(content)
@@ -2109,10 +2098,14 @@ def _compute_slope_distribution_from_gpx(
             lon_f = float(lon)
         except ValueError:
             continue
+        if not (math.isfinite(lat_f) and math.isfinite(lon_f) and abs(lat_f) <= 90 and abs(lon_f) <= 180):
+            continue
         ele = None
         if ele_node is not None and ele_node.text:
             try:
                 ele = float(ele_node.text)
+                if not math.isfinite(ele):
+                    ele = None
             except ValueError:
                 pass
         points.append((lat_f, lon_f, ele))
@@ -2140,7 +2133,7 @@ def _compute_slope_distribution_from_gpx(
     total_distance = 0.0
     prev = points[0]
     elevation_profile = []
-    if elevations[0] is not None:
+    if elevations[0] is not None or include_unmeasured_points:
         elevation_profile.append({"distance_km": 0.0, "elevation_m": elevations[0], "grade_percent": 0.0, "latitude": prev[0], "longitude": prev[1]})
 
     km_segments: list[dict] = []
@@ -2179,7 +2172,7 @@ def _compute_slope_distribution_from_gpx(
         grade = None
         if ele1 is not None and ele2 is not None:
             grade = ((ele2 - ele1) / d) * 100.0
-        if ele2 is not None:
+        if ele2 is not None or include_unmeasured_points:
             elevation_profile.append(
                 {
                     "distance_km": total_distance / 1000.0,
@@ -2221,18 +2214,18 @@ def _compute_slope_distribution_from_gpx(
 
         prev = points[idx]
 
-    if not dist_by_band:
+    if total_distance <= 0 or (not dist_by_band and not include_unmeasured_points):
         raise ValueError("Impossible de déterminer les pentes (altitudes manquantes ?).")
 
     # Limite la charge du navigateur tout en gardant le relief lisible.
     if max_profile_points > 0 and len(elevation_profile) > max_profile_points:
         step = max(1, len(elevation_profile) // max_profile_points)
         elevation_profile = elevation_profile[::step]
-        if elevation_profile[-1]["distance_km"] != total_distance / 1000.0 and points[-1][2] is not None:
+        if elevation_profile[-1]["distance_km"] != total_distance / 1000.0 and (elevations[-1] is not None or include_unmeasured_points):
             elevation_profile.append(
                 {
                     "distance_km": total_distance / 1000.0,
-                    "elevation_m": points[-1][2],
+                    "elevation_m": elevations[-1],
                     "grade_percent": elevation_profile[-1].get("grade_percent", 0.0),
                     "latitude": points[-1][0],
                     "longitude": points[-1][1],
@@ -2323,6 +2316,27 @@ def _sanitize_next_path(raw: str | None) -> str | None:
     return safe
 
 
+ADMIN_USER_SETTING_KEY = "admin_user_id"
+DEFAULT_ADMIN_USER_ID = 1
+
+
+def _get_admin_user_id(db: Session | None = None) -> int:
+    if db is not None:
+        setting = db.get(ApplicationSetting, ADMIN_USER_SETTING_KEY)
+        if setting is None:
+            return DEFAULT_ADMIN_USER_ID
+        try:
+            admin_user_id = int(setting.value)
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError("La configuration de l’administrateur est invalide.") from exc
+        if admin_user_id < 1:
+            raise RuntimeError("La configuration de l’administrateur est invalide.")
+        return admin_user_id
+
+    with SessionLocal() as session:
+        return _get_admin_user_id(session)
+
+
 def _guard_user_route(request: Request, user_id: int | None = None):
     session_user_id = _get_session_user_id(request)
     if session_user_id is None:
@@ -2333,7 +2347,7 @@ def _guard_user_route(request: Request, user_id: int | None = None):
         return RedirectResponse(url=login_url, status_code=302)
 
     if user_id is not None and session_user_id != int(user_id):
-        if session_user_id == 1:
+        if session_user_id == _get_admin_user_id():
             return None
         return RedirectResponse(url=f"/ui/user/{session_user_id}", status_code=302)
 
@@ -2344,7 +2358,7 @@ def _guard_admin(request: Request):
     session_user_id = _get_session_user_id(request)
     if session_user_id is None:
         return RedirectResponse(url="/ui/login", status_code=302)
-    if session_user_id != 1:
+    if session_user_id != _get_admin_user_id():
         return RedirectResponse(url=f"/ui/user/{session_user_id}", status_code=302)
     return None
 
@@ -2390,6 +2404,8 @@ def _collect_admin_user_rows(
     dexcom_filter: str = "all",
     carelink_filter: str = "all",
     nightscout_filter: str = "all",
+    cgm_filter: str = "all",
+    search: str = "",
 ) -> list[dict]:
     credit_balances = {
         user_id: int(credits or 0)
@@ -2402,12 +2418,16 @@ def _collect_admin_user_rows(
             selectinload(User.libre_credentials),
             selectinload(User.dexcom_tokens),
             selectinload(User.carelink_credentials),
+            selectinload(User.nightscout_credentials),
         )
         .order_by(User.id.asc())
         .all()
     )
     rows: list[dict] = []
+    needle = search.strip().casefold()
     for u in users:
+        if needle and not (needle.removeprefix("#") == str(u.id) if needle.removeprefix("#").isdigit() else needle in u.email.casefold()):
+            continue
         carelink = u.carelink_credentials
         row = {
             "id": u.id,
@@ -2429,6 +2449,8 @@ def _collect_admin_user_rows(
             "plan_credits": credit_balances.get(u.id, 1),
         }
         has_libre = bool(row["libre_email"])
+        if not _matches_connection_filter(has_libre or row["has_dexcom"] or row["has_carelink"] or row["has_nightscout"], cgm_filter):
+            continue
         if not _matches_connection_filter(row["has_strava"], strava_filter):
             continue
         if not _matches_connection_filter(has_libre, libre_filter):
@@ -2443,10 +2465,34 @@ def _collect_admin_user_rows(
     return rows
 
 
+def _admin_connection_counts(rows: list[dict]) -> dict[str, int]:
+    return {
+        "strava": sum(bool(row["has_strava"]) for row in rows),
+        "cgm": sum(bool(row["libre_email"] or row["has_dexcom"] or row["has_carelink"] or row["has_nightscout"]) for row in rows),
+        "dexcom": sum(bool(row["has_dexcom"]) for row in rows),
+    }
+
+
+def _record_admin_connections() -> None:
+    now = dt.datetime.utcnow()
+    with SessionLocal() as db:
+        if db.query(ConnectionDailySnapshot.id).filter_by(snapshot_date=now.date()).first():
+            return
+        counts = _admin_connection_counts(_collect_admin_user_rows(db))
+        db.add(ConnectionDailySnapshot(
+            snapshot_date=now.date(), recorded_at=now,
+            strava_users=counts["strava"], cgm_users=counts["cgm"], dexcom_users=counts["dexcom"],
+        ))
+        db.commit()
+
+
 def _collect_enrichment_admin_rows(
     db: Session,
     *,
     limit: int = 25,
+    status_filter: str = "all",
+    since: dt.datetime | None = None,
+    user_id: int | None = None,
 ) -> dict:
     status_counts = {
         "pending": 0,
@@ -2466,16 +2512,23 @@ def _collect_enrichment_admin_rows(
     recent_jobs_query = (
         db.query(ActivityEnrichmentJob, User)
         .join(User, ActivityEnrichmentJob.user_id == User.id)
-        .order_by(
+    )
+    if status_filter == "attention":
+        recent_jobs_query = recent_jobs_query.filter(ActivityEnrichmentJob.status.in_(("retry", "failed")))
+    elif status_filter in status_counts:
+        recent_jobs_query = recent_jobs_query.filter(ActivityEnrichmentJob.status == status_filter)
+    if since is not None:
+        recent_jobs_query = recent_jobs_query.filter(ActivityEnrichmentJob.updated_at >= since)
+    if user_id is not None:
+        recent_jobs_query = recent_jobs_query.filter(ActivityEnrichmentJob.user_id == user_id)
+    recent_jobs_query = recent_jobs_query.order_by(
             ActivityEnrichmentJob.updated_at.desc(),
             ActivityEnrichmentJob.created_at.desc(),
             ActivityEnrichmentJob.id.desc(),
-        )
-        .limit(max(1, limit))
-    )
+        ).limit(max(1, limit))
 
     recent_jobs = []
-    for job, user in recent_jobs_query.all():
+    for job, user in (recent_jobs_query.all() if limit > 0 else []):
         recent_jobs.append(
             {
                 "id": job.id,
@@ -2553,16 +2606,65 @@ class CachedStaticFiles(StaticFiles):
     async def get_response(self, path, scope):
         response = await super().get_response(path, scope)
         if response.status_code in (200, 304):
-            response.headers["Cache-Control"] = "public, max-age=86400"
+            if path in {"js/gps-3d-studio.js", "js/gps-3d-core.js", "css/gps-3d-studio.css"}:
+                response.headers["Cache-Control"] = "no-store"
+            else:
+                response.headers["Cache-Control"] = "public, max-age=86400"
         return response
 
 
 app = FastAPI()
 app.mount("/static", CachedStaticFiles(directory="static"), name="static")
 templates = Jinja2Templates(directory="templates")
-app.add_middleware(SessionMiddleware, secret_key=settings.SECRET_KEY, same_site="lax")
+_app_base_url_value = (
+    (settings.APP_BASE_URL or "").strip()
+    or (settings.STRAVA_REDIRECT_URI or "").strip()
+    or (settings.DEXCOM_REDIRECT_URI or "").strip()
+)
+_app_base_url = urlsplit(_app_base_url_value)
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=settings.SECRET_KEY,
+    same_site="lax",
+    https_only=_app_base_url.scheme.lower() == "https",
+)
+
+
+@app.middleware("http")
+async def enforce_same_origin_for_browser_mutations(request: Request, call_next):
+    if request.url.path.startswith(("/ui/gps-3d-studio", "/ui/gps-3d-studio-organizer")) and request.url.path != "/ui/gps-3d-studio-organizer/quote":
+        return await call_next(request)
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        source = request.headers.get("origin") or request.headers.get("referer")
+        if source:
+            source_parts = urlsplit(source)
+            configured_origin = urlsplit((settings.APP_BASE_URL or "").strip())
+            expected_scheme = configured_origin.scheme or request.url.scheme
+            expected_netloc = configured_origin.netloc or request.url.netloc
+            if (
+                source_parts.scheme.lower() != expected_scheme.lower()
+                or source_parts.netloc.lower() != expected_netloc.lower()
+            ):
+                return JSONResponse({"detail": "Requête cross-origin refusée."}, status_code=403)
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def no_store_train_rando(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/ui/train-rando"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 _raw_template_response = templates.TemplateResponse
+
+
+def _add_admin_template_context(request: Request, context: dict) -> None:
+    if (
+        request.session.get("user_id") is not None
+        and not request.url.path.startswith(("/ui/gps-3d-studio", "/ui/gps-3d-studio-organizer"))
+    ):
+        context.setdefault("admin_user_id", _get_admin_user_id())
 
 
 def _template_response_compat(*args, **kwargs):
@@ -2579,11 +2681,14 @@ def _template_response_compat(*args, **kwargs):
         request = context.get("request") or kwargs.pop("request", None)
         if request is None:
             raise ValueError("TemplateResponse context must include 'request'.")
+        _add_admin_template_context(request, context)
         remaining = args[2:]
         response = _raw_template_response(request, name, context, *remaining, **kwargs)
         if request.url.path.startswith("/ui/user/"):
             response.headers["Cache-Control"] = "private, no-store"
         return response
+    if args and isinstance(args[0], Request) and len(args) > 2 and isinstance(args[2], dict):
+        _add_admin_template_context(args[0], args[2])
     return _raw_template_response(*args, **kwargs)
 
 
@@ -2596,6 +2701,7 @@ app.include_router(auth.router)            # /auth/* (signup/login)
 app.include_router(auth_strava.router)     # /auth/strava/* (oauth strava)
 app.include_router(auth_dexcom.router)     # /auth/dexcom/* (oauth dexcom)
 app.include_router(webhooks.router)        # /webhooks/strava
+app.include_router(train_rando_router.router)
 
 
 # -----------------------------------------------------------------------------
@@ -2852,7 +2958,7 @@ def startup_event():
     if not settings.ENABLE_BACKGROUND_WORKERS:
         print("[LOCAL] Workers automatiques désactivés (CGM, maintenance, rétention, enrichissement).")
         return
-    threading.Thread(target=maintenance_loop, daemon=True).start()
+    threading.Thread(target=maintenance_loop, kwargs={"daily_task": _record_admin_connections}, daemon=True).start()
     # 2) Démarrer le polling CGM dans un thread séparé
     t = threading.Thread(target=run_polling_loop, daemon=True)
     t.start()
@@ -2873,6 +2979,13 @@ def startup_event():
         f"[ENRICHMENT] Thread de reprise lancé "
         f"(scan toutes les {ENRICHMENT_WORKER_POLL_SECONDS}s)."
     )
+    if settings.STRAVA_WEBHOOKS_ENABLED:
+        webhook_thread = threading.Thread(
+            target=webhooks.run_strava_webhook_worker,
+            daemon=True,
+        )
+        webhook_thread.start()
+        print("[STRAVA] Thread de traitement des webhooks lancé.")
 
 
 # -----------------------------------------------------------------------------
@@ -2887,7 +3000,7 @@ def health():
 # -------------------------------------------------------------------
 # Calcul des VAM max (5 / 15 / 30 min) et enregistrement en base
 # -------------------------------------------------------------------
-def compute_and_store_vam_peaks(db, activity, user_id: int):
+def compute_and_store_vam_peaks(db, activity, user_id: int, *, commit: bool = True):
     """
     Calcule les pics de VAM sur 5 / 15 / 30 min pour une activité donnée
     et les stocke dans activity_vam_peaks.
@@ -2956,7 +3069,9 @@ def compute_and_store_vam_peaks(db, activity, user_id: int):
             if window_crosses_invalid_interval(i, j):
                 continue
 
-            gain = alts[j] - alts[i]
+            fraction = (t1_target - times[j - 1]) / (times[j] - times[j - 1])
+            end_altitude = alts[j - 1] + fraction * (alts[j] - alts[j - 1])
+            gain = end_altitude - alts[i]
             if gain <= 0:
                 continue
 
@@ -2981,7 +3096,9 @@ def compute_and_store_vam_peaks(db, activity, user_id: int):
         loss_pct = 0.0
 
         start_ts = ts_abs[i] if i < len(ts_abs) else None
-        end_ts = ts_abs[j] if j < len(ts_abs) else None
+        if start_ts is None and activity.start_date is not None:
+            start_ts = activity.start_date + dt.timedelta(seconds=times[i])
+        end_ts = (start_ts + dt.timedelta(seconds=window * 60)) if start_ts else None
 
         bests[window] = {
             "vam": max_vam,
@@ -2994,10 +3111,6 @@ def compute_and_store_vam_peaks(db, activity, user_id: int):
             "end_ts": _safe_dt(end_ts),
         }
 
-    if not bests:
-        # Rien trouvé sur aucune fenêtre
-        return
-
     sport = activity.sport
     user_id = int(user_id)
 
@@ -3008,6 +3121,12 @@ def compute_and_store_vam_peaks(db, activity, user_id: int):
         30: "max_vam_30m",
     }
 
+    for window, field_name in field_map.items():
+        if window not in bests:
+            setattr(activity, field_name, None)
+            setattr(activity, f"{field_name}_start_ts", None)
+            db.query(models.ActivityVamPeak).filter_by(activity_id=activity.id, window_min=window).delete()
+
     for window, data in bests.items():
         vam_value = float(data["vam"])
 
@@ -3015,6 +3134,7 @@ def compute_and_store_vam_peaks(db, activity, user_id: int):
         field_name = field_map.get(window)
         if field_name:
             setattr(activity, field_name, vam_value)
+            setattr(activity, f"{field_name}_start_ts", data["start_ts"])
 
         # b) Upsert ActivityVamPeak
         peak = (
@@ -3040,7 +3160,7 @@ def compute_and_store_vam_peaks(db, activity, user_id: int):
                 loss_m=data["loss"],
                 loss_pct_vs_gain=data["loss_pct"],
                 distance_m=None,
-                method="simple",
+                method="window_exact_v2",
             )
             db.add(peak)
         else:
@@ -3055,21 +3175,13 @@ def compute_and_store_vam_peaks(db, activity, user_id: int):
             peak.loss_m = data["loss"]
             peak.loss_pct_vs_gain = data["loss_pct"]
             peak.distance_m = None
-            peak.method = "simple"
-
-        # c) PR utilisateur
-        _update_user_vam_pr(
-            db,
-            user_id=user_id,
-            sport=sport,
-            window_min=window,
-            vam_value=vam_value,
-            activity_id=activity.id,
-            start_ts=data["start_ts"],
-        )
+            peak.method = "window_exact_v2"
 
     db.add(activity)
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
 
 
 # -------------------------------------------------------------------
@@ -3270,6 +3382,7 @@ async def process_activity_core(
             end_value_hint=_last_valid(g_vals),
         )
 
+        archive_attempt = uuid.uuid4().hex
         activity_obj = upsert_activity_record(
             db=db,
             user_id=user_id,
@@ -3277,7 +3390,20 @@ async def process_activity_core(
             strava_activity=act,
             glucose_stats=stats,
             summary_block=None,
+            mark_archive_pending=True,
+            archive_attempt=archive_attempt,
         )
+        lock_runner_archive(db, user_id)
+        if not db.query(
+            models.RunnerProfileActivityContribution.id,
+        ).filter_by(
+            user_id=user_id, strava_activity_id=act["id"],
+            metric_scope="archive_pending",
+        ).filter(
+            models.RunnerProfileActivityContribution.extra["attempt"].as_string() == archive_attempt,
+        ).first():
+            raise ValueError("L’import a été remplacé ou n’est plus en attente ; relance-le si nécessaire.")
+        db.refresh(activity_obj)
 
         # 4b) Calcul difficulté + niveau (pour les runs)
         score, level = compute_difficulty_and_level(
@@ -3289,53 +3415,63 @@ async def process_activity_core(
             activity_obj.difficulty_score = score
             activity_obj.level = level
             db.add(activity_obj)
-            db.commit()
 
-        # 5) Enregistrer les points détaillés
-        try:
-            n_points = save_activity_stream_points(db=db, activity=activity_obj, streams=streams or {})
-            print(f"💾 {n_points} points activity_stream_points enregistrés.")
-        except Exception as e:
-            print("⚠️ Erreur save_activity_stream_points :", e)
+        # A failed stage leaves the pending marker in place so retention cannot
+        # discard the source data before a successful retry.
+        incoming_times = (streams.get("time") or {}).get("data") or []
+        if len(incoming_times) < 2:
+            has_saved_stream = db.query(models.ActivityStreamPoint.id).filter_by(activity_id=activity_obj.id).first()
+            has_detailed_archive = db.query(models.RunnerProfileActivityContribution.id).filter(
+                models.RunnerProfileActivityContribution.user_id == user_id,
+                models.RunnerProfileActivityContribution.strava_activity_id == activity_obj.strava_activity_id,
+                models.RunnerProfileActivityContribution.metric_scope.notin_(["activity_meta", "archive_pending"]),
+            ).first()
+            if has_saved_stream or has_detailed_archive:
+                raise ValueError("Flux temporel absent : les données précédentes ont été conservées, réimport nécessaire.")
+        n_points = save_activity_stream_points(db=db, activity=activity_obj, streams=streams or {}, commit=False)
+        print(f"💾 {n_points} points activity_stream_points enregistrés.")
+        compute_and_store_vam_peaks(db=db, activity=activity_obj, user_id=user_id, commit=False)
+        compute_and_store_zone_slope_aggs(db=db, activity=activity_obj, user_id=user_id, commit=False)
 
-        # 5b) Calcul des pics VAM (optionnel)
-        try:
-            compute_and_store_vam_peaks(db=db, activity=activity_obj, user_id=user_id)
-        except Exception as e:
-            print("⚠️ Erreur compute_and_store_vam_peaks :", e)
-
-        # 5c) Calcul des agrégats zone × pente
-        try:
-            compute_and_store_zone_slope_aggs(db=db, activity=activity_obj, user_id=user_id)
-        except Exception as e:
-            print("⚠️ Erreur compute_and_store_zone_slope_aggs :", e)
-
+        previous_report = activity_obj.glucose_summary_block
         summary = refresh_activity_summary(db, activity_obj)
         if summary["glycemia"]["available"]:
             stats = format_glucose_stats({**(stats or {}), **summary["glycemia"]})
-            activity_obj.glucose_summary_block = stats["block"]
         else:
             stats = None
-            activity_obj.glucose_summary_block = None
 
-        try:
-            update_runner_profile_monthly_from_activity(
-                db=db,
-                activity=activity_obj,
-                stats=stats,
-            )
-        except Exception as e:
-            print("⚠️ Erreur update_runner_profile_monthly_from_activity :", e)
+        update_runner_profile_monthly_from_activity(
+            db=db,
+            activity=activity_obj,
+            stats=stats,
+            commit=False,
+        )
+        archive_activity_vam_peaks(db, activity_obj, replace=True)
+        rebuild_user_vam_records(db, user_id)
+        db.query(models.RunnerProfileActivityContribution).filter_by(
+            user_id=user_id, strava_activity_id=activity_obj.strava_activity_id,
+            metric_scope="archive_pending",
+        ).delete(synchronize_session=False)
+        db.commit()
 
         # 6) Sections dynamiques selon le type d'activité
         # -----------------------------------------------------------------
         settings = db.query(UserSettings).filter(UserSettings.user_id == user_id).one_or_none()
+        glucose_report_allowed = bool(
+            settings
+            and settings.report_include_glucose
+            and settings.glucose_report_consent_at
+        )
         if settings is None:
             class _S:
                 desc_enable_auto_block = True
             settings = _S()
 
-        auto_block_enabled = getattr(settings, "desc_enable_auto_block", True)
+        report_job = db.query(ActivityEnrichmentJob).filter_by(user_id=user_id, strava_activity_id=activity_obj.strava_activity_id).one_or_none()
+        auto_block_enabled = (
+            getattr(settings, "desc_enable_auto_block", True)
+            and not (report_job and report_job.strava_report_suppressed)
+        )
         full_block = ""
 
         if auto_block_enabled:
@@ -3409,8 +3545,26 @@ async def process_activity_core(
                 return f"{speed_kmh:.1f} km/h"
 
             blocks_ordered = []
-            if stats and stats.get("block"):
-                blocks_ordered.append(stats["block"])
+            user = db.query(User).get(user_id)
+            if glucose_report_allowed:
+                glucose_block = glucose_report(
+                    samples, start_aw, end_aw, time_stream_full, hr_stream_full,
+                    (streams.get("grade_smooth", {}).get("data") or []) if getattr(settings, "report_include_terrain", True) else [],
+                    user.max_heartrate if user else None,
+                )
+                if glucose_block:
+                    blocks_ordered.append(glucose_block)
+
+            activity_parts = []
+            if total_distance_m and float(total_distance_m) > 0:
+                activity_parts.append(f"{float(total_distance_m) / 1000:.2f} km")
+            if moving_time_sec and float(moving_time_sec) > 0:
+                activity_parts.append(_format_duration(float(moving_time_sec)))
+            average_hr = activity_obj.average_heartrate or act.get("average_heartrate")
+            if average_hr and float(average_hr) > 0:
+                activity_parts.append(f"FC moy {round(float(average_hr))} bpm")
+            if activity_parts:
+                blocks_ordered.append("🏁 Activité : " + " · ".join(activity_parts))
 
             best_pace_windows = {}
             pace_windows_needed: list[int] = []
@@ -3438,7 +3592,7 @@ async def process_activity_core(
                     if len(climb_parts) > 1:
                         climb_line = "⛰️ Montée la plus longue : " + " | ".join(climb_parts)
 
-                if has_significant_climb:
+                if has_significant_climb and getattr(settings, "report_include_terrain", True):
                     dplus_parts = []
                     for window in [60, 300, 600]:
                         data = best_gain_windows.get(window)
@@ -3450,7 +3604,7 @@ async def process_activity_core(
                             continue
                         dplus_parts.append(f"{gain_labels[window]} : +{gain} m ({vam} m/h)")
                     if dplus_parts:
-                        run_lines.append("⛰️ D+ max : " + " | ".join(dplus_parts))
+                        run_lines.append("⛰️ Gain d'altitude net max : " + " | ".join(dplus_parts))
 
                 pace_labels = {15: "15s", 60: "1′", 300: "5′", 600: "10′"}
                 pace_parts = []
@@ -3461,10 +3615,10 @@ async def process_activity_core(
                     pace_str = _format_pace(data.get("pace_sec_per_km"))
                     if pace_str:
                         pace_parts.append(f"{pace_labels[window]} : {pace_str}")
-                if pace_parts:
+                if pace_parts and getattr(settings, "report_include_pace", True):
                     run_lines.append("⚡ Allures max : " + " | ".join(pace_parts))
 
-                if climb_line:
+                if climb_line and getattr(settings, "report_include_terrain", True):
                     run_lines.append(climb_line)
 
                 if run_lines:
@@ -3473,10 +3627,10 @@ async def process_activity_core(
             elif sport_norm in {"ski_alpine", "ski_nordic", "ski_rando"}:
                 ski_lines = []
                 climb_line = None
-                if sport_norm in {"ski_nordic", "ski_rando"} and total_gain_m and float(total_gain_m) > 0:
+                if getattr(settings, "report_include_terrain", True) and sport_norm in {"ski_nordic", "ski_rando"} and total_gain_m and float(total_gain_m) > 0:
                     ski_lines.append(f"⛰️ D+ total : {round(float(total_gain_m))} m")
 
-                if sport_norm == "ski_alpine":
+                if sport_norm == "ski_alpine" and getattr(settings, "report_include_terrain", True):
                     longest_descent = descent_summaries.get("longest_descent")
                     descent_count = int(descent_summaries.get("count") or 0)
                     if descent_count > 0:
@@ -3491,7 +3645,7 @@ async def process_activity_core(
                             descent_parts.append(speed_str)
                         if len(descent_parts) > 1:
                             ski_lines.append("📏 Descente la plus longue : " + " | ".join(descent_parts))
-                elif longest_climb:
+                elif longest_climb and getattr(settings, "report_include_terrain", True):
                     climb_parts = _build_longest_climb_parts(longest_climb, sport_norm)
                     if len(climb_parts) > 1:
                         climb_line = "⛰️ Montée la plus longue : " + " | ".join(climb_parts)
@@ -3506,8 +3660,8 @@ async def process_activity_core(
                     if drop <= 0:
                         continue
                     dminus_parts.append(f"{label} : -{drop} m")
-                if dminus_parts:
-                    ski_lines.append("🎿 D- max : " + " | ".join(dminus_parts))
+                if dminus_parts and getattr(settings, "report_include_terrain", True):
+                    ski_lines.append("🎿 Perte d'altitude nette max : " + " | ".join(dminus_parts))
 
                 vam_labels = {300: "5′", 900: "15′", 1800: "30′"}
                 vam_parts = []
@@ -3519,7 +3673,7 @@ async def process_activity_core(
                     if vam <= 0:
                         continue
                     vam_parts.append(f"{label} : {vam} m/h")
-                if vam_parts:
+                if vam_parts and getattr(settings, "report_include_terrain", True):
                     ski_lines.append("⛰️ VAM max : " + " | ".join(vam_parts))
 
                 speed_labels = {60: "1′", 300: "5′"}
@@ -3532,7 +3686,7 @@ async def process_activity_core(
                     if pace_sec and pace_sec > 0:
                         speed_kmh = 3600.0 / pace_sec
                         speed_parts.append(f"{label} : {speed_kmh:.1f} km/h")
-                if speed_parts:
+                if speed_parts and getattr(settings, "report_include_pace", True):
                     ski_lines.append("⚡ Vitesse moy : " + " | ".join(speed_parts))
 
                 if climb_line:
@@ -3560,8 +3714,8 @@ async def process_activity_core(
                     if gain <= 0 or vam <= 0:
                         continue
                     dplus_parts.append(f"{label} : +{gain} m ({vam} m/h)")
-                if dplus_parts:
-                    ride_lines.append("⛰️ D+ max : " + " | ".join(dplus_parts))
+                if dplus_parts and getattr(settings, "report_include_terrain", True):
+                    ride_lines.append("⛰️ Gain d'altitude net max : " + " | ".join(dplus_parts))
 
                 speed_parts = []
                 speed_labels = {900: "15′", 1800: "30′", 3600: "1 h"}
@@ -3573,10 +3727,10 @@ async def process_activity_core(
                     if pace_sec and pace_sec > 0:
                         speed_kmh = 3600.0 / pace_sec
                         speed_parts.append(f"{speed_labels[window]} : {speed_kmh:.1f} km/h")
-                if speed_parts:
+                if speed_parts and getattr(settings, "report_include_pace", True):
                     ride_lines.append("⚡ Vitesse moy : " + " | ".join(speed_parts))
 
-                if climb_line:
+                if climb_line and getattr(settings, "report_include_terrain", True):
                     ride_lines.append(climb_line)
 
                 avg_cad, max_cad = _compute_time_weighted_avg_and_max(time_stream_full, cadence_stream)
@@ -3585,7 +3739,7 @@ async def process_activity_core(
                     cadence_parts.append(f"moy {round(avg_cad)} rpm")
                 if max_cad:
                     cadence_parts.append(f"max {round(max_cad)} rpm")
-                if cadence_parts:
+                if cadence_parts and getattr(settings, "report_include_cadence", True):
                     ride_lines.append("🔁 Cadence vélo : " + " | ".join(cadence_parts))
 
                 power_stream = streams.get("watts", {}).get("data") or []
@@ -3605,33 +3759,15 @@ async def process_activity_core(
                     blocks_ordered.append("\n".join(ride_lines))
 
             elif sport_norm in strength_sport_aliases or raw_activity_type in strength_sport_aliases:
-                user = db.query(User).get(user_id)
-                fc_max = compute_user_fc_max(user)
-                hr_zones = compute_hr_zones(
-                    samples=samples,
-                    activity_start=start_aw,
-                    time_stream=time_stream_full,
-                    hr_stream=hr_stream_full,
-                    fc_max=fc_max,
-                )
-                if hr_zones:
-                    zone_lines = []
-                    for zone in hr_zones:
-                        duration_sec = float(zone.get("duration_sec") or 0.0)
-                        gly_avg = zone.get("gly_avg")
-                        gly_label = f"{round(gly_avg)} mg/dL" if gly_avg is not None else "n/a"
-                        zone_lines.append(
-                            f"{zone['name']} : {_format_duration(duration_sec)} | Gly moy : {gly_label}"
-                        )
-                    if zone_lines:
-                        blocks_ordered.append("\n".join(zone_lines))
+                pass
 
             elif stats and stats.get("block"):
                 # Autres sports : on ne garde que la glycémie si disponible
                 pass
 
             if getattr(settings, "desc_include_energy", False):
-                energy_block = strava_energy_block(summary.get("energy") or {}, getattr(settings, "desc_format", "compact"))
+                energy_format = getattr(settings, "desc_format", "compact") if getattr(settings, "report_include_terrain", True) else "compact"
+                energy_block = strava_energy_block(summary.get("energy") or {}, energy_format)
                 if energy_block:
                     blocks_ordered.append(energy_block)
 
@@ -3647,12 +3783,16 @@ async def process_activity_core(
                 blocks_ordered.append(
                     f"\nPour tous les fans de data —> Join us : {app_base_url}/"
                 )
-                full_block = normalize_summary_block_layout("\n".join(blocks_ordered))
+                full_block = f"{REPORT_START}\n{normalize_summary_block_layout(chr(10).join(blocks_ordered))}\n{REPORT_END}"
 
         # 7) Mise à jour Strava + persistance du block (optionnel)
         if auto_block_enabled and full_block and update_strava_description and cli is not None and activity_id is not None:
-            new_desc = merge_desc(act.get("description") or "", full_block)
-            await cli.update_activity_description(activity_id, new_desc)
+            existing_desc = act.get("description") or ""
+            if previous_report and "Pour tous les fans de data" in previous_report and REPORT_START not in previous_report and existing_desc.count(previous_report) == 1:
+                existing_desc = existing_desc.replace(previous_report, "", 1)
+            new_desc = merge_desc(existing_desc, full_block)
+            if new_desc != (act.get("description") or ""):
+                await cli.update_activity_description(activity_id, new_desc)
             strava_description_updated = True
         elif update_strava_description and activity_id is not None:
             print(
@@ -3660,7 +3800,8 @@ async def process_activity_core(
                 f"(auto_block={auto_block_enabled}, full_block={'yes' if full_block else 'no'})."
             )
 
-        activity_obj.glucose_summary_block = full_block or None
+        if strava_description_updated or (full_block and not update_strava_description):
+            activity_obj.glucose_summary_block = full_block
         db.add(activity_obj)
         db.commit()
 
@@ -3687,6 +3828,7 @@ async def process_activity_core(
             "has_glucose_coverage": final_glucose_coverage,
             "strava_description_updated": strava_description_updated,
             "full_block_built": bool(full_block),
+            "glucose_report_enabled": bool(auto_block_enabled and glucose_report_allowed),
             "trigger_source": trigger_source,
         }
 
@@ -3705,6 +3847,17 @@ async def _perform_strava_activity_enrichment(
     try:
         act = await cli.get_activity(activity_id)
         streams = await cli.get_streams(activity_id)
+    except StravaRateLimitError as exc:
+        return {
+            "status": "deferred",
+            "activity_id": activity_id,
+            "user_id": user_id,
+            "reason": "strava_rate_limited",
+            "error": f"HTTP {exc.response.status_code}",
+            "retry_after_seconds": exc.retry_after_seconds,
+            "retryable": True,
+            "trigger_source": trigger_source,
+        }
     except Exception as exc:
         return {
             "status": "deferred",
@@ -3726,6 +3879,27 @@ async def _perform_strava_activity_enrichment(
             update_strava_description=True,
             trigger_source=trigger_source,
         )
+    except StravaDescriptionError as exc:
+        return {
+            "status": "failed",
+            "activity_id": activity_id,
+            "user_id": user_id,
+            "reason": "strava_description_invalid",
+            "error": str(exc),
+            "retryable": False,
+            "trigger_source": trigger_source,
+        }
+    except StravaRateLimitError as exc:
+        return {
+            "status": "deferred",
+            "activity_id": activity_id,
+            "user_id": user_id,
+            "reason": "strava_rate_limited",
+            "error": f"HTTP {exc.response.status_code}",
+            "retry_after_seconds": exc.retry_after_seconds,
+            "retryable": True,
+            "trigger_source": trigger_source,
+        }
     except Exception as exc:
         return {
             "status": "deferred",
@@ -3740,6 +3914,12 @@ async def _perform_strava_activity_enrichment(
     live_fetch_reason = result.get("live_fetch_reason")
     full_block_built = bool(result.get("full_block_built"))
     retryable = _is_retryable_enrichment_reason(live_fetch_reason)
+
+    if retryable and result.get("glucose_report_enabled") and not result.get("has_glucose_coverage"):
+        result["status"] = "deferred"
+        result["retryable"] = True
+        result["reason"] = live_fetch_reason
+        return result
 
     if full_block_built and result.get("strava_description_updated"):
         result["status"] = "succeeded"
@@ -3830,6 +4010,9 @@ async def _process_enrichment_job(job_id: int, *, trigger_source: str | None = N
 
         if result.get("status") == "succeeded":
             _mark_enrichment_job_success(job, trigger_source=effective_trigger)
+        elif result.get("status") == "completed_without_update":
+            _mark_enrichment_job_success(job, trigger_source=effective_trigger)
+            job.last_reason = result.get("reason")
         elif result.get("retryable"):
             _schedule_enrichment_retry(
                 db,
@@ -3837,6 +4020,7 @@ async def _process_enrichment_job(job_id: int, *, trigger_source: str | None = N
                 reason=result.get("reason") or "unknown_retryable_error",
                 last_error=result.get("error"),
                 trigger_source=effective_trigger,
+                retry_after_seconds=result.get("retry_after_seconds"),
             )
         else:
             _mark_enrichment_job_failed(
@@ -4077,6 +4261,7 @@ def parse_gpx_to_act_and_streams(filepath: str, user_id: int = 1) -> tuple[dict,
         "average_heartrate": float(avg_hr) if avg_hr is not None else None,
         "type": "Run",         # comme Strava
         "sport_type": "Run",   # pour que ton code normalise le sport
+        "sport_type_source": "gpx_default",
         "athlete": {"id": user_id},
         "description": "",
     }
@@ -4221,6 +4406,7 @@ def parse_fit_to_act_and_streams(filepath: str, user_id: int = 1) -> tuple[dict,
         "average_heartrate": float(average_heartrate) if average_heartrate is not None else None,
         "type": str(sport),
         "sport_type": str(sport),
+        "sport_type_source": "fit",
         "athlete": {"id": user_id},
         "description": "",
     }
@@ -4640,6 +4826,35 @@ def ui_home(request: Request):
     if guard:
         return guard
 
+    params = request.query_params
+    view = params.get("view", "overview")
+    if "view" not in params:
+        if any(key in params for key in ("user_page", "user_page_size", "strava_filter", "libre_filter", "dexcom_filter", "carelink_filter", "nightscout_filter")):
+            view = "users"
+        elif "plan_page" in params:
+            view = "plans"
+        elif "activity_page" in params:
+            view = "sync"
+    if view not in {"overview", "users", "sync", "plans", "settings"}:
+        view = "overview"
+    days = _safe_positive_int(params.get("days"), 30)
+    if days not in {7, 30, 90}:
+        days = 30
+    chart_metric = params.get("metric", "signup")
+    if chart_metric not in {"signup", "login", "plans"}:
+        chart_metric = "signup"
+    search = params.get("q", "").strip()
+    cgm_filter = _normalize_connection_filter(params.get("cgm_filter"))
+    job_status = params.get("job_status", "attention")
+    if job_status not in {"attention", "all", "pending", "processing", "retry", "succeeded", "failed"}:
+        job_status = "attention"
+    job_days = _safe_positive_int(params.get("job_days"), 0)
+    job_user_id = _safe_positive_int(params.get("job_user_id"), 0)
+    if view == "users" and not request.session.get("admin_email_csrf"):
+        request.session["admin_email_csrf"] = secrets.token_urlsafe(32)
+    if view == "settings" and not request.session.get("admin_settings_csrf"):
+        request.session["admin_settings_csrf"] = secrets.token_urlsafe(32)
+
     user_page_size = _safe_positive_int(request.query_params.get("user_page_size"), 10)
     if user_page_size not in {10, 50, 100}:
         user_page_size = 10
@@ -4657,31 +4872,22 @@ def ui_home(request: Request):
     recent_activities = []
     enrichment_dashboard = {}
     total_filtered_users = 0
-    total_activity_count = 0
     user_pagination = {}
     activity_pagination = {}
     course_plan_usage = {"total": 0, "last_30_days": 0, "unique_users": 0}
     dexcom_purchase_clicks = {"total": 0, "unique_users": 0}
     course_plan_downloads = []
     course_plan_pagination = {}
-    signup_trend = []
-    signup_trend_max = 1
-    plan_download_trend = []
-    plan_download_trend_max = 1
-    login_trend = []
-    login_trend_max = 1
-    strava_connection_trend = []
-    strava_connection_trend_max = 1
-    cgm_connection_trend = []
-    cgm_connection_trend_max = 1
-    dexcom_connection_trend = []
-    dexcom_connection_trend_max = 1
-    connection_counts = {"strava": 0, "cgm": 0, "dexcom": 0, "strava_delta": 0, "cgm_delta": 0, "dexcom_delta": 0}
+    admin_users = []
+    current_admin_user_id = DEFAULT_ADMIN_USER_ID
     admin_status = request.query_params.get("admin_status")
     admin_message = request.query_params.get("admin_msg")
 
     db = SessionLocal()
     try:
+        current_admin_user_id = _get_admin_user_id(db)
+        if view == "settings":
+            admin_users = db.query(User.id, User.email).order_by(User.id.asc()).all()
         filtered_users = _collect_admin_user_rows(
             db,
             strava_filter=strava_filter,
@@ -4689,65 +4895,33 @@ def ui_home(request: Request):
             dexcom_filter=dexcom_filter,
             carelink_filter=carelink_filter,
             nightscout_filter=nightscout_filter,
-        )
-        all_connection_rows = _collect_admin_user_rows(db)
-        current_strava_users = sum(1 for row in all_connection_rows if row["has_strava"])
-        current_cgm_users = sum(
-            1 for row in all_connection_rows
-            if row["libre_email"] or row["has_dexcom"] or row["has_carelink"] or row["has_nightscout"]
-        )
-        current_dexcom_users = sum(1 for row in all_connection_rows if row["has_dexcom"])
+            cgm_filter=cgm_filter,
+            search=search,
+        ) if view == "users" else []
+        all_connection_rows = _collect_admin_user_rows(db) if view == "overview" else []
+        connection_counts = _admin_connection_counts(all_connection_rows)
         today = dt.datetime.utcnow().date()
-        today_snapshot = (
-            db.query(ConnectionDailySnapshot)
-            .filter(ConnectionDailySnapshot.snapshot_date == today)
-            .one_or_none()
-        )
-        if today_snapshot is None:
-            today_snapshot = ConnectionDailySnapshot(snapshot_date=today)
-        today_snapshot.strava_users = current_strava_users
-        today_snapshot.cgm_users = current_cgm_users
-        today_snapshot.dexcom_users = current_dexcom_users
-        today_snapshot.recorded_at = dt.datetime.utcnow()
-        db.add(today_snapshot)
-        db.commit()
-
         connection_snapshots = (
             db.query(ConnectionDailySnapshot)
-            .filter(ConnectionDailySnapshot.snapshot_date >= dt.datetime.utcnow().date() - dt.timedelta(days=29))
+            .filter(ConnectionDailySnapshot.snapshot_date.between(today - dt.timedelta(days=days - 1), today))
             .order_by(ConnectionDailySnapshot.snapshot_date.asc())
             .all()
+        ) if view == "overview" else []
+        enrichment_dashboard = _collect_enrichment_admin_rows(
+            db, limit=25 if view == "sync" else 0, status_filter=job_status,
+            since=dt.datetime.utcnow() - dt.timedelta(days=job_days) if job_days in {7, 30, 90} else None,
+            user_id=job_user_id or None,
+        ) if view in {"overview", "sync"} else {}
+        signup_start = today - dt.timedelta(days=days - 1)
+        trend_start_at = dt.datetime.combine(signup_start, dt.time.min)
+        trend_end_at = dt.datetime.combine(today + dt.timedelta(days=1), dt.time.min)
+        period_downloads = db.query(CoursePlanDownload).filter(
+            CoursePlanDownload.downloaded_at >= trend_start_at, CoursePlanDownload.downloaded_at < trend_end_at,
         )
-        strava_connection_trend = [
-            {"label": row.snapshot_date.strftime("%d/%m"), "count": row.strava_users}
-            for row in connection_snapshots
-        ]
-        cgm_connection_trend = [
-            {"label": row.snapshot_date.strftime("%d/%m"), "count": row.cgm_users}
-            for row in connection_snapshots
-        ]
-        dexcom_connection_trend = [
-            {"label": row.snapshot_date.strftime("%d/%m"), "count": row.dexcom_users or 0}
-            for row in connection_snapshots
-        ]
-        strava_connection_trend_max = max((point["count"] for point in strava_connection_trend), default=1) or 1
-        cgm_connection_trend_max = max((point["count"] for point in cgm_connection_trend), default=1) or 1
-        dexcom_connection_trend_max = max((point["count"] for point in dexcom_connection_trend), default=1) or 1
-        previous_snapshot = connection_snapshots[-2] if len(connection_snapshots) > 1 else None
-        connection_counts = {
-            "strava": current_strava_users,
-            "cgm": current_cgm_users,
-            "dexcom": current_dexcom_users,
-            "strava_delta": current_strava_users - previous_snapshot.strava_users if previous_snapshot else 0,
-            "cgm_delta": current_cgm_users - previous_snapshot.cgm_users if previous_snapshot else 0,
-            "dexcom_delta": current_dexcom_users - (previous_snapshot.dexcom_users or 0) if previous_snapshot else 0,
-        }
-        enrichment_dashboard = _collect_enrichment_admin_rows(db)
-        usage_since = dt.datetime.utcnow() - dt.timedelta(days=30)
         course_plan_usage = {
-            "total": db.query(CoursePlanDownload.id).count(),
-            "last_30_days": db.query(CoursePlanDownload.id).filter(CoursePlanDownload.downloaded_at >= usage_since).count(),
-            "unique_users": db.query(func.count(func.distinct(CoursePlanDownload.user_id))).scalar() or 0,
+            "total": db.query(CoursePlanDownload.id).count() if view == "plans" else 0,
+            "period_downloads": period_downloads.count() if view in {"overview", "plans"} else 0,
+            "unique_users": (period_downloads.with_entities(func.count(func.distinct(CoursePlanDownload.user_id))).scalar() or 0) if view == "plans" else 0,
         }
         dexcom_purchase_clicks = {
             "total": db.query(PurchaseClickEvent.id)
@@ -4756,16 +4930,16 @@ def ui_home(request: Request):
             "unique_users": db.query(func.count(func.distinct(PurchaseClickEvent.user_id)))
             .filter(PurchaseClickEvent.product_key == "dexcom-one-plus")
             .scalar() or 0,
-        }
-        course_plan_total_pages = max(1, math.ceil(course_plan_usage["total"] / plan_page_size))
+        } if view == "plans" else {}
+        course_plan_total_pages = max(1, math.ceil(course_plan_usage["period_downloads"] / plan_page_size))
         plan_page = min(plan_page, course_plan_total_pages)
         course_plan_downloads = (
-            db.query(CoursePlanDownload)
+            period_downloads
             .order_by(CoursePlanDownload.downloaded_at.desc(), CoursePlanDownload.id.desc())
             .offset((plan_page - 1) * plan_page_size)
             .limit(plan_page_size)
             .all()
-        )
+        ) if view == "plans" else []
         course_plan_pagination = {
             "page": plan_page,
             "total_pages": course_plan_total_pages,
@@ -4774,11 +4948,8 @@ def ui_home(request: Request):
             "prev_url": _build_url_with_query(request, plan_page=plan_page - 1) if plan_page > 1 else None,
             "next_url": _build_url_with_query(request, plan_page=plan_page + 1) if plan_page < course_plan_total_pages else None,
         }
-        signup_start = dt.datetime.utcnow().date() - dt.timedelta(days=29)
-        trend_start_at = dt.datetime.combine(signup_start, dt.time.min)
-
         def _daily_count_trend(rows, *, unique_users: bool = False):
-            counts = {signup_start + dt.timedelta(days=offset): set() if unique_users else 0 for offset in range(30)}
+            counts = {signup_start + dt.timedelta(days=offset): set() if unique_users else 0 for offset in range(days)}
             for row in rows:
                 occurred_at = row[0]
                 if not occurred_at or occurred_at.date() not in counts:
@@ -4792,24 +4963,24 @@ def ui_home(request: Request):
                 for day, count in counts.items()
             ]
 
-        signup_trend = _daily_count_trend(
-            db.query(User.created_at).filter(User.created_at >= trend_start_at).all()
-        )
-        signup_trend_max = max((point["count"] for point in signup_trend), default=1) or 1
-        plan_download_trend = _daily_count_trend(
-            db.query(CoursePlanDownload.downloaded_at, CoursePlanDownload.user_id)
-            .filter(CoursePlanDownload.downloaded_at >= trend_start_at)
-            .all(),
-            unique_users=True,
-        )
-        plan_download_trend_max = max((point["count"] for point in plan_download_trend), default=1) or 1
-        login_trend = _daily_count_trend(
-            db.query(UserLoginEvent.logged_at, UserLoginEvent.user_id)
-            .filter(UserLoginEvent.logged_at >= trend_start_at)
-            .all(),
-            unique_users=True,
-        )
-        login_trend_max = max((point["count"] for point in login_trend), default=1) or 1
+        usage_totals = {}
+        usage_trend = []
+        if view == "overview":
+            signups = db.query(User.created_at).filter(User.created_at >= trend_start_at, User.created_at < trend_end_at)
+            logins = db.query(UserLoginEvent.logged_at, UserLoginEvent.user_id).filter(
+                UserLoginEvent.logged_at >= trend_start_at, UserLoginEvent.logged_at < trend_end_at,
+            )
+            usage_totals = {
+                "signup": signups.count(),
+                "login": logins.with_entities(func.count(func.distinct(UserLoginEvent.user_id))).scalar() or 0,
+                "plans": course_plan_usage["period_downloads"],
+            }
+            if chart_metric == "signup":
+                usage_trend = _daily_count_trend(signups.all())
+            elif chart_metric == "login":
+                usage_trend = _daily_count_trend(logins.all(), unique_users=True)
+            else:
+                usage_trend = _daily_count_trend(period_downloads.with_entities(CoursePlanDownload.downloaded_at).all())
 
         total_filtered_users = len(filtered_users)
         user_total_pages = max(1, math.ceil(total_filtered_users / user_page_size))
@@ -4857,7 +5028,7 @@ def ui_home(request: Request):
             .offset(activity_offset)
             .limit(activity_page_size + 1)
             .all()
-        )
+        ) if view == "sync" else []
 
         visible_recent_activities = recent_activities_rows[:activity_page_size]
 
@@ -4873,7 +5044,6 @@ def ui_home(request: Request):
                 "duration_str": _format_duration(act.elapsed_time) if act.elapsed_time else None,
                 "sport": act.sport or act.activity_type or "—",
                 "dplus": int(round(act.total_elevation_gain)) if act.total_elevation_gain is not None else None,
-                "summary_block": normalize_summary_block_layout(act.glucose_summary_block or ""),
             })
 
         activity_has_prev = activity_page > 1
@@ -4899,6 +5069,29 @@ def ui_home(request: Request):
         "home.html",
         {
             "request": request,
+            "admin_view": view,
+            "admin_days": days,
+            "chart_metric": chart_metric,
+            "usage_totals": usage_totals,
+            "usage_trend": usage_trend,
+            "usage_trend_max": max((point["count"] for point in usage_trend), default=0) or 1,
+            "integration_points": [
+                {"index": (row.snapshot_date - signup_start).days, "label": row.snapshot_date.strftime("%d/%m"),
+                 "strava": row.strava_users, "cgm": row.cgm_users} for row in connection_snapshots
+            ],
+            "integration_max": max((max(row.strava_users, row.cgm_users) for row in connection_snapshots), default=0) or 1,
+            "integration_start": signup_start.strftime("%d/%m"),
+            "integration_end": today.strftime("%d/%m"),
+            "search": search,
+            "cgm_filter": cgm_filter,
+            "job_status": job_status,
+            "job_days": job_days,
+            "job_user_id": job_user_id,
+            "email_recipient_count": sum(bool(row["email"]) for row in filtered_users),
+            "admin_email_csrf": request.session.get("admin_email_csrf"),
+            "admin_settings_csrf": request.session.get("admin_settings_csrf"),
+            "admin_users": admin_users,
+            "configured_admin_user_id": current_admin_user_id,
             "users": ui_users,
             "recent_activities": recent_activities,
             "current_user_id": _get_session_user_id(request),
@@ -4919,20 +5112,50 @@ def ui_home(request: Request):
             "dexcom_purchase_clicks": dexcom_purchase_clicks,
             "course_plan_downloads": course_plan_downloads,
             "course_plan_pagination": course_plan_pagination,
-            "signup_trend": signup_trend,
-            "signup_trend_max": signup_trend_max,
-            "plan_download_trend": plan_download_trend,
-            "plan_download_trend_max": plan_download_trend_max,
-            "login_trend": login_trend,
-            "login_trend_max": login_trend_max,
-            "strava_connection_trend": strava_connection_trend,
-            "strava_connection_trend_max": strava_connection_trend_max,
-            "cgm_connection_trend": cgm_connection_trend,
-            "cgm_connection_trend_max": cgm_connection_trend_max,
-            "dexcom_connection_trend": dexcom_connection_trend,
-            "dexcom_connection_trend_max": dexcom_connection_trend_max,
             "connection_counts": connection_counts,
         },
+    )
+
+
+@app.post("/admin/settings/administrator")
+def admin_update_administrator(
+    request: Request,
+    admin_user_id: int = Form(...),
+    csrf_token: str = Form(""),
+):
+    guard = _guard_admin(request)
+    if guard:
+        return guard
+    expected_token = request.session.get("admin_settings_csrf", "")
+    if not expected_token or not secrets.compare_digest(expected_token, csrf_token):
+        raise HTTPException(status_code=403, detail="Session expirée : recharge la page et réessaie.")
+
+    db = SessionLocal()
+    try:
+        selected_user = db.get(User, admin_user_id)
+        if selected_user is None:
+            raise HTTPException(status_code=404, detail="Utilisateur introuvable.")
+        selected_email = selected_user.email
+        setting = db.get(ApplicationSetting, ADMIN_USER_SETTING_KEY)
+        if setting is None:
+            setting = ApplicationSetting(key=ADMIN_USER_SETTING_KEY, value=str(admin_user_id))
+            db.add(setting)
+        else:
+            setting.value = str(admin_user_id)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+    if _get_session_user_id(request) != admin_user_id:
+        request.session.clear()
+        return RedirectResponse(url="/ui/login?admin_transfer=1", status_code=303)
+    return RedirectResponse(
+        url="/ui?view=settings&admin_status=ok&admin_msg="
+        + quote_plus(f"{selected_email} est maintenant administrateur."),
+        status_code=303,
     )
 
 
@@ -4946,13 +5169,13 @@ def admin_run_enrichment_jobs(request: Request):
         processed = asyncio.run(process_pending_enrichment_jobs_once())
     except Exception as exc:
         return RedirectResponse(
-            url="/ui?admin_status=error&admin_msg="
+            url="/ui?view=sync&admin_status=error&admin_msg="
             + quote_plus(f"Erreur lors de l'exécution de la file: {exc}"),
             status_code=303,
         )
 
     return RedirectResponse(
-        url="/ui?admin_status=ok&admin_msg="
+        url="/ui?view=sync&admin_status=ok&admin_msg="
         + quote_plus(f"{processed} job(s) d'enrichissement traité(s)."),
         status_code=303,
     )
@@ -4966,19 +5189,28 @@ def admin_course_plan_downloads(request: Request):
 
     page_size = 50
     page = _safe_positive_int(request.query_params.get("page"), 1)
+    user_search = request.query_params.get("user", "").strip()
+    course_search = request.query_params.get("course", "").strip()
     db = SessionLocal()
     try:
-        total = db.query(CoursePlanDownload.id).count()
+        query = db.query(CoursePlanDownload)
+        if user_search:
+            user_id = _safe_positive_int(user_search.removeprefix("#"), 0)
+            query = query.filter(CoursePlanDownload.user_id == user_id if user_id else
+                                 func.lower(CoursePlanDownload.user_email).contains(user_search.lower(), autoescape=True))
+        if course_search:
+            query = query.filter(func.lower(CoursePlanDownload.course_name).contains(course_search.lower(), autoescape=True))
+        total = query.count()
         total_pages = max(1, math.ceil(total / page_size))
         page = min(page, total_pages)
         downloads = (
-            db.query(CoursePlanDownload)
+            query
             .order_by(CoursePlanDownload.downloaded_at.desc(), CoursePlanDownload.id.desc())
             .offset((page - 1) * page_size)
             .limit(page_size)
             .all()
         )
-        unique_users = db.query(func.count(func.distinct(CoursePlanDownload.user_id))).scalar() or 0
+        unique_users = query.with_entities(func.count(func.distinct(CoursePlanDownload.user_id))).scalar() or 0
     finally:
         db.close()
 
@@ -4991,6 +5223,10 @@ def admin_course_plan_downloads(request: Request):
             "unique_users": unique_users,
             "page": page,
             "total_pages": total_pages,
+            "user_search": user_search,
+            "course_search": course_search,
+            "prev_url": _build_url_with_query(request, page=page - 1) if page > 1 else None,
+            "next_url": _build_url_with_query(request, page=page + 1) if page < total_pages else None,
         },
     )
 
@@ -5006,7 +5242,7 @@ def admin_retry_enrichment_job(request: Request, job_id: int):
         job = db.query(ActivityEnrichmentJob).filter(ActivityEnrichmentJob.id == int(job_id)).one_or_none()
         if job is None:
             return RedirectResponse(
-                url="/ui?admin_status=error&admin_msg="
+                url="/ui?view=sync&admin_status=error&admin_msg="
                 + quote_plus(f"Job #{job_id} introuvable."),
                 status_code=303,
             )
@@ -5027,7 +5263,7 @@ def admin_retry_enrichment_job(request: Request, job_id: int):
         result = asyncio.run(_process_enrichment_job(int(job_id), trigger_source="admin_retry"))
     except Exception as exc:
         return RedirectResponse(
-            url="/ui?admin_status=error&admin_msg="
+            url="/ui?view=sync&admin_status=error&admin_msg="
             + quote_plus(f"Retry du job #{job_id} échoué: {exc}"),
             status_code=303,
         )
@@ -5035,7 +5271,7 @@ def admin_retry_enrichment_job(request: Request, job_id: int):
     status = result.get("status") or "unknown"
     reason = result.get("reason") or "ok"
     return RedirectResponse(
-        url="/ui?admin_status=ok&admin_msg="
+        url="/ui?view=sync&admin_status=ok&admin_msg="
         + quote_plus(f"Job #{job_id} relancé ({status}, reason={reason})."),
         status_code=303,
     )
@@ -5050,62 +5286,49 @@ def admin_send_email(
     libre_filter: str = Form("all"),
     dexcom_filter: str = Form("all"),
     carelink_filter: str = Form("all"),
+    nightscout_filter: str = Form("all"),
+    cgm_filter: str = Form("all"),
+    q: str = Form(""),
+    expected_count: int = Form(...),
+    csrf_token: str = Form(""),
 ):
     guard = _guard_admin(request)
     if guard:
         return guard
+    expected_token = request.session.get("admin_email_csrf")
+    if not expected_token or not secrets.compare_digest(expected_token.encode(), csrf_token.encode()):
+        raise HTTPException(status_code=403, detail="Recharge la liste avant de procéder à l’envoi.")
 
     subject = (subject or "").strip()
     body = (body or "").strip()
-    strava_filter = _normalize_connection_filter(strava_filter)
-    libre_filter = _normalize_connection_filter(libre_filter)
-    dexcom_filter = _normalize_connection_filter(dexcom_filter)
-    carelink_filter = _normalize_connection_filter(carelink_filter)
+    filters = {name: _normalize_connection_filter(value) for name, value in {
+        "strava_filter": strava_filter, "libre_filter": libre_filter, "dexcom_filter": dexcom_filter,
+        "carelink_filter": carelink_filter, "nightscout_filter": nightscout_filter, "cgm_filter": cgm_filter,
+    }.items()}
 
-    if not subject or not body:
+    def back(status: str, message: str):
         return RedirectResponse(
-            url=(
-                f"/ui?strava_filter={strava_filter}&libre_filter={libre_filter}&dexcom_filter={dexcom_filter}"
-                f"&carelink_filter={carelink_filter}"
-                "&admin_status=error&admin_msg="
-                + quote_plus("Sujet et contenu de l'email requis.")
-            ),
+            "/ui?" + urlencode({"view": "users", **filters, "q": q, "admin_status": status, "admin_msg": message}),
             status_code=303,
         )
+
+    if not subject or not body:
+        return back("error", "Sujet et contenu de l’email requis.")
 
     db = SessionLocal()
     try:
-        rows = _collect_admin_user_rows(
-            db,
-            strava_filter=strava_filter,
-            libre_filter=libre_filter,
-            dexcom_filter=dexcom_filter,
-            carelink_filter=carelink_filter,
-        )
+        rows = _collect_admin_user_rows(db, search=q, **filters)
         recipients = [row["email"] for row in rows if row.get("email")]
+        if not recipients or len(recipients) != expected_count:
+            return back("warn", "Aucun envoi : vérifie de nouveau le nombre de destinataires.")
         sent_count = _send_plain_email(recipients=recipients, subject=subject, body=body)
-    except Exception as exc:  # noqa: BLE001
-        return RedirectResponse(
-            url=(
-                f"/ui?strava_filter={strava_filter}&libre_filter={libre_filter}&dexcom_filter={dexcom_filter}"
-                f"&carelink_filter={carelink_filter}"
-                "&admin_status=error&admin_msg="
-                + quote_plus(f"Envoi impossible : {exc}")
-            ),
-            status_code=303,
-        )
+    except Exception:
+        logger.exception("Échec de l’envoi groupé administrateur")
+        return back("error", "L’envoi n’a pas pu être confirmé. Vérifie les journaux avant de réessayer.")
     finally:
         db.close()
 
-    return RedirectResponse(
-        url=(
-            f"/ui?strava_filter={strava_filter}&libre_filter={libre_filter}&dexcom_filter={dexcom_filter}"
-            f"&carelink_filter={carelink_filter}"
-            "&admin_status=ok&admin_msg="
-            + quote_plus(f"Email envoyé à {sent_count} utilisateur(s).")
-        ),
-        status_code=303,
-    )
+    return back("ok", f"Email envoyé à {sent_count} utilisateur(s).")
 
 
 @app.post("/admin/users/{user_id}/plan-credits")
@@ -5241,7 +5464,7 @@ async def admin_bulk_delete_users(request: Request):
 @app.get("/admin/glucose-dashboard", response_class=HTMLResponse)
 def admin_glucose_dashboard(request: Request):
     session_user_id = _get_session_user_id(request)
-    if session_user_id != 1:
+    if session_user_id != _get_admin_user_id():
         raise HTTPException(status_code=403, detail="Forbidden")
 
     now = dt.datetime.utcnow()
@@ -6408,6 +6631,1718 @@ def course_3d_demo(request: Request, course_id: str | None = Query(default=None)
     )
 
 
+@app.get("/ui/train-rando", response_class=HTMLResponse)
+def train_rando_page(request: Request):
+    guard = _guard_user_route(request)
+    if guard:
+        return guard
+    return templates.TemplateResponse("train_rando.html", {"request": request})
+
+
+def _require_gps_studio_user(request: Request) -> None:
+    """All Studio endpoints, including rendering helpers, belong to account 1."""
+    if _get_session_user_id(request) != 1:
+        raise HTTPException(status_code=403, detail="GPS 3D Studio est réservé à l’utilisateur 1.")
+
+
+@app.get("/ui/gps-3d-studio", dependencies=[Depends(_require_gps_studio_user)], response_class=HTMLResponse)
+def gps_3d_studio(request: Request):
+    """Editeur local de présentations GPS synchronisées sur une timeline."""
+    guard = _guard_user_route(request)
+    if guard:
+        return guard
+    # Relire le fichier local permet au studio de prendre en compte une clé
+    # ajoutée pendant un lancement en mode développement.
+    local_google_key = str(dotenv_values(".env").get("GOOGLE_MAPS_API_KEY") or "").strip()
+    return templates.TemplateResponse(
+        "gps_3d_studio.html",
+        {
+            "request": request,
+            "google_maps_api_key": local_google_key or settings.GOOGLE_MAPS_API_KEY or "",
+            "browser_render_job_id": "",
+        },
+    )
+
+
+@app.get("/ui/gps-3d-studio/visuels", dependencies=[Depends(_require_gps_studio_user)], response_class=HTMLResponse)
+def gps_3d_visual_studio(request: Request):
+    guard = _guard_user_route(request)
+    if guard:
+        return guard
+    local_google_key = str(dotenv_values(".env").get("GOOGLE_MAPS_API_KEY") or "").strip()
+    return templates.TemplateResponse(
+        "gps_3d_visual_studio.html",
+        {"request": request, "google_maps_api_key": local_google_key or settings.GOOGLE_MAPS_API_KEY or ""},
+    )
+
+
+@app.get(
+    "/ui/gps-3d-studio-organizer",
+    response_class=HTMLResponse,
+)
+def gps_3d_studio_organizer(request: Request):
+    """Aperçu 3D simplifié d’un parcours destiné aux organisateurs."""
+    can_use_workshop = _get_session_user_id(request) == 1
+    local_google_key = str(dotenv_values(".env").get("GOOGLE_MAPS_API_KEY") or "").strip() if can_use_workshop else ""
+    response = templates.TemplateResponse(
+        "gps_3d_organizer.html",
+        {
+            "request": request,
+            "google_maps_api_key": (local_google_key or settings.GOOGLE_MAPS_API_KEY or "") if can_use_workshop else "",
+            "organizer_can_render": can_use_workshop,
+            "turnstile_site_key": settings.TURNSTILE_SITE_KEY if settings.TURNSTILE_SECRET_KEY else "",
+        },
+    )
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+@app.get(
+    "/ui/gps-3d-studio-organizer/render",
+    dependencies=[Depends(_require_gps_studio_user)],
+    response_class=HTMLResponse,
+)
+def gps_3d_studio_organizer_render_admin(request: Request):
+    """Page administrateur : recharge les deux JSON d’un organisateur et lance le rendu vidéo."""
+    guard = _guard_user_route(request)
+    if guard:
+        return guard
+    local_google_key = str(dotenv_values(".env").get("GOOGLE_MAPS_API_KEY") or "").strip()
+    return templates.TemplateResponse(
+        "gps_3d_organizer.html",
+        {
+            "request": request,
+            "google_maps_api_key": local_google_key or settings.GOOGLE_MAPS_API_KEY or "",
+            "organizer_admin": True,
+        },
+    )
+
+
+GPS_ORGANIZER_MAX_BODY_BYTES = 40 * 1024 * 1024
+GPS_ORGANIZER_ATTACHMENT_GZIP_BYTES = 5 * 1024 * 1024
+GPS_ORGANIZER_EXPORT_DIR = os.path.join("exports", "gps-3d-organizer")
+
+
+def _gps_organizer_admin_email() -> str:
+    for value in (
+        settings.GPS_ORGANIZER_ADMIN_EMAIL,
+        settings.PLAN_ADMIN_EMAIL,
+        settings.SUPPORT_EMAIL,
+        settings.SMTP_FROM_EMAIL,
+        settings.SMTP_USER,
+    ):
+        if value and value.strip():
+            return value.strip()
+    return ""
+
+
+def _send_email_with_attachments(
+    *, to_email: str, subject: str, body: str, attachments: list[tuple[str, bytes, str, str]],
+    reply_to: str | None = None,
+) -> None:
+    """attachments: (filename, content, maintype, subtype)."""
+    if not settings.SMTP_HOST or not settings.SMTP_PORT:
+        raise RuntimeError("SMTP settings missing (host/port).")
+    if not settings.SMTP_USER or not settings.SMTP_PASS:
+        raise RuntimeError("SMTP settings missing (user/pass).")
+    from_name = settings.SMTP_FROM_NAME or "Running Data Plan"
+    from_email = settings.SMTP_FROM_EMAIL or settings.SMTP_USER
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = f"{from_name} <{from_email}>"
+    msg["To"] = to_email
+    if reply_to:
+        msg["Reply-To"] = reply_to
+    msg.set_content(body)
+    for filename, content, maintype, subtype in attachments:
+        msg.add_attachment(content, maintype=maintype, subtype=subtype, filename=filename)
+    port = int(settings.SMTP_PORT)
+    try:
+        _deliver_smtp_message(msg, port)
+    except OSError:
+        # Some networks block STARTTLS on 587 but allow implicit TLS on 465.
+        if port == 465:
+            raise
+        logger.warning("[SMTP] port %s injoignable, nouvel essai en SSL sur 465", port)
+        _deliver_smtp_message(msg, 465)
+
+
+def _deliver_smtp_message(msg: EmailMessage, port: int) -> None:
+    if port == 465:
+        server = smtplib.SMTP_SSL(settings.SMTP_HOST, port, timeout=20)
+    else:
+        server = smtplib.SMTP(settings.SMTP_HOST, port, timeout=20)
+    with server:
+        if port != 465:
+            server.starttls()
+        server.login(settings.SMTP_USER, settings.SMTP_PASS)
+        server.send_message(msg)
+
+
+def _gps_organizer_json_attachment(filename: str, payload: dict) -> tuple[str, bytes, str, str]:
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(raw) > GPS_ORGANIZER_ATTACHMENT_GZIP_BYTES:
+        import gzip
+        return f"{filename}.gz", gzip.compress(raw, compresslevel=9), "application", "gzip"
+    return filename, raw, "application", "json"
+
+
+GPS_ORGANIZER_REQUIRED_FIELDS = (
+    ("contact", "firstName", "le prénom"),
+    ("contact", "lastName", "le nom"),
+    ("contact", "email", "l’e-mail"),
+    ("contact", "phone", "le téléphone"),
+    ("event", "raceName", "le nom de la course"),
+)
+
+
+def _gps_organizer_field(settings_payload: dict, group: str, key: str) -> str:
+    value = (settings_payload.get(group) or {}).get(key)
+    return str(value).strip() if value is not None else ""
+
+
+def _gps_organizer_contact_error(settings_payload: dict) -> str | None:
+    missing = [label for group, key, label in GPS_ORGANIZER_REQUIRED_FIELDS
+               if not _gps_organizer_field(settings_payload, group, key)]
+    if missing:
+        return f"Complétez {', '.join(missing)}."
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", _gps_organizer_field(settings_payload, "contact", "email")):
+        return "Indiquez une adresse e-mail de contact valide."
+    phone = _gps_organizer_field(settings_payload, "contact", "phone")
+    digits = re.sub(r"\D", "", phone)
+    if not re.fullmatch(r"\+?[0-9 .()-]+", phone) or not 10 <= len(digits) <= 15:
+        return "Indiquez un numéro de téléphone valide."
+    return None
+
+
+@app.post(
+    "/ui/gps-3d-studio-organizer/quote",
+    response_class=JSONResponse,
+)
+async def gps_3d_studio_organizer_quote(
+    request: Request,
+    name: str = Form(""), email: str = Form(""), race: str = Form(""), message: str = Form(""),
+    captcha: str = Form("", alias="cf-turnstile-response"),
+):
+    name = re.sub(r"\s+", " ", name.strip())
+    email = email.strip()
+    race = re.sub(r"\s+", " ", race.strip())
+    message = message.strip()
+    if (
+        not name or len(name) > 120 or len(email) > 160
+        or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email)
+        or not race or len(race) > 160 or not message or len(message) > 3000
+    ):
+        return JSONResponse({"detail": "Vérifiez les champs de votre demande et votre adresse e-mail."}, status_code=400)
+    if not settings.TURNSTILE_SITE_KEY or not settings.TURNSTILE_SECRET_KEY:
+        logger.error("[GPS ORGANIZER] CAPTCHA non configuré")
+        return JSONResponse({"detail": "Le formulaire est temporairement indisponible : protection anti-robot non configurée."}, status_code=503)
+    if not captcha or len(captcha) > 2048:
+        return JSONResponse({"detail": "Validez la vérification anti-robot avant l’envoi."}, status_code=400)
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            verification = await client.post(
+                "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+                data={"secret": settings.TURNSTILE_SECRET_KEY, "response": captcha},
+            )
+            verification.raise_for_status()
+            verified = verification.json()
+        if not isinstance(verified, dict):
+            raise ValueError("Invalid Turnstile response")
+    except (httpx.HTTPError, ValueError):
+        logger.warning("[GPS ORGANIZER] vérification CAPTCHA indisponible")
+        return JSONResponse({"detail": "Vérification anti-robot indisponible. Réessayez plus tard."}, status_code=503)
+    expected_hostname = urlsplit(settings.APP_BASE_URL or "").hostname or request.url.hostname
+    if (
+        verified.get("success") is not True
+        or verified.get("action") != "organizer_quote"
+        or verified.get("hostname") != expected_hostname
+    ):
+        return JSONResponse({"detail": "Vérification anti-robot refusée ou expirée. Recommencez."}, status_code=400)
+    admin_email = _gps_organizer_admin_email()
+    if not admin_email:
+        logger.error("[GPS ORGANIZER] aucune adresse administrateur configurée pour les devis")
+        return JSONResponse({"detail": "L’envoi n’est pas configuré sur le serveur."}, status_code=503)
+    try:
+        await asyncio.to_thread(
+            _send_email_with_attachments,
+            to_email=admin_email,
+            subject="[Parcours 3D] Demande de devis",
+            body=f"Nom : {name}\nE-mail : {email}\nCourse ou événement : {race}\n\nProjet :\n{message}\n",
+            attachments=[],
+            reply_to=email,
+        )
+    except (OSError, smtplib.SMTPException, RuntimeError):
+        logger.exception("[GPS ORGANIZER] envoi de la demande de devis impossible")
+        return JSONResponse({"detail": "L’envoi a échoué. Réessayez plus tard."}, status_code=502)
+    return JSONResponse({"sent": True})
+
+
+def _gps_organizer_slug(value: str, limit: int) -> str:
+    import unicodedata
+    ascii_text = unicodedata.normalize("NFKD", value or "").encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"[^a-z0-9]+", "-", ascii_text.lower()).strip("-")[:limit].strip("-")
+
+
+def _gps_organizer_file_stem(settings_payload: dict, submission_id: str) -> str:
+    parts = [
+        _gps_organizer_slug(_gps_organizer_field(settings_payload, "event", "raceName"), 40),
+        _gps_organizer_slug(_gps_organizer_field(settings_payload, "contact", "lastName"), 24),
+        _gps_organizer_slug(_gps_organizer_field(settings_payload, "contact", "firstName"), 20),
+        submission_id,
+    ]
+    return "-".join(part for part in parts if part)
+
+
+def _gps_organizer_french_date(value: str) -> str:
+    try:
+        return datetime.strptime(value, "%Y-%m-%d").strftime("%d/%m/%Y")
+    except (TypeError, ValueError):
+        return value or ""
+
+
+def _gps_organizer_summary(settings_payload: dict, submission_id: str, *, part: str = "") -> str:
+    field = lambda group, key: _gps_organizer_field(settings_payload, group, key)  # noqa: E731
+    person = " ".join(filter(None, (field("contact", "firstName"), field("contact", "lastName")))) \
+        or field("contact", "name") or "-"
+    race_date = _gps_organizer_french_date(field("event", "raceDate"))
+    start_time = field("event", "startTime")
+    when = " à ".join(filter(None, (race_date, start_time))) or "non précisée"
+    submitted = str(settings_payload.get("submittedAt") or "")
+    try:
+        submitted = datetime.strptime(submitted, "%Y-%m-%dT%H:%M:%SZ").strftime("%d/%m/%Y à %H:%M UTC")
+    except ValueError:
+        pass
+    title = settings_payload.get("title") or {}
+    lines = [
+        "Nouveau parcours validé sur la page organisateur GPS 3D.",
+    ]
+    if part:
+        lines.append(part)
+    lines += [
+        "",
+        "ORGANISATEUR",
+        f"  Nom              : {person}",
+        f"  E-mail           : {field('contact', 'email') or '-'}",
+        f"  Téléphone        : {field('contact', 'phone') or '-'}",
+        "",
+        "COURSE",
+        f"  Nom de la course : {field('event', 'raceName') or '-'}",
+        f"  Événement        : {field('event', 'eventName') or '-'}",
+        f"  Date et départ   : {when}",
+        f"  Diffusion prévue : {_gps_organizer_french_date(field('event', 'publishDate')) or 'non précisée'}",
+        "",
+        "VIDÉO",
+        f"  Sport            : {settings_payload.get('sport') or 'non précisé'}",
+        f"  Titre affiché    : {(title.get('text') or '-') if title.get('enabled', True) else 'aucun'}",
+        f"  Sous-titre       : {(title.get('subtitle') or '-') if title.get('enabled', True) else 'aucun'}",
+        f"  Durée            : {(settings_payload.get('video') or {}).get('durationSec', '?')} s",
+    ]
+    for segment in settings_payload.get("segments") or []:
+        displayed = segment.get("displayed") or {}
+        km = segment.get("kilometerMarkers") or {}
+        markers = f", bornes tous les {km.get('intervalKm')} km" if km.get("enabled") else ""
+        lines.append(
+            f"  · {segment.get('label') or segment.get('sport') or 'Trace'} : "
+            f"{displayed.get('distanceKm', '?')} km, {displayed.get('gainM', '?')} m D+{markers}"
+        )
+    if field("contact", "message"):
+        lines += ["", "MESSAGE", field("contact", "message")]
+    lines += [
+        "",
+        f"Référence : {submission_id}" + (f" · envoyé le {submitted}" if submitted else ""),
+        "Répondre à cet e-mail écrit directement à l’organisateur.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+@app.post(
+    "/ui/gps-3d-studio-organizer/submit",
+    dependencies=[Depends(_require_gps_studio_user)],
+    response_class=JSONResponse,
+)
+async def gps_3d_studio_organizer_submit(request: Request):
+    """Envoie à l'administrateur le paramétrage et les traces d'un parcours organisateur.
+
+    Deux e-mails distincts : si les traces sont trop lourdes pour la messagerie,
+    le paramétrage arrive quand même. Une copie est conservée sur le serveur.
+    """
+    body = await request.body()
+    if len(body) > GPS_ORGANIZER_MAX_BODY_BYTES:
+        return JSONResponse({"detail": "Les traces envoyées sont trop volumineuses."}, status_code=413)
+    try:
+        payload = json.loads(body or b"{}")
+    except ValueError:
+        return JSONResponse({"detail": "Données invalides."}, status_code=400)
+    settings_payload = payload.get("settings") if isinstance(payload, dict) else None
+    route_payload = payload.get("route") if isinstance(payload, dict) else None
+    if not isinstance(settings_payload, dict) or not isinstance(route_payload, dict):
+        return JSONResponse({"detail": "Paramétrage ou traces manquants."}, status_code=400)
+    segments = route_payload.get("segments")
+    if not isinstance(segments, list) or not segments or not all(
+        isinstance(segment, dict) and isinstance(segment.get("points"), list) and len(segment["points"]) >= 2
+        for segment in segments
+    ):
+        return JSONResponse({"detail": "Les traces GPX sont incomplètes."}, status_code=400)
+    contact_error = _gps_organizer_contact_error(settings_payload)
+    if contact_error:
+        return JSONResponse({"detail": contact_error}, status_code=400)
+    contact_email = _gps_organizer_field(settings_payload, "contact", "email")
+    admin_email = _gps_organizer_admin_email()
+    if not admin_email:
+        logger.error("[GPS ORGANIZER] aucune adresse administrateur configurée")
+        return JSONResponse({"detail": "L’envoi n’est pas configuré sur le serveur."}, status_code=503)
+
+    submission_id = f"{datetime.utcnow():%Y%m%d-%H%M%S}-{secrets.token_hex(3)}"
+    meta = {
+        "submissionId": submission_id,
+        "submittedAt": datetime.utcnow().replace(microsecond=0).isoformat() + "Z",
+        "submittedByUserId": _get_session_user_id(request),
+    }
+    settings_payload = {**settings_payload, **meta}
+    route_payload = {**route_payload, **meta}
+    file_stem = _gps_organizer_file_stem(settings_payload, submission_id)
+    settings_name = f"parametrage-{file_stem}.json"
+    route_name = f"parcours-{file_stem}.json"
+
+    def save_copy() -> None:
+        try:
+            folder = os.path.join(GPS_ORGANIZER_EXPORT_DIR, submission_id)
+            os.makedirs(folder, exist_ok=True)
+            for name, content in ((settings_name, settings_payload), (route_name, route_payload)):
+                with open(os.path.join(folder, name), "w", encoding="utf-8") as handle:
+                    json.dump(content, handle, ensure_ascii=False)
+        except OSError:
+            logger.exception("[GPS ORGANIZER] copie locale impossible pour %s", submission_id)
+
+    await asyncio.to_thread(save_copy)
+    person = " ".join(filter(None, (
+        _gps_organizer_field(settings_payload, "contact", "firstName"),
+        _gps_organizer_field(settings_payload, "contact", "lastName"),
+    )))
+    race_date = _gps_organizer_french_date(_gps_organizer_field(settings_payload, "event", "raceDate"))
+    subject_tail = " · ".join(filter(None, (
+        _gps_organizer_field(settings_payload, "event", "raceName"), person, race_date, submission_id,
+    )))
+    try:
+        await asyncio.to_thread(
+            _send_email_with_attachments,
+            to_email=admin_email,
+            subject=f"[Parcours 3D] 1/2 Paramétrage · {subject_tail}",
+            body=_gps_organizer_summary(
+                settings_payload, submission_id,
+                part=f"E-mail 1/2 : paramétrage ({settings_name}). Les traces GPX ({route_name}) suivent dans l’e-mail 2/2.",
+            ),
+            attachments=[_gps_organizer_json_attachment(settings_name, settings_payload)],
+            reply_to=contact_email,
+        )
+    except Exception:
+        logger.exception("[GPS ORGANIZER] envoi du paramétrage impossible pour %s", submission_id)
+        return JSONResponse({"detail": "L’e-mail n’a pas pu être envoyé. Réessayez plus tard."}, status_code=502)
+    route_sent = True
+    try:
+        await asyncio.to_thread(
+            _send_email_with_attachments,
+            to_email=admin_email,
+            subject=f"[Parcours 3D] 2/2 Traces GPX · {subject_tail}",
+            body=_gps_organizer_summary(
+                settings_payload, submission_id,
+                part=f"E-mail 2/2 : traces GPX ({route_name}), à charger avec {settings_name} reçu dans l’e-mail 1/2.",
+            ),
+            attachments=[_gps_organizer_json_attachment(route_name, route_payload)],
+            reply_to=contact_email,
+        )
+    except Exception:
+        route_sent = False
+        logger.exception("[GPS ORGANIZER] envoi des traces impossible pour %s", submission_id)
+    return JSONResponse({"submissionId": submission_id, "routeSent": route_sent})
+
+
+GPS_ORGANIZER_SUBMISSION_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")
+GPS_ORGANIZER_RENDER_DIMENSIONS = {
+    "hd": {"9:16": (1080, 1920), "16:9": (1920, 1080)},
+    "2k": {"9:16": (1440, 2560), "16:9": (2560, 1440)},
+    "4k": {"9:16": (2160, 3840), "16:9": (3840, 2160)},
+}
+
+
+def _gps_organizer_submission_file(folder: str, prefix: str, submission_id: str) -> str | None:
+    """Files are named "<prefix><race>-<organizer>-<ref>.json" (older ones "<prefix><ref>.json")."""
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return None
+    for name in names:
+        if name.startswith(prefix) and name.endswith(f"{submission_id}.json"):
+            path = os.path.join(folder, name)
+            if os.path.isfile(path):
+                return path
+    return None
+
+
+def _gps_organizer_read_submission(submission_id: str) -> dict:
+    if not GPS_ORGANIZER_SUBMISSION_ID.fullmatch(submission_id or ""):
+        raise HTTPException(status_code=400, detail="Référence d’envoi invalide.")
+    folder = os.path.join(GPS_ORGANIZER_EXPORT_DIR, submission_id)
+    result = {}
+    for key, prefix in (("settings", "parametrage-"), ("route", "parcours-")):
+        path = _gps_organizer_submission_file(folder, prefix, submission_id)
+        if not path:
+            raise HTTPException(status_code=404, detail="Envoi introuvable ou incomplet.")
+        with open(path, encoding="utf-8") as handle:
+            result[key] = json.load(handle)
+    return result
+
+
+@app.get("/ui/gps-3d-studio-organizer/submissions", dependencies=[Depends(_require_gps_studio_user)])
+async def gps_3d_studio_organizer_submissions():
+    def scan() -> list[dict]:
+        items = []
+        if not os.path.isdir(GPS_ORGANIZER_EXPORT_DIR):
+            return items
+        for entry in os.scandir(GPS_ORGANIZER_EXPORT_DIR):
+            if not entry.is_dir() or not GPS_ORGANIZER_SUBMISSION_ID.fullmatch(entry.name):
+                continue
+            path = _gps_organizer_submission_file(entry.path, "parametrage-", entry.name)
+            if not path or not _gps_organizer_submission_file(entry.path, "parcours-", entry.name):
+                continue
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    data = json.load(handle)
+            except (OSError, ValueError):
+                continue
+            items.append({
+                "submissionId": entry.name,
+                "title": (data.get("title") or {}).get("text") or "",
+                "sport": data.get("sport") or "",
+                "raceName": _gps_organizer_field(data, "event", "raceName"),
+                "raceDate": _gps_organizer_french_date(_gps_organizer_field(data, "event", "raceDate")),
+                "contact": " ".join(filter(None, (
+                    _gps_organizer_field(data, "contact", "firstName"), _gps_organizer_field(data, "contact", "lastName"),
+                ))) or _gps_organizer_field(data, "contact", "name") or _gps_organizer_field(data, "contact", "email"),
+                "submittedAt": data.get("submittedAt") or "",
+            })
+        return sorted(items, key=lambda item: item["submissionId"], reverse=True)
+
+    return {"submissions": await asyncio.to_thread(scan)}
+
+
+@app.get("/ui/gps-3d-studio-organizer/submissions/{submission_id}", dependencies=[Depends(_require_gps_studio_user)])
+async def gps_3d_studio_organizer_submission(submission_id: str):
+    return await asyncio.to_thread(_gps_organizer_read_submission, submission_id)
+
+
+@app.post("/ui/gps-3d-studio-organizer/render-jobs", dependencies=[Depends(_require_gps_studio_user)])
+async def gps_3d_studio_organizer_create_render_job(request: Request, payload: dict = Body(...)):
+    """Lance le Chrome de rendu de GPS 3D Studio sur la page organisateur rechargée."""
+    guard = _guard_user_route(request)
+    if guard:
+        return guard
+    settings_payload, route_payload = payload.get("settings"), payload.get("route")
+    if not isinstance(settings_payload, dict) or settings_payload.get("schema") != "gps-3d-organizer/settings":
+        raise HTTPException(status_code=400, detail="Fichier de paramétrage invalide.")
+    if not isinstance(route_payload, dict) or route_payload.get("schema") != "gps-3d-organizer/route":
+        raise HTTPException(status_code=400, detail="Fichier de parcours invalide.")
+    aspect_ratio = payload.get("aspect_ratio")
+    resolution = str(payload.get("resolution") or "").lower()
+    quality_mode = payload.get("quality_mode", "quality")
+    if aspect_ratio not in {"9:16", "16:9"}:
+        raise HTTPException(status_code=400, detail="Format de rendu invalide.")
+    if resolution not in GPS_ORGANIZER_RENDER_DIMENSIONS:
+        raise HTTPException(status_code=400, detail="Résolution de rendu invalide.")
+    if quality_mode not in {"quality", "medium", "fast"}:
+        raise HTTPException(status_code=400, detail="Mode de qualité invalide.")
+    try:
+        duration = float((settings_payload.get("video") or {}).get("durationSec") or 0)
+    except (TypeError, ValueError):
+        duration = 0
+    if not 10 <= duration <= 300:
+        raise HTTPException(status_code=400, detail="Durée du film invalide (10 à 300 s).")
+    width, height = GPS_ORGANIZER_RENDER_DIMENSIONS[resolution][aspect_ratio]
+    total_frames = int(round(duration * 30))
+    parent_directory = os.path.realpath(os.path.expanduser(str(payload.get("output_directory") or "")))
+    if not parent_directory or not os.path.isdir(parent_directory) or not os.access(parent_directory, os.W_OK):
+        raise HTTPException(status_code=400, detail="Le dossier sélectionné n'est pas accessible en écriture.")
+    bytes_per_pixel = {"quality": 2.2, "medium": 0.45, "fast": 0.28}[quality_mode]
+    estimated_bytes = int(width * height * total_frames * bytes_per_pixel)
+    if shutil.disk_usage(parent_directory).free < estimated_bytes + GPS_STUDIO_DISK_RESERVE_BYTES:
+        raise HTTPException(
+            status_code=507,
+            detail=f"Espace disque insuffisant : prévoyez environ {estimated_bytes / 1024**3:.1f} Go plus 2 Go de marge.",
+        )
+    reference = str(settings_payload.get("submissionId") or "")
+    reference = reference if GPS_ORGANIZER_SUBMISSION_ID.fullmatch(reference) else "manuel"
+    folder_name = f"parcours-{reference}-{aspect_ratio.replace(':', 'x')}-{resolution}-{datetime.now():%Y%m%d-%H%M%S}"
+    output_directory = os.path.join(parent_directory, folder_name)
+    os.makedirs(output_directory, exist_ok=False)
+    project = {"settings": settings_payload, "route": route_payload}
+    with open(os.path.join(output_directory, "project.json"), "w", encoding="utf-8") as output:
+        json.dump(project, output, ensure_ascii=False)
+    job_id = uuid.uuid4().hex
+    job = {
+        "job_id": job_id,
+        "kind": "organizer",
+        "render_path": f"/ui/gps-3d-studio/organizer-render/{job_id}",
+        "status": "queued",
+        "current_frame": 0,
+        "total_frames": total_frames,
+        "width": width,
+        "height": height,
+        "aspect_ratio": aspect_ratio,
+        "resolution": resolution,
+        "quality_mode": quality_mode,
+        "image_format": "PNG" if quality_mode == "quality" else "JPEG",
+        "output_directory": output_directory,
+        "project": project,
+        "base_url": str(request.base_url).rstrip("/"),
+        "session_cookie": request.cookies.get("session", ""),
+        "cancelled": False,
+        "elapsed_ms": 0,
+        "remaining_ms": 0,
+        "average_frame_ms": 0,
+        "last_frame_ms": 0,
+    }
+    GPS_STUDIO_BROWSER_RENDER_JOBS[job_id] = job
+    asyncio.create_task(_run_gps_studio_browser_render(job_id))
+    return _gps_studio_browser_job_payload(job)
+
+
+def _gps_organizer_render_job(job_id: str) -> dict:
+    job = GPS_STUDIO_BROWSER_RENDER_JOBS.get(job_id)
+    if not job or job.get("kind") != "organizer":
+        raise HTTPException(status_code=404, detail="Rendu organisateur inconnu ou expiré.")
+    return job
+
+
+# Sous /ui/gps-3d-studio : le cookie de session du Chrome de rendu est limité à ce chemin.
+@app.get("/ui/gps-3d-studio/organizer-render/{job_id}", dependencies=[Depends(_require_gps_studio_user)], response_class=HTMLResponse)
+async def gps_3d_studio_organizer_render_page(request: Request, job_id: str):
+    _gps_organizer_render_job(job_id)
+    local_google_key = str(dotenv_values(".env").get("GOOGLE_MAPS_API_KEY") or "").strip()
+    return templates.TemplateResponse(
+        "gps_3d_organizer.html",
+        {
+            "request": request,
+            "google_maps_api_key": local_google_key or settings.GOOGLE_MAPS_API_KEY or "",
+            "organizer_render_job_id": job_id,
+        },
+    )
+
+
+@app.get("/ui/gps-3d-studio/organizer-render/{job_id}/project", dependencies=[Depends(_require_gps_studio_user)])
+async def gps_3d_studio_organizer_render_project(job_id: str):
+    job = _gps_organizer_render_job(job_id)
+    return {
+        **job["project"],
+        "width": job["width"],
+        "height": job["height"],
+        "aspect_ratio": job["aspect_ratio"],
+        "quality_mode": job["quality_mode"],
+    }
+
+
+@app.get("/ui/gps-3d-studio/weather-history", dependencies=[Depends(_require_gps_studio_user)], response_class=JSONResponse)
+async def gps_3d_studio_weather_history(
+    request: Request,
+    lat: float = Query(..., ge=-90, le=90),
+    lng: float = Query(..., ge=-180, le=180),
+    at: str = Query(..., min_length=13, max_length=16),
+    duration_hours: float = Query(336, ge=0, le=336),
+):
+    """Retourne l'heure météo historique la plus proche pour le studio vidéo."""
+    guard = _guard_user_route(request)
+    if guard:
+        return guard
+    try:
+        requested = datetime.fromisoformat(at)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Date météo invalide.") from exc
+    if requested > datetime.now() + timedelta(hours=1):
+        raise HTTPException(status_code=400, detail="Choisissez une date passée pour la météo historique.")
+    variables = (
+        "temperature_2m,precipitation,rain,snowfall,weather_code,"
+        "cloud_cover,visibility,wind_speed_10m,wind_direction_10m,is_day"
+    )
+    params = {
+        "latitude": lat,
+        "longitude": lng,
+        "start_date": requested.date().isoformat(),
+        "end_date": (requested + timedelta(hours=duration_hours + 1)).date().isoformat(),
+        "hourly": variables,
+        "daily": "sunrise,sunset",
+        "timezone": "auto",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            response = await client.get("https://archive-api.open-meteo.com/v1/archive", params=params)
+        response.raise_for_status()
+        payload = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("Open-Meteo history lookup failed: %s", exc)
+        raise HTTPException(status_code=502, detail="Le service de météo historique ne répond pas.") from exc
+    hourly = payload.get("hourly") or {}
+    times = hourly.get("time") or []
+    if not times:
+        raise HTTPException(status_code=404, detail="Aucune météo disponible pour cette date et ce lieu.")
+    index = min(
+        range(len(times)),
+        key=lambda item: abs((datetime.fromisoformat(str(times[item])) - requested).total_seconds()),
+    )
+    def hourly_value(name: str, item: int, default=0):
+        values = hourly.get(name) or []
+        value = values[item] if item < len(values) else default
+        return default if value is None else value
+    daily = payload.get("daily") or {}
+    def solar_value(name: str, item: int):
+        date = str(times[item])[:10]
+        dates = daily.get("time") or []
+        values = daily.get(name) or []
+        try:
+            day_index = dates.index(date)
+        except ValueError:
+            return ""
+        return str(values[day_index]) if day_index < len(values) and values[day_index] else ""
+    def weather_record(item: int):
+        return {
+            "displayTime": str(times[item]),
+            "temperature": float(hourly_value("temperature_2m", item)),
+            "precipitation": float(hourly_value("precipitation", item)),
+            "rain": float(hourly_value("rain", item)),
+            "snowfall": float(hourly_value("snowfall", item)),
+            "weatherCode": int(hourly_value("weather_code", item)),
+            "cloudCover": float(hourly_value("cloud_cover", item)),
+            "visibility": float(hourly_value("visibility", item)),
+            "windSpeed": float(hourly_value("wind_speed_10m", item)),
+            "windDirection": float(hourly_value("wind_direction_10m", item)),
+            "isDay": bool(hourly_value("is_day", item)),
+            "sunrise": solar_value("sunrise", item),
+            "sunset": solar_value("sunset", item),
+        }
+    end_time = requested + timedelta(hours=duration_hours + 1)
+    history = [
+        weather_record(item)
+        for item, value in enumerate(times)
+        if requested - timedelta(hours=1) <= datetime.fromisoformat(str(value)) <= end_time
+    ]
+    selected = weather_record(index)
+    return {
+        "source": "Open-Meteo Historical Weather API",
+        "latitude": float(payload.get("latitude", lat)),
+        "longitude": float(payload.get("longitude", lng)),
+        "timezone": str(payload.get("timezone") or "auto"),
+        "startDateTime": requested.isoformat(timespec="minutes"),
+        "durationHours": duration_hours,
+        "hours": history,
+        **selected,
+    }
+
+
+@app.post("/ui/gps-3d-studio/weather-history-route", dependencies=[Depends(_require_gps_studio_user)], response_class=JSONResponse)
+async def gps_3d_studio_weather_history_route(request: Request, payload: dict = Body(...)):
+    """Échantillonne la météo historique aux positions et heures d'un GPX physio."""
+    guard = _guard_user_route(request)
+    if guard:
+        return guard
+    try:
+        requested = datetime.fromisoformat(str(payload.get("at") or ""))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Date météo invalide.") from exc
+    raw_samples = payload.get("samples")
+    if not isinstance(raw_samples, list) or not 1 <= len(raw_samples) <= 48:
+        raise HTTPException(status_code=400, detail="Le parcours météo doit contenir entre 1 et 48 positions.")
+    samples = []
+    for item in raw_samples:
+        try:
+            lat = float(item["lat"])
+            lng = float(item["lng"])
+            elapsed = max(0.0, float(item.get("elapsedSec", 0)))
+            route_distance = max(0.0, float(item.get("routeDistanceM", 0)))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="Une position météo du GPX est invalide.") from exc
+        if not -90 <= lat <= 90 or not -180 <= lng <= 180:
+            raise HTTPException(status_code=400, detail="Coordonnées météo du GPX invalides.")
+        samples.append({"lat": lat, "lng": lng, "elapsedSec": elapsed, "routeDistanceM": route_distance})
+    maximum_elapsed = min(max(sample["elapsedSec"] for sample in samples), 336 * 3600)
+    variables = (
+        "temperature_2m,precipitation,rain,snowfall,weather_code,"
+        "cloud_cover,visibility,wind_speed_10m,wind_direction_10m,is_day"
+    )
+    params = {
+        "latitude": ",".join(f'{sample["lat"]:.6f}' for sample in samples),
+        "longitude": ",".join(f'{sample["lng"]:.6f}' for sample in samples),
+        "start_date": requested.date().isoformat(),
+        "end_date": (requested + timedelta(seconds=maximum_elapsed, hours=1)).date().isoformat(),
+        "hourly": variables,
+        "daily": "sunrise,sunset",
+        "timezone": "auto",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=25.0) as client:
+            response = await client.get("https://archive-api.open-meteo.com/v1/archive", params=params)
+        response.raise_for_status()
+        weather_payload = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("Open-Meteo route history lookup failed: %s", exc)
+        raise HTTPException(status_code=502, detail="Le service de météo historique ne répond pas.") from exc
+    locations = weather_payload if isinstance(weather_payload, list) else [weather_payload]
+    if len(locations) != len(samples):
+        raise HTTPException(status_code=502, detail="La météo n’a pas répondu pour toutes les positions du parcours.")
+    route_weather = []
+    for sample, location in zip(samples, locations):
+        hourly = (location or {}).get("hourly") or {}
+        times = hourly.get("time") or []
+        if not times:
+            continue
+        target = requested + timedelta(seconds=sample["elapsedSec"])
+        index = min(
+            range(len(times)),
+            key=lambda item: abs((datetime.fromisoformat(str(times[item])) - target).total_seconds()),
+        )
+        def value(name: str, default=0):
+            values = hourly.get(name) or []
+            result = values[index] if index < len(values) else default
+            return default if result is None else result
+        daily = (location or {}).get("daily") or {}
+        date = str(times[index])[:10]
+        dates = daily.get("time") or []
+        try:
+            day_index = dates.index(date)
+        except ValueError:
+            day_index = -1
+        def solar(name: str):
+            values = daily.get(name) or []
+            return str(values[day_index]) if day_index >= 0 and day_index < len(values) and values[day_index] else ""
+        route_weather.append({
+            **sample,
+            "displayTime": str(times[index]),
+            "temperature": float(value("temperature_2m")),
+            "precipitation": float(value("precipitation")),
+            "rain": float(value("rain")),
+            "snowfall": float(value("snowfall")),
+            "weatherCode": int(value("weather_code")),
+            "cloudCover": float(value("cloud_cover")),
+            "visibility": float(value("visibility")),
+            "windSpeed": float(value("wind_speed_10m")),
+            "windDirection": float(value("wind_direction_10m")),
+            "isDay": bool(value("is_day")),
+            "sunrise": solar("sunrise"),
+            "sunset": solar("sunset"),
+        })
+    if not route_weather:
+        raise HTTPException(status_code=404, detail="Aucune météo disponible le long de ce parcours.")
+    return {
+        "source": "Open-Meteo Historical Weather API",
+        "startDateTime": requested.isoformat(timespec="minutes"),
+        "routeSamples": route_weather,
+        **route_weather[0],
+    }
+
+
+@lru_cache(maxsize=256)
+def _gps_studio_poi_panel_glb(
+    name: str,
+    color: str,
+    requested_font_size: int,
+    engine_version: int = 12,
+    material_mode: str = "emissive",
+) -> bytes:
+    """Construit un panneau glTF binaire opaque avec le nom du POI en texture."""
+    safe_name = str(name or "POI")[:80]
+    safe_color = color.lower() if re.fullmatch(r"#[0-9a-fA-F]{6}", color or "") else "#f9d423"
+    # La taille physique du panneau est pilotée côté navigateur. La texture est
+    # volontairement calculée en 4K pour que le texte reste net, même lorsque le
+    # panneau occupe une grande partie d'une capture verticale ou 4K.
+    texture_width, texture_height = 4096, 1024
+    minimum_font_size = 28 * 4
+    font_size = max(28, min(140, int(requested_font_size))) * 4
+    rgb = tuple(int(safe_color[index:index + 2], 16) for index in (1, 3, 5))
+    text_rgb = (17, 17, 17) if sum(channel * weight for channel, weight in zip(rgb, (.299, .587, .114))) > 148 else (255, 255, 255)
+
+    def solid_png() -> bytes:
+        """PNG RGB minimal, utilisé si Pillow/fontes ne sont pas disponibles."""
+        width, height = texture_width, texture_height
+        scanline = b"\0" + bytes(rgb) * width
+        raw = scanline * height
+
+        def chunk(kind: bytes, payload: bytes) -> bytes:
+            return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload) & 0xFFFFFFFF)
+
+        return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b"")
+
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+
+        image = Image.new("RGB", (texture_width, texture_height), rgb)
+        draw = ImageDraw.Draw(image)
+        font_path = "/System/Library/Fonts/Supplemental/Arial.ttf"
+
+        def load_font(size: int):
+            try:
+                return ImageFont.truetype(font_path, size)
+            except (OSError, TypeError):
+                return ImageFont.load_default()
+
+        def text_bounds(font):
+            # Pillow 7/8 ne fournit pas toujours textbbox; Pillow 10 a retiré
+            # textsize. Garder les deux chemins évite un HTTP 500 selon le venv.
+            if hasattr(draw, "textbbox"):
+                return draw.textbbox((0, 0), safe_name, font=font)
+            if hasattr(draw, "textsize"):
+                width, height = draw.textsize(safe_name, font=font)
+                return 0, 0, width, height
+            if hasattr(font, "getbbox"):
+                return font.getbbox(safe_name)
+            width, height = font.getsize(safe_name)
+            return 0, 0, width, height
+
+        while True:
+            font = load_font(font_size)
+            bounds = text_bounds(font)
+            if bounds[2] - bounds[0] <= texture_width - 496 or font_size <= minimum_font_size:
+                break
+            font_size -= 8
+        text_width = bounds[2] - bounds[0]
+        text_height = bounds[3] - bounds[1]
+        # Calcul manuel du centrage : l'option anchor n'existe pas sur toutes
+        # les versions de Pillow encore présentes dans les environnements dev.
+        text_x = (texture_width - text_width) / 2 - bounds[0]
+        text_y = (texture_height - text_height) / 2 - bounds[1]
+        draw.text((text_x, text_y), safe_name, fill=text_rgb, font=font)
+        png_buffer = BytesIO()
+        image.save(png_buffer, format="PNG")
+        png_bytes = png_buffer.getvalue()
+    except Exception:
+        logger.exception("Impossible de rasteriser le texte du panneau POI; utilisation de la texture de secours")
+        png_bytes = solid_png()
+
+    # Un parallélépipède fermé et très mince est mieux accepté par le moteur 3D
+    # de Google qu'une paire de plans déconnectés, bien que les deux soient des
+    # glTF valides. Chaque face garde ses propres normales et UV.
+    half_width, half_height, half_depth = 2.0, .5, .1
+    faces = (
+        (((-half_width, -half_height, half_depth), (half_width, -half_height, half_depth), (half_width, half_height, half_depth), (-half_width, half_height, half_depth)), (0, 0, 1)),
+        ((((half_width, -half_height, -half_depth), (-half_width, -half_height, -half_depth), (-half_width, half_height, -half_depth), (half_width, half_height, -half_depth))), (0, 0, -1)),
+        ((((half_width, -half_height, half_depth), (half_width, -half_height, -half_depth), (half_width, half_height, -half_depth), (half_width, half_height, half_depth))), (1, 0, 0)),
+        ((((-half_width, -half_height, -half_depth), (-half_width, -half_height, half_depth), (-half_width, half_height, half_depth), (-half_width, half_height, -half_depth))), (-1, 0, 0)),
+        ((((-half_width, half_height, half_depth), (half_width, half_height, half_depth), (half_width, half_height, -half_depth), (-half_width, half_height, -half_depth))), (0, 1, 0)),
+        ((((-half_width, -half_height, -half_depth), (half_width, -half_height, -half_depth), (half_width, -half_height, half_depth), (-half_width, -half_height, half_depth))), (0, -1, 0)),
+    )
+    positions = [coordinate for vertices, _normal in faces for vertex in vertices for coordinate in vertex]
+    normals = [coordinate for _vertices, normal in faces for _ in range(4) for coordinate in normal]
+    uv_face = (0, 1, 1, 1, 1, 0, 0, 0)
+    texcoords = list(uv_face) * len(faces)
+    indices = [face_index * 4 + offset for face_index in range(len(faces)) for offset in (0, 1, 2, 0, 2, 3)]
+    raw_parts = [
+        struct.pack(f"<{len(positions)}f", *positions),
+        struct.pack(f"<{len(normals)}f", *normals),
+        struct.pack(f"<{len(texcoords)}f", *texcoords),
+        struct.pack(f"<{len(indices)}H", *indices),
+    ]
+    if material_mode != "solid":
+        raw_parts.append(png_bytes)
+    binary = bytearray()
+    parts = []
+    for raw in raw_parts:
+        binary.extend(b"\0" * ((-len(binary)) % 4))
+        parts.append((len(binary), len(raw)))
+        binary.extend(raw)
+    binary.extend(b"\0" * ((-len(binary)) % 4))
+    standard_material = {
+        "pbrMetallicRoughness": {
+            "baseColorTexture": {"index": 0},
+            "baseColorFactor": [1, 1, 1, 1],
+            "metallicFactor": 0,
+            "roughnessFactor": 1,
+        },
+        "doubleSided": True,
+    }
+    if material_mode == "solid":
+        standard_material["pbrMetallicRoughness"].pop("baseColorTexture")
+        standard_material["pbrMetallicRoughness"]["baseColorFactor"] = [
+            rgb[0] / 255,
+            rgb[1] / 255,
+            rgb[2] / 255,
+            1,
+        ]
+    elif material_mode == "emissive":
+        standard_material.update({
+            "emissiveTexture": {"index": 0},
+            "emissiveFactor": [1, 1, 1],
+        })
+
+    buffer_views = [
+        {"buffer": 0, "byteOffset": parts[0][0], "byteLength": parts[0][1], "target": 34962},
+        {"buffer": 0, "byteOffset": parts[1][0], "byteLength": parts[1][1], "target": 34962},
+        {"buffer": 0, "byteOffset": parts[2][0], "byteLength": parts[2][1], "target": 34962},
+        {"buffer": 0, "byteOffset": parts[3][0], "byteLength": parts[3][1], "target": 34963},
+    ]
+    gltf = {
+        "asset": {"version": "2.0", "generator": "GPS 3D Studio"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2}, "indices": 3, "material": 0}]}],
+        "materials": [standard_material],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": len(positions) // 3, "type": "VEC3", "min": [-half_width, -half_height, -half_depth], "max": [half_width, half_height, half_depth]},
+            {"bufferView": 1, "componentType": 5126, "count": len(normals) // 3, "type": "VEC3"},
+            {"bufferView": 2, "componentType": 5126, "count": len(texcoords) // 2, "type": "VEC2"},
+            {"bufferView": 3, "componentType": 5123, "count": len(indices), "type": "SCALAR", "min": [0], "max": [max(indices)]},
+        ],
+        "bufferViews": buffer_views,
+        "buffers": [{"byteLength": len(binary)}],
+    }
+    if material_mode != "solid":
+        gltf["textures"] = [{"sampler": 0, "source": 0}]
+        gltf["samplers"] = [{"magFilter": 9729, "minFilter": 9729, "wrapS": 33071, "wrapT": 33071}]
+        gltf["images"] = [{"bufferView": 4, "mimeType": "image/png"}]
+        gltf["bufferViews"].append({"buffer": 0, "byteOffset": parts[4][0], "byteLength": parts[4][1]})
+    json_chunk = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
+    json_chunk += b" " * ((-len(json_chunk)) % 4)
+    total_length = 12 + 8 + len(json_chunk) + 8 + len(binary)
+    return b"".join((
+        struct.pack("<III", 0x46546C67, 2, total_length),
+        struct.pack("<II", len(json_chunk), 0x4E4F534A),
+        json_chunk,
+        struct.pack("<II", len(binary), 0x004E4942),
+        bytes(binary),
+    ))
+
+
+@app.get("/ui/gps-3d-studio/poi-panel.glb", dependencies=[Depends(_require_gps_studio_user)], response_class=Response)
+def gps_3d_studio_poi_panel(
+    name: str = Query(default="POI", max_length=80),
+    color: str = Query(default="#f9d423", max_length=7),
+    font_size: int = Query(default=72, ge=28, le=140),
+    engine: int = Query(default=12, ge=1, le=100),
+    material: str = Query(default="emissive", pattern="^(solid|standard|emissive)$"),
+):
+    return Response(
+        _gps_studio_poi_panel_glb(name, color, font_size, engine, material),
+        media_type="model/gltf-binary",
+        headers={
+            "Cache-Control": "private, no-store",
+            "Cross-Origin-Resource-Policy": "same-origin",
+        },
+    )
+
+
+GPS_STUDIO_BROWSER_RENDER_JOBS: dict[str, dict] = {}
+
+
+def _gps_studio_default_export_root() -> str:
+    workspace_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    return os.path.join(workspace_root, "exports", "gps-3d-studio")
+
+
+def _gps_studio_chrome_binary() -> str | None:
+    candidates = (
+        "/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    )
+    return next((path for path in candidates if os.path.isfile(path)), shutil.which("google-chrome"))
+
+
+def _gps_studio_browser_job_payload(job: dict) -> dict:
+    return {
+        "job_id": job["job_id"],
+        "status": job["status"],
+        "current_frame": job.get("current_frame", 0),
+        "total_frames": job["total_frames"],
+        "width": job["width"],
+        "height": job["height"],
+        "resolution": job.get("resolution", "legacy"),
+        "quality_mode": job["quality_mode"],
+        "image_format": job["image_format"],
+        "output_directory": job["output_directory"],
+        "error": job.get("error"),
+        "elapsed_ms": job.get("elapsed_ms", 0),
+        "remaining_ms": job.get("remaining_ms", 0),
+        "average_frame_ms": job.get("average_frame_ms", 0),
+        "last_frame_ms": job.get("last_frame_ms", 0),
+        "recent_frame_ms": job.get("recent_frame_ms", 0),
+        "render_ms": job.get("render_ms", 0),
+        "capture_ms": job.get("capture_ms", 0),
+        "write_ms": job.get("write_ms", 0),
+        "heap_mb": job.get("heap_mb", 0),
+    }
+
+
+async def _run_gps_studio_browser_render(job_id: str) -> None:
+    job = GPS_STUDIO_BROWSER_RENDER_JOBS[job_id]
+    session_cookie = job.pop("session_cookie", "")
+    chrome_binary = _gps_studio_chrome_binary()
+    node_binary = shutil.which("node")
+    script_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "scripts", "gps_3d_chrome_render.mjs"))
+    if not chrome_binary or not node_binary or not os.path.isfile(script_path):
+        job.update(status="failed", error="Chrome for Testing, Node ou le script de rendu est introuvable.")
+        return
+    render_path = job.get("render_path") or f"/ui/gps-3d-studio/browser-render/{job_id}"
+    render_url = f"{job['base_url']}{render_path}"
+    job["status"] = "starting"
+    stderr_lines: deque[str] = deque(maxlen=30)
+    try:
+        process = await asyncio.create_subprocess_exec(
+            node_binary,
+            script_path,
+            "--chrome", chrome_binary,
+            "--url", render_url,
+            "--output", job["output_directory"],
+            "--width", str(job["width"]),
+            "--height", str(job["height"]),
+            "--frames", str(job["total_frames"]),
+            "--fps", "30",
+            "--quality-mode", job["quality_mode"],
+            env={**os.environ, "GPS_STUDIO_SESSION_COOKIE": session_cookie},
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        job["process"] = process
+
+        async def read_stdout() -> None:
+            assert process.stdout is not None
+            async for raw_line in process.stdout:
+                try:
+                    message = json.loads(raw_line.decode("utf-8", errors="replace"))
+                except json.JSONDecodeError:
+                    continue
+                event = message.get("event")
+                if event == "ready":
+                    job["status"] = "rendering"
+                elif event == "progress":
+                    job["status"] = "rendering"
+                    job["current_frame"] = int(message.get("frame") or 0)
+                    job["elapsed_ms"] = int(message.get("elapsedMs") or 0)
+                    job["remaining_ms"] = int(message.get("remainingMs") or 0)
+                    job["average_frame_ms"] = int(message.get("averageFrameMs") or 0)
+                    job["last_frame_ms"] = int(message.get("lastFrameMs") or 0)
+                    for key, field in (("recent_frame_ms", "recentFrameMs"), ("render_ms", "renderMs"),
+                                       ("capture_ms", "captureMs"), ("write_ms", "writeMs"), ("heap_mb", "heapMb")):
+                        job[key] = int(message.get(field) or 0)
+                elif event == "done":
+                    job["current_frame"] = job["total_frames"]
+
+        async def read_stderr() -> None:
+            assert process.stderr is not None
+            async for raw_line in process.stderr:
+                stderr_lines.append(raw_line.decode("utf-8", errors="replace").strip())
+
+        await asyncio.gather(read_stdout(), read_stderr(), process.wait())
+        if job.get("cancelled"):
+            job["status"] = "cancelled"
+        elif process.returncode == 0:
+            job.update(status="complete", current_frame=job["total_frames"])
+        else:
+            detail = "\n".join(stderr_lines)[-2000:] or f"Chrome a quitté avec le code {process.returncode}."
+            job.update(status="failed", error=detail)
+    except Exception as exc:
+        job.update(status="failed", error=str(exc))
+    finally:
+        job.pop("process", None)
+
+
+@app.post("/ui/gps-3d-studio/browser-render-jobs", dependencies=[Depends(_require_gps_studio_user)])
+async def gps_3d_studio_create_browser_render_job(request: Request, payload: dict = Body(...)):
+    """Lance un Chrome virtuel qui capture une séquence d'images à résolution fixe."""
+    guard = _guard_user_route(request)
+    if guard:
+        return guard
+    project_payload = payload.get("project")
+    aspect_ratio = payload.get("aspect_ratio", "16:9")
+    resolution = str(payload.get("resolution") or "legacy").lower()
+    quality_mode = payload.get("quality_mode", "quality")
+    try:
+        preview_width = max(1.0, float(payload.get("preview_width") or 0))
+        preview_height = max(1.0, float(payload.get("preview_height") or 0))
+    except (TypeError, ValueError):
+        preview_width = preview_height = 1.0
+    if not isinstance(project_payload, dict) or not isinstance(project_payload.get("route"), dict):
+        raise HTTPException(status_code=400, detail="Projet GPS 3D invalide.")
+    if aspect_ratio not in {"16:9", "9:16"}:
+        raise HTTPException(status_code=400, detail="Format de rendu invalide.")
+    if resolution not in {"legacy", "hd", "2k", "4k"}:
+        raise HTTPException(status_code=400, detail="Résolution de rendu invalide.")
+    if quality_mode not in {"quality", "medium", "fast"}:
+        raise HTTPException(status_code=400, detail="Mode de qualité invalide.")
+    duration = float(project_payload.get("durationSec") or 0)
+    total_frames = int(round(duration * 30))
+    if duration <= 0 or total_frames < 1 or total_frames > GPS_STUDIO_MAX_FRAME_COUNT:
+        raise HTTPException(status_code=400, detail="Durée de rendu invalide ou supérieure à 20 minutes.")
+    dimensions = {
+        "legacy": ((1080, 1920) if aspect_ratio == "9:16" else (3840, 2160)),
+        "hd": ((1080, 1920) if aspect_ratio == "9:16" else (1920, 1080)),
+        "2k": ((1440, 2560) if aspect_ratio == "9:16" else (2560, 1440)),
+        "4k": ((2160, 3840) if aspect_ratio == "9:16" else (3840, 2160)),
+    }
+    width, height = dimensions[resolution]
+    if preview_width <= 1 or preview_height <= 1:
+        preview_width, preview_height = float(width), float(height)
+    # Les modes moyen et bas utilisent du JPEG, sensiblement moins volumineux que le PNG.
+    bytes_per_pixel = {"quality": 2.2, "medium": 0.45, "fast": 0.28}[quality_mode]
+    estimated_bytes = int(width * height * total_frames * bytes_per_pixel)
+    output_directory = os.path.realpath(os.path.expanduser(str(payload.get("output_directory") or "")))
+    if not output_directory or not os.path.isdir(output_directory) or not os.access(output_directory, os.W_OK):
+        raise HTTPException(status_code=400, detail="Le dossier sélectionné n'est pas accessible en écriture.")
+    conflicting_names = {
+        entry.name for entry in os.scandir(output_directory)
+        if re.fullmatch(r"frame-\d{8}\.(?:png|jpe?g)", entry.name, re.IGNORECASE) or entry.name in {"project.json", "render-manifest.json"}
+    }
+    if conflicting_names:
+        raise HTTPException(status_code=409, detail="Ce dossier contient déjà un rendu GPS 3D. Choisissez un dossier vide ou un nouveau dossier.")
+    free_bytes = shutil.disk_usage(output_directory).free
+    if free_bytes < estimated_bytes + GPS_STUDIO_DISK_RESERVE_BYTES:
+        raise HTTPException(
+            status_code=507,
+            detail=f"Espace disque insuffisant : prévoyez environ {estimated_bytes / 1024**3:.1f} Go plus 2 Go de marge.",
+        )
+    job_id = uuid.uuid4().hex
+    with open(os.path.join(output_directory, "project.json"), "w", encoding="utf-8") as output:
+        json.dump(project_payload, output, ensure_ascii=False, indent=2)
+    job = {
+        "job_id": job_id,
+        "status": "queued",
+        "current_frame": 0,
+        "total_frames": total_frames,
+        "width": width,
+        "height": height,
+        "resolution": resolution,
+        "preview_width": preview_width,
+        "preview_height": preview_height,
+        "quality_mode": quality_mode,
+        "image_format": "PNG" if quality_mode == "quality" else "JPEG",
+        "output_directory": output_directory,
+        "project": project_payload,
+        "base_url": str(request.base_url).rstrip("/"),
+        "session_cookie": request.cookies.get("session", ""),
+        "cancelled": False,
+        "elapsed_ms": 0,
+        "remaining_ms": 0,
+        "average_frame_ms": 0,
+        "last_frame_ms": 0,
+    }
+    GPS_STUDIO_BROWSER_RENDER_JOBS[job_id] = job
+    asyncio.create_task(_run_gps_studio_browser_render(job_id))
+    return _gps_studio_browser_job_payload(job)
+
+
+@app.get("/ui/gps-3d-studio/browser-render-defaults", dependencies=[Depends(_require_gps_studio_user)])
+async def gps_3d_studio_browser_render_defaults(request: Request):
+    guard = _guard_user_route(request)
+    if guard:
+        return guard
+    directory = _gps_studio_default_export_root()
+    os.makedirs(directory, exist_ok=True)
+    return {"parent_directory": directory}
+
+
+@app.post("/ui/gps-3d-studio/choose-browser-render-directory", dependencies=[Depends(_require_gps_studio_user)])
+async def gps_3d_studio_choose_browser_render_directory(request: Request):
+    """Ouvre le sélecteur macOS du dossier parent pour les captures locales."""
+    guard = _guard_user_route(request)
+    if guard:
+        return guard
+    osascript = shutil.which("osascript")
+    if not osascript:
+        raise HTTPException(status_code=503, detail="Le sélecteur de dossier natif est disponible uniquement sur macOS.")
+    result = await asyncio.to_thread(
+        subprocess.run,
+        [osascript, "-e", 'POSIX path of (choose folder with prompt "Choisissez le dossier parent des captures GPS 3D")'],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    if result.returncode != 0:
+        if "User canceled" in (result.stderr or "") or "-128" in (result.stderr or ""):
+            return {"cancelled": True}
+        raise HTTPException(status_code=500, detail=(result.stderr or "Impossible d'ouvrir le sélecteur de dossier.").strip())
+    directory = os.path.realpath((result.stdout or "").strip())
+    if not os.path.isdir(directory):
+        raise HTTPException(status_code=400, detail="Le dossier sélectionné est invalide.")
+    return {"cancelled": False, "parent_directory": directory}
+
+
+@app.get("/ui/gps-3d-studio/browser-render-jobs/{job_id}", dependencies=[Depends(_require_gps_studio_user)])
+async def gps_3d_studio_browser_render_job_status(request: Request, job_id: str):
+    guard = _guard_user_route(request)
+    if guard:
+        return guard
+    job = GPS_STUDIO_BROWSER_RENDER_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Rendu Chrome inconnu ou expiré.")
+    return _gps_studio_browser_job_payload(job)
+
+
+@app.delete("/ui/gps-3d-studio/browser-render-jobs/{job_id}", dependencies=[Depends(_require_gps_studio_user)])
+async def gps_3d_studio_cancel_browser_render_job(request: Request, job_id: str):
+    guard = _guard_user_route(request)
+    if guard:
+        return guard
+    job = GPS_STUDIO_BROWSER_RENDER_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Rendu Chrome inconnu ou expiré.")
+    job["cancelled"] = True
+    process = job.get("process")
+    if process and process.returncode is None:
+        process.terminate()
+    job["status"] = "cancelled"
+    return _gps_studio_browser_job_payload(job)
+
+
+@app.get("/ui/gps-3d-studio/browser-render/{job_id}", dependencies=[Depends(_require_gps_studio_user)], response_class=HTMLResponse)
+async def gps_3d_studio_browser_render_page(request: Request, job_id: str):
+    """Page de rendu protégée par la session de l’utilisateur 1."""
+    job = GPS_STUDIO_BROWSER_RENDER_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Rendu Chrome inconnu ou expiré.")
+    local_google_key = str(dotenv_values(".env").get("GOOGLE_MAPS_API_KEY") or "").strip()
+    return templates.TemplateResponse(
+        "gps_3d_studio.html",
+        {
+            "request": request,
+            "google_maps_api_key": local_google_key or settings.GOOGLE_MAPS_API_KEY or "",
+            "browser_render_job_id": job_id,
+        },
+    )
+
+
+@app.get("/ui/gps-3d-studio/browser-render/{job_id}/project", dependencies=[Depends(_require_gps_studio_user)])
+async def gps_3d_studio_browser_render_project(job_id: str):
+    job = GPS_STUDIO_BROWSER_RENDER_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Rendu Chrome inconnu ou expiré.")
+    return {
+        "project": job["project"],
+        "width": job["width"],
+        "height": job["height"],
+        "preview_width": job.get("preview_width", job["width"]),
+        "preview_height": job.get("preview_height", job["height"]),
+        "quality_mode": job["quality_mode"],
+    }
+
+
+GPS_STUDIO_FRAME_JOBS: dict[str, dict] = {}
+GPS_STUDIO_MAX_FRAME_COUNT = 36_000
+GPS_STUDIO_MAX_FRAME_BYTES = 40 * 1024**3
+GPS_STUDIO_MAX_FRAME_BATCH_BYTES = 512 * 1024**2
+GPS_STUDIO_DISK_RESERVE_BYTES = 2 * 1024**3
+
+
+def _cleanup_gps_studio_frame_job(job_id: str) -> None:
+    job = GPS_STUDIO_FRAME_JOBS.pop(job_id, None)
+    if job:
+        shutil.rmtree(job["directory"], ignore_errors=True)
+
+
+@app.post("/ui/gps-3d-studio/frame-jobs", dependencies=[Depends(_require_gps_studio_user)])
+async def gps_3d_studio_create_frame_job(
+    request: Request,
+    total_frames: int = Form(...),
+    frame_rate: int = Form(30),
+    aspect_ratio: str = Form("16:9"),
+):
+    """Crée un espace temporaire local pour une séquence d'images GPS 3D."""
+    guard = _guard_user_route(request)
+    if guard:
+        return guard
+    if frame_rate != 30 or not 1 <= total_frames <= GPS_STUDIO_MAX_FRAME_COUNT:
+        raise HTTPException(status_code=400, detail="Séquence invalide : 30 images/s et 36 000 images maximum.")
+    if aspect_ratio not in {"16:9", "9:16"}:
+        raise HTTPException(status_code=400, detail="Format vidéo invalide.")
+
+    temp_root = tempfile.gettempdir()
+    free_bytes = shutil.disk_usage(temp_root).free
+    portrait = aspect_ratio == "9:16"
+    output_width, output_height = (1080, 1920) if portrait else (3840, 2160)
+    # Estimation prudente du ProRes 422 HQ : environ 0,45 octet par pixel/image.
+    estimated_output_bytes = int(total_frames * output_width * output_height * 0.45)
+    required_free_bytes = estimated_output_bytes + GPS_STUDIO_DISK_RESERVE_BYTES
+    if free_bytes < required_free_bytes:
+        estimated_gib = estimated_output_bytes / 1024**3
+        raise HTTPException(
+            status_code=507,
+            detail=f"Espace disque insuffisant pour le MOV ProRes 422 HQ : prévoyez environ {estimated_gib:.1f} Go de vidéo, plus 2 Go de marge et les images temporaires.",
+        )
+
+    job_id = uuid.uuid4().hex
+    directory = tempfile.mkdtemp(prefix="gps-3d-frames-")
+    GPS_STUDIO_FRAME_JOBS[job_id] = {
+        "directory": directory,
+        "total_frames": total_frames,
+        "frame_rate": frame_rate,
+        "aspect_ratio": aspect_ratio,
+        "estimated_output_bytes": estimated_output_bytes,
+        "received_frames": set(),
+        "bytes_written": 0,
+    }
+    return {"job_id": job_id, "free_bytes": free_bytes, "max_frame_bytes": GPS_STUDIO_MAX_FRAME_BYTES}
+
+
+@app.post("/ui/gps-3d-studio/frame-jobs/{job_id}/frames", dependencies=[Depends(_require_gps_studio_user)])
+async def gps_3d_studio_upload_frames(
+    request: Request,
+    job_id: str,
+    frames: list[UploadFile] = File(...),
+):
+    """Écrit un lot d'images numérotées dans le dossier temporaire de l'export."""
+    guard = _guard_user_route(request)
+    if guard:
+        return guard
+    job = GPS_STUDIO_FRAME_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Session d'export inconnue ou expirée.")
+    if not frames or len(frames) > 30:
+        raise HTTPException(status_code=400, detail="Un lot doit contenir entre 1 et 30 images.")
+
+    batch_bytes = 0
+    written: list[tuple[int, str, int]] = []
+    try:
+        for upload in frames:
+            match = re.fullmatch(r"frame-(\d{8})\.png", os.path.basename(upload.filename or ""))
+            if not match:
+                raise HTTPException(status_code=400, detail="Nom d'image invalide.")
+            frame_index = int(match.group(1))
+            if frame_index >= job["total_frames"] or frame_index in job["received_frames"]:
+                raise HTTPException(status_code=400, detail="Image hors séquence ou déjà reçue.")
+
+            destination = os.path.join(job["directory"], f"frame-{frame_index:08d}.png")
+            partial = f"{destination}.part"
+            file_bytes = 0
+            with open(partial, "xb") as output:
+                while chunk := await upload.read(1024 * 1024):
+                    file_bytes += len(chunk)
+                    batch_bytes += len(chunk)
+                    if batch_bytes > GPS_STUDIO_MAX_FRAME_BATCH_BYTES:
+                        raise HTTPException(status_code=413, detail="Lot trop volumineux; envoyez moins d'images à la fois.")
+                    if job["bytes_written"] + batch_bytes > GPS_STUDIO_MAX_FRAME_BYTES:
+                        raise HTTPException(status_code=413, detail="La séquence dépasse la limite temporaire de 40 Gio.")
+                    minimum_free = len(chunk) + job["estimated_output_bytes"] + GPS_STUDIO_DISK_RESERVE_BYTES
+                    if shutil.disk_usage(job["directory"]).free < minimum_free:
+                        raise HTTPException(status_code=507, detail="Espace disque insuffisant pour conserver les images et créer le MOV ProRes 422 HQ.")
+                    output.write(chunk)
+            os.replace(partial, destination)
+            written.append((frame_index, destination, file_bytes))
+            await upload.close()
+
+        for frame_index, _, _ in written:
+            job["received_frames"].add(frame_index)
+        job["bytes_written"] += batch_bytes
+    except Exception:
+        for _, destination, _ in written:
+            try:
+                os.unlink(destination)
+            except FileNotFoundError:
+                pass
+        try:
+            os.unlink(locals().get("partial", ""))
+        except (FileNotFoundError, IsADirectoryError):
+            pass
+        raise
+    finally:
+        for upload in frames:
+            await upload.close()
+
+    return {
+        "received_frames": len(job["received_frames"]),
+        "total_frames": job["total_frames"],
+        "bytes_written": job["bytes_written"],
+        "estimated_output_bytes": job["estimated_output_bytes"],
+    }
+
+
+@app.delete("/ui/gps-3d-studio/frame-jobs/{job_id}", dependencies=[Depends(_require_gps_studio_user)])
+async def gps_3d_studio_cancel_frame_job(request: Request, job_id: str):
+    """Supprime une séquence temporaire annulée depuis le studio."""
+    guard = _guard_user_route(request)
+    if guard:
+        return guard
+    _cleanup_gps_studio_frame_job(job_id)
+    return {"ok": True}
+
+
+@app.post("/ui/gps-3d-studio/frame-jobs/{job_id}/export-mov", dependencies=[Depends(_require_gps_studio_user)])
+async def gps_3d_studio_export_frames_mov(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    job_id: str,
+    audio_file: UploadFile | None = File(None),
+):
+    """Assemble une séquence PNG complète en MOV ProRes 422 HQ."""
+    guard = _guard_user_route(request)
+    if guard:
+        return guard
+    job = GPS_STUDIO_FRAME_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Session d'export inconnue ou expirée.")
+    if len(job["received_frames"]) != job["total_frames"]:
+        raise HTTPException(status_code=400, detail="La séquence est incomplète; aucune vidéo n'a été créée.")
+    ffmpeg_binary = shutil.which("ffmpeg")
+    if not ffmpeg_binary:
+        _cleanup_gps_studio_frame_job(job_id)
+        raise HTTPException(status_code=503, detail="FFmpeg est introuvable sur cette machine.")
+
+    directory = job["directory"]
+    output_path = os.path.join(directory, "gps-3d-studio.mov")
+    audio_path = None
+    try:
+        command = [
+            ffmpeg_binary, "-hide_banner", "-y", "-framerate", str(job["frame_rate"]),
+            "-start_number", "0", "-i", os.path.join(directory, "frame-%08d.png"),
+        ]
+        if audio_file:
+            suffix = os.path.splitext(audio_file.filename or "audio.m4a")[1].lower()
+            if suffix not in {".aac", ".flac", ".m4a", ".mp3", ".ogg", ".opus", ".wav", ".webm"}:
+                suffix = ".audio"
+            audio_path = os.path.join(directory, f"voice{suffix}")
+            audio_bytes = 0
+            with open(audio_path, "wb") as destination:
+                while chunk := await audio_file.read(1024 * 1024):
+                    audio_bytes += len(chunk)
+                    if audio_bytes > 1024**3:
+                        raise HTTPException(status_code=413, detail="Le fichier audio dépasse la limite de 1 Go.")
+                    destination.write(chunk)
+            await audio_file.close()
+            command += ["-i", audio_path]
+
+        portrait = job["aspect_ratio"] == "9:16"
+        target_width, target_height = (1080, 1920) if portrait else (3840, 2160)
+        video_filter = (
+            f"scale={target_width}:{target_height}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"crop={target_width}:{target_height}"
+        )
+        common_args = command + [
+            "-map", "0:v:0", "-vf", video_filter,
+            "-r", "30", "-vsync", "cfr",
+            "-t", f"{job['total_frames'] / job['frame_rate']:.6f}",
+        ]
+        if audio_file:
+            common_args += ["-map", "1:a:0?", "-c:a", "pcm_s16le"]
+        prores_args = common_args + [
+            "-c:v", "prores_ks",
+            "-profile:v", "3",
+            "-pix_fmt", "yuv422p10le",
+            "-vendor", "apl0",
+            "-color_primaries", "bt709",
+            "-color_trc", "bt709",
+            "-colorspace", "bt709",
+            "-f", "mov",
+            output_path,
+        ]
+        result = await asyncio.to_thread(
+            subprocess.run, prores_args, capture_output=True, text=True, timeout=7200
+        )
+        if result.returncode != 0 or not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
+            detail = (result.stderr or "Erreur FFmpeg inconnue.")[-1200:]
+            raise HTTPException(status_code=500, detail=f"Création du MOV ProRes 422 HQ impossible : {detail}")
+    except HTTPException:
+        _cleanup_gps_studio_frame_job(job_id)
+        raise
+    except (OSError, subprocess.SubprocessError) as exc:
+        _cleanup_gps_studio_frame_job(job_id)
+        raise HTTPException(status_code=500, detail=f"Création du MOV ProRes 422 HQ impossible : {exc}") from exc
+    finally:
+        if audio_file:
+            await audio_file.close()
+
+    background_tasks.add_task(_cleanup_gps_studio_frame_job, job_id)
+    return FileResponse(
+        output_path,
+        media_type="video/quicktime",
+        filename="gps-3d-studio.mov",
+        background=background_tasks,
+    )
+
+
+@app.post("/ui/gps-3d-studio/export-mp4", dependencies=[Depends(_require_gps_studio_user)])
+async def gps_3d_studio_export_mp4(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    video: UploadFile = File(...),
+    aspect_ratio: str = Form("16:9"),
+    speed_factor: float = Form(1.0),
+    output_frame_rate: int = Form(30),
+    audio_file: UploadFile | None = File(None),
+):
+    """Convertit localement une capture du studio en MP4 H.264/AAC."""
+    guard = _guard_user_route(request)
+    if guard:
+        return guard
+    ffmpeg_binary = shutil.which("ffmpeg")
+    if not ffmpeg_binary:
+        raise HTTPException(status_code=503, detail="FFmpeg est introuvable sur cette machine.")
+    if aspect_ratio not in {"16:9", "9:16"}:
+        raise HTTPException(status_code=400, detail="Format vidéo invalide.")
+    if speed_factor not in {1.0, 5.0}:
+        raise HTTPException(status_code=400, detail="Facteur d'accélération invalide.")
+    if output_frame_rate not in {6, 30}:
+        raise HTTPException(status_code=400, detail="Fréquence de sortie invalide.")
+
+    source_suffix = os.path.splitext(video.filename or "capture.webm")[1].lower()
+    if source_suffix not in {".webm", ".mp4", ".mkv"}:
+        source_suffix = ".webm"
+    source_handle = tempfile.NamedTemporaryFile(delete=False, suffix=source_suffix, dir="/tmp")
+    output_handle = tempfile.NamedTemporaryFile(delete=False, suffix=".mp4", dir="/tmp")
+    source_path, output_path = source_handle.name, output_handle.name
+    audio_path = None
+    source_handle.close()
+    output_handle.close()
+
+    def cleanup() -> None:
+        for path in (source_path, output_path, audio_path):
+            if not path:
+                continue
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+
+    try:
+        total_size = 0
+        with open(source_path, "wb") as destination:
+            while chunk := await video.read(1024 * 1024):
+                total_size += len(chunk)
+                if total_size > 4 * 1024 * 1024 * 1024:
+                    raise HTTPException(status_code=413, detail="La capture dépasse la limite de 4 Go.")
+                destination.write(chunk)
+        await video.close()
+
+        if audio_file:
+            audio_suffix = os.path.splitext(audio_file.filename or "voice.wav")[1].lower()
+            if audio_suffix not in {".aac", ".flac", ".m4a", ".mp3", ".ogg", ".opus", ".wav", ".webm"}:
+                audio_suffix = ".audio"
+            audio_handle = tempfile.NamedTemporaryFile(delete=False, suffix=audio_suffix, dir="/tmp")
+            audio_path = audio_handle.name
+            audio_handle.close()
+            audio_size = 0
+            with open(audio_path, "wb") as destination:
+                while chunk := await audio_file.read(1024 * 1024):
+                    audio_size += len(chunk)
+                    if audio_size > 1024**3:
+                        raise HTTPException(status_code=413, detail="Le fichier audio dépasse la limite de 1 Go.")
+                    destination.write(chunk)
+            await audio_file.close()
+
+        portrait = aspect_ratio == "9:16"
+        target_width, target_height = (1080, 1920) if portrait else (3840, 2160)
+        video_bitrate = "28M" if portrait else "35M"
+        max_video_bitrate = "35M" if portrait else "45M"
+        video_buffer_size = "70M" if portrait else "90M"
+        video_filter = (
+            f"setpts=PTS/{speed_factor:g},"
+            f"scale={target_width}:{target_height}:force_original_aspect_ratio=increase:"
+            f"flags=lanczos+accurate_rnd+full_chroma_int,"
+            f"crop={target_width}:{target_height},"
+            f"unsharp=5:5:0.40:5:5:0.0,setsar=1,fps={output_frame_rate}"
+        )
+        common_args = [
+            ffmpeg_binary,
+            "-y",
+            "-i",
+            source_path,
+        ]
+        if audio_path:
+            common_args += ["-i", audio_path]
+        common_args += [
+            "-map",
+            "0:v:0",
+            "-vf",
+            video_filter,
+        ]
+        if audio_path:
+            common_args += ["-map", "1:a:0?", "-shortest"]
+        elif speed_factor == 1.0:
+            common_args += ["-map", "0:a:0?"]
+        software_args = common_args + [
+            "-c:v",
+            "libx264",
+            "-preset",
+            "medium",
+            "-crf",
+            "6",
+            "-tune",
+            "film",
+            "-profile:v",
+            "high",
+            "-level",
+            "5.2",
+            "-pix_fmt",
+            "yuv420p",
+            "-tag:v",
+            "avc1",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-colorspace",
+            "bt709",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "320k",
+            "-movflags",
+            "+faststart",
+            output_path,
+        ]
+        result = await asyncio.to_thread(
+            subprocess.run,
+            software_args,
+            capture_output=True,
+            text=True,
+            timeout=7200,
+        )
+        if result.returncode != 0:
+            hardware_args = common_args + [
+                "-c:v",
+                "h264_videotoolbox",
+                "-profile:v",
+                "high",
+                "-b:v",
+                video_bitrate,
+                "-maxrate",
+                max_video_bitrate,
+                "-bufsize",
+                video_buffer_size,
+                "-pix_fmt",
+                "yuv420p",
+                "-tag:v",
+                "avc1",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "320k",
+                "-movflags",
+                "+faststart",
+                output_path,
+            ]
+            result = await asyncio.to_thread(
+                subprocess.run,
+                hardware_args,
+                capture_output=True,
+                text=True,
+                timeout=7200,
+            )
+        if result.returncode != 0 or not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
+            detail = (result.stderr or "Erreur FFmpeg inconnue.")[-1200:]
+            raise HTTPException(status_code=500, detail=f"Conversion MP4 impossible : {detail}")
+    except HTTPException:
+        cleanup()
+        raise
+    except (OSError, subprocess.SubprocessError) as exc:
+        cleanup()
+        raise HTTPException(status_code=500, detail=f"Conversion MP4 impossible : {exc}") from exc
+    finally:
+        if audio_file:
+            await audio_file.close()
+
+    safe_stem = re.sub(r"[^a-zA-Z0-9_-]+", "-", os.path.splitext(video.filename or "gps-3d-studio")[0]).strip("-")
+    background_tasks.add_task(cleanup)
+    return FileResponse(
+        output_path,
+        media_type="video/mp4",
+        filename=f"{safe_stem or 'gps-3d-studio'}.mp4",
+        background=background_tasks,
+    )
+
+
 @app.get("/robots.txt", response_class=Response)
 def seo_robots(request: Request):
     return Response(
@@ -6974,6 +8909,14 @@ def ui_user_profile(user_id: int, request: Request):
             "glucose_provider": glucose_provider,
             "glucose_source_active_label": glucose_source_active_label,
             "auto_block_enabled": auto_block_enabled,
+            "report_glucose": bool(
+                user_settings
+                and user_settings.report_include_glucose
+                and user_settings.glucose_report_consent_at
+            ),
+            "report_terrain": not user_settings or user_settings.report_include_terrain,
+            "report_pace": not user_settings or user_settings.report_include_pace,
+            "report_cadence": not user_settings or user_settings.report_include_cadence,
             "energy_enabled": bool(user_settings and user_settings.desc_include_energy),
             "energy_format": user_settings.desc_format if user_settings else "compact",
             "club_options": club_options,
@@ -7010,7 +8953,7 @@ def ui_user_profile_update(
     max_heartrate: str = Form(""),   # on parse en int si non vide
     height_cm: str = Form(""),       # pareil en float
     weight_kg: str = Form(""),
-    is_pro: bool = Form(False),      # checkbox pro
+    profile_section: str = Form("legacy"),
     club_slug: str = Form(""),
     glucose_provider: str = Form(""),      # rétro-compat UI historique
     profile_image: UploadFile | None = File(None),  # 👈 fichier uploadé
@@ -7019,13 +8962,17 @@ def ui_user_profile_update(
     desc_include_energy: str | None = Form(None),
     desc_format: str | None = Form(None),
     desc_enable_auto_block: str | None = Form(None),
+    report_include_glucose: str | None = Form(None),
+    report_include_terrain: str | None = Form(None),
+    report_include_pace: str | None = Form(None),
+    report_include_cadence: str | None = Form(None),
+    report_settings_present: str | None = Form(None),
     share_show_club_logo: str | None = Form(None),
 ):
     """
     Traite le formulaire de profil utilisateur :
     - met à jour les infos de base
     - met à jour les infos physiologiques
-    - met à jour le statut is_pro
     - met à jour la préférence de source CGM (cgm_source)
     - gère l'upload de la photo de profil (stockée dans static/avatars)
     - met à jour les préférences de description Strava (gly/VAM/pace/cadence)
@@ -7033,6 +8980,8 @@ def ui_user_profile_update(
     guard = _guard_user_route(request, user_id)
     if guard:
         return guard
+    if profile_section not in {"legacy", "general", "club", "enrich"}:
+        raise HTTPException(status_code=400, detail="Rubrique de profil invalide.")
 
     db = SessionLocal()
     try:
@@ -7049,62 +8998,40 @@ def ui_user_profile_update(
                 status_code=404,
             )
 
-        # -------- Profil : champs texte simples --------
-        user.first_name = first_name or None
-        user.last_name  = last_name or None
-        user.location   = location or None
-        user.sex        = sex or None
-
-        # -------- Date de naissance --------
-        if birthdate:
+        if profile_section in {"legacy", "general"}:
             try:
-                user.birthdate = dt.date.fromisoformat(birthdate)
+                parsed_birthdate = dt.date.fromisoformat(birthdate) if birthdate else None
+                parsed_max_hr = int(max_heartrate) if max_heartrate else None
+                parsed_height = float(height_cm) if height_cm else None
+                parsed_weight = float(weight_kg) if weight_kg else None
             except ValueError:
-                pass
-        else:
-            user.birthdate = None
-
-        # -------- FC max --------
-        if max_heartrate:
-            try:
-                user.max_heartrate = int(max_heartrate)
-            except ValueError:
-                pass
-        else:
-            user.max_heartrate = None
-
-        # -------- Taille --------
-        if height_cm:
-            try:
-                user.height_cm = float(height_cm)
-            except ValueError:
-                pass
-        else:
-            user.height_cm = None
-
-        # -------- Poids --------
-        if weight_kg:
-            try:
-                user.weight_kg = float(weight_kg)
-            except ValueError:
-                pass
-        else:
-            user.weight_kg = None
-
-        # -------- Abonnement pro --------
-        user.is_pro = bool(is_pro)
+                raise HTTPException(status_code=400, detail="Vérifie les données personnelles saisies.")
+            if (parsed_max_hr is not None and not 80 <= parsed_max_hr <= 230) or any(
+                value is not None and (not math.isfinite(value) or value <= 0)
+                for value in (parsed_height, parsed_weight)
+            ):
+                raise HTTPException(status_code=400, detail="Vérifie les données sportives saisies.")
+            user.first_name = first_name or None
+            user.last_name = last_name or None
+            user.location = location or None
+            user.sex = sex or None
+            user.birthdate = parsed_birthdate
+            user.max_heartrate = parsed_max_hr
+            user.height_cm = parsed_height
+            user.weight_kg = parsed_weight
 
         # -------- Club --------
-        club_slug_value = (club_slug or "").strip().lower()
-        user.club_slug = club_slug_value if get_club_by_slug(club_slug_value, include_inactive=False) else None
+        if profile_section in {"legacy", "club"}:
+            club_slug_value = (club_slug or "").strip().lower()
+            user.club_slug = club_slug_value if get_club_by_slug(club_slug_value, include_inactive=False) else None
 
         # -------- Source CGM --------
         provider_val = (glucose_provider or "").strip().lower()
-        if provider_val in ("abbott", "dexcom", "medtronic_carelink", "nightscout"):
+        if profile_section == "legacy" and provider_val in ("abbott", "dexcom", "medtronic_carelink", "nightscout"):
             set_active_glucose_source(user, provider_val)
 
         # -------- Upload avatar --------
-        if profile_image and profile_image.filename:
+        if profile_section in {"legacy", "general"} and profile_image and profile_image.filename:
             valid_exts = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
             _, ext = os.path.splitext(profile_image.filename)
             ext = ext.lower()
@@ -7125,11 +9052,24 @@ def ui_user_profile_update(
             settings = UserSettings(user_id=user_id)
             db.add(settings)
 
-        settings.desc_enable_auto_block = bool(desc_enable_auto_block)
-        if desc_settings_present:
-            settings.desc_include_energy = bool(desc_include_energy)
-            settings.desc_format = desc_format if desc_format in {"compact", "terrain"} else "compact"
-        settings.share_show_club_logo = bool(share_show_club_logo)
+        if profile_section in {"legacy", "enrich"}:
+            settings.desc_enable_auto_block = bool(desc_enable_auto_block)
+            if desc_settings_present:
+                settings.desc_include_energy = bool(desc_include_energy)
+                settings.desc_format = desc_format if desc_format in {"compact", "terrain"} else "compact"
+            if report_settings_present:
+                glucose_consent_given = report_include_glucose == "1"
+                settings.report_include_glucose = glucose_consent_given
+                settings.glucose_report_consent_at = (
+                    settings.glucose_report_consent_at or dt.datetime.utcnow()
+                    if glucose_consent_given
+                    else None
+                )
+                settings.report_include_terrain = bool(report_include_terrain)
+                settings.report_include_pace = bool(report_include_pace)
+                settings.report_include_cadence = bool(report_include_cadence)
+        if profile_section in {"legacy", "club"}:
+            settings.share_show_club_logo = bool(share_show_club_logo)
 
         db.commit()
         db.refresh(user)
@@ -7138,7 +9078,8 @@ def ui_user_profile_update(
         db.close()
 
     return RedirectResponse(
-        url=f"/ui/user/{user_id}/profile",
+        url=(f"/ui/user/{user_id}/profile?saved={profile_section}#settings-{profile_section}"
+             if profile_section != "legacy" else f"/ui/user/{user_id}/profile"),
         status_code=302,
     )
 
@@ -7152,6 +9093,7 @@ def ui_runner_profile(
     period: str = Query("all"),           # "all" ou "last_12_months"
     tab: str = Query("ascent"),         # "ascent", "vam", "pace", ...
     db: Session = Depends(get_db),
+    exclusion_page: int = Query(1, ge=1, le=1_000_000),
 ):
     """
     Page 'profil coureur' :
@@ -7166,6 +9108,10 @@ def ui_runner_profile(
     user = db.query(models.User).get(user_id)
     if user is None:
         return HTMLResponse(status_code=404, content="User not found")
+
+    archive_stale = db.query(models.RunnerProfileArchiveMonth.id).filter_by(
+        user_id=user_id, stale=True,
+    ).first() is not None
 
     # 2) Déterminer la période
     now_utc = dt.datetime.utcnow()
@@ -7245,6 +9191,7 @@ def ui_runner_profile(
                 "modeled_pace_lookup_by_slope": modeled_pace_lookup_by_slope,
                 "pace_reference": pace_reference,
                 "source": "runner-profile",
+                "archive_stale": archive_stale,
             },
             headers={"Cache-Control": "no-store, max-age=0"},
         )
@@ -7373,9 +9320,10 @@ def ui_runner_profile(
             latest_dt = _safe_dt(valid_points_24h[-1].ts) if valid_points_24h else now_utc
             freshness_minutes = max(0, int((_safe_dt(now_utc) - latest_dt).total_seconds() // 60))
             delta_mgdl = None
-            trend_label = "Stable"
-            trend_tone = "stable"
+            trend_label = "Données insuffisantes"
+            trend_tone = "neutral"
             if len(values_24h) >= 2:
+                trend_label, trend_tone = "Stable", "stable"
                 delta_mgdl = values_24h[-1] - values_24h[-2]
                 if delta_mgdl >= 12:
                     trend_label, trend_tone = "En hausse", "up"
@@ -7456,6 +9404,11 @@ def ui_runner_profile(
                         "start_glucose": entry.get("start_mgdl"),
                         "avg_glucose": entry.get("avg_mgdl"),
                         "tir_percent": entry.get("tir_percent"),
+                        "partial_glucose": (
+                            entry.get("metrics_version") != "duration-v2"
+                            or entry.get("coverage_percent") is None
+                            or entry["coverage_percent"] < 100
+                        ),
                     }
                 )
 
@@ -7537,12 +9490,25 @@ def ui_runner_profile(
         date_to=date_to,
     )
     distance_projections = compute_distance_projections(series_matrix, distance_efforts)
+    recent_start = now_utc - dt.timedelta(days=90)
+    recent_series = get_series_splits_matrix(
+        db, user_id=user_id, sport=sport, date_from=recent_start,
+        date_to=now_utc, exact_dates=True, declared_running_only=True,
+    )
+    recent_efforts = get_cached_distance_efforts(
+        db, user_id=user_id, sport=sport, date_from=recent_start, date_to=now_utc,
+        declared_running_only=True,
+    )
+    recent_projections = compute_distance_projections(recent_series, recent_efforts)
 
     drift_activities = (
         db.query(models.Activity)
         .filter(models.Activity.user_id == user_id)
         .filter(models.Activity.elapsed_time >= 2700)
         .filter(sport_column_condition(models.Activity.sport, sport))
+        .filter(sport_activity_included(models.Activity.user_id, models.Activity.strava_activity_id))
+        .filter(models.Activity.start_date >= date_from if date_from is not None else True)
+        .filter(models.Activity.start_date < date_to if date_to is not None else True)
         .order_by(models.Activity.start_date.desc())
         .limit(24)
         .all()
@@ -7564,6 +9530,30 @@ def ui_runner_profile(
                 **drift_metric,
             })
 
+    archived_drift_query = db.query(models.RunnerProfileActivityContribution).filter(
+        models.RunnerProfileActivityContribution.user_id == user_id,
+        sport_column_condition(models.RunnerProfileActivityContribution.sport, sport),
+        models.RunnerProfileActivityContribution.metric_scope == "activity_meta",
+        sport_activity_included(models.RunnerProfileActivityContribution.user_id, models.RunnerProfileActivityContribution.strava_activity_id),
+    )
+    if date_from is not None:
+        archived_drift_query = archived_drift_query.filter(models.RunnerProfileActivityContribution.activity_start_date >= date_from)
+    if date_to is not None:
+        archived_drift_query = archived_drift_query.filter(models.RunnerProfileActivityContribution.activity_start_date < date_to)
+    live_ids = {activity.strava_activity_id for activity in drift_activities}
+    for archived in archived_drift_query.all():
+        extra = archived.extra if isinstance(archived.extra, dict) else {}
+        drift = extra.get("cardiac_drift")
+        if archived.strava_activity_id in live_ids or not isinstance(drift, dict) or not drift.get("available") or drift.get("percent") is None:
+            continue
+        cardiac_drift_rows.append({
+            **drift,
+            "activity_id": None,
+            "name": archived.activity_name or "Sortie archivée",
+            "date": archived.activity_start_date,
+        })
+    cardiac_drift_rows.sort(key=lambda row: _safe_dt(row["date"]) if row["date"] else dt.datetime.min.replace(tzinfo=dt.timezone.utc), reverse=True)
+
     cardiac_drift_history = {"available": False, "rows": [], "count": 0}
     if cardiac_drift_rows:
         recent_rows = cardiac_drift_rows[:10]
@@ -7574,7 +9564,7 @@ def ui_runner_profile(
             newest = sum(row["percent"] for row in recent_rows[:3]) / 3
             older = sum(row["percent"] for row in recent_rows[3:6]) / 3
             delta = newest - older
-            trend = "En amélioration" if delta < -1 else ("À surveiller" if delta > 1 else "Stable")
+            trend = "En baisse" if delta < -1 else ("En hausse" if delta > 1 else "Stable")
         cardiac_drift_history = {
             "available": True,
             "rows": recent_rows,
@@ -7583,6 +9573,24 @@ def ui_runner_profile(
             "stable_pct": round(stable_count / len(recent_rows) * 100),
             "trend": trend or "Première tendance",
         }
+
+    vam_records = []
+    stored_peaks = {
+        (peak.source_activity_id, peak.sport, peak.window_min): peak
+        for peak in db.query(models.UserVamArchivedPeak).filter_by(user_id=user_id).all()
+    }
+    for pr in db.query(models.UserVamPR).filter(
+        models.UserVamPR.user_id == user_id,
+        sport_column_condition(models.UserVamPR.sport, sport),
+        sport_activity_included(models.UserVamPR.user_id, models.UserVamPR.source_strava_activity_id),
+    ).order_by(models.UserVamPR.window_min).all():
+        archived_peak = stored_peaks.get((pr.source_strava_activity_id or 0, pr.sport, pr.window_min))
+        vam_records.append({
+            "window": pr.window_min,
+            "value": pr.vam_m_per_h,
+            "date": pr.start_ts,
+            "verified": bool(archived_peak and archived_peak.method == "window_exact_v2"),
+        })
 
     # Le profil est aussi injecté dans un graphique JavaScript avec `tojson`.
     # Les filtres de période ajoutent des datetime Python dans `profile.period`,
@@ -7660,13 +9668,13 @@ def ui_runner_profile(
     confidence = "élevée" if coverage_seconds >= 20 * 3600 else ("moyenne" if coverage_seconds >= 6 * 3600 else "à consolider")
     analytics_insights = []
     if best_climb:
-        analytics_insights.append({"tone": "strength", "label": "Point fort", "text": f"Ton meilleur rendement vertical observé se situe sur {slope_labels.get(best_climb[0], best_climb[0])}, à {round(best_climb[1])} m/h."})
+        analytics_insights.append({"tone": "neutral", "label": "Terrain", "text": f"Ta VAM observée la plus élevée se situe sur {slope_labels.get(best_climb[0], best_climb[0])}, à {round(best_climb[1])} m/h."})
     if cardiac_drift_history.get("available"):
         drift_average = cardiac_drift_history["average"]
         analytics_insights.append({
             "tone": "positive" if drift_average < 5 else "watch",
             "label": "Endurance",
-            "text": f"Ta dérive cardiaque récente est de {drift_average:+.1f} % : " + ("le rendement reste stable sur la durée." if drift_average < 5 else "la stabilité en fin d’effort reste un axe de travail."),
+            "text": f"Ta dérive cardiaque moyenne est de {drift_average:+.1f} % sur les sorties comparables retenues.",
         })
     if volume_delta_pct is not None:
         analytics_insights.append({"tone": "neutral", "label": "Charge", "text": f"Ton volume récent évolue de {volume_delta_pct:+d} % par rapport au calcul précédent."})
@@ -7690,6 +9698,45 @@ def ui_runner_profile(
         "volume_delta_pct": volume_delta_pct,
         "insights": analytics_insights[:3],
     }
+    if "runner_comparison_csrf" not in request.session:
+        request.session["runner_comparison_csrf"] = secrets.token_urlsafe(32)
+    runner_training_map = training_map(db, user_id, sport, now_utc)
+    runner_community = (
+        community_pace(db, user, "run", now_utc)
+        if canonicalize_sport_label(sport) == "run" else {"status": "unsupported_sport"}
+    )
+
+    exclusion_enabled = (
+        os.getenv("RUNNER_PROFILE_EXCLUSION_ENABLED") == "1"
+        and _get_session_user_id(request) == user_id
+    )
+    exclusion_choices = []
+    exclusion_links = {}
+    if exclusion_enabled:
+        contribution = models.RunnerProfileActivityContribution
+        exclusion = models.RunnerProfileActivityExclusion
+        exclusion_choices = db.query(contribution, exclusion.id).outerjoin(
+            exclusion, and_(
+                exclusion.user_id == contribution.user_id,
+                exclusion.strava_activity_id == contribution.strava_activity_id,
+            ),
+        ).filter(
+            contribution.user_id == user_id,
+            contribution.metric_scope == "activity_meta",
+            contribution.activity_start_date.isnot(None),
+            sport_column_condition(contribution.sport, sport),
+        ).order_by(
+            # Keep older exclusions accessible for restoration.
+            exclusion.id.is_(None), contribution.activity_start_date.desc(), contribution.id.desc(),
+        ).offset((exclusion_page - 1) * 30).limit(31).all()
+        for key, target_page in (
+            ("previous", exclusion_page - 1 if exclusion_page > 1 else None),
+            ("next", exclusion_page + 1 if len(exclusion_choices) > 30 else None),
+        ):
+            if target_page is not None:
+                query = urlencode({"sport": sport, "period": period, "tab": tab, "exclusion_page": target_page})
+                exclusion_links[key] = f"?{query}#runner-exclusions"
+        exclusion_choices = exclusion_choices[:30]
 
     return templates.TemplateResponse(
         "runner_profile.html",
@@ -7716,12 +9763,85 @@ def ui_runner_profile(
             "series_matrix": series_matrix,
             "volume_weekly_summary": volume_weekly_summary,
             "distance_projections": distance_projections,
+            "recent_projections": recent_projections,
             "cardiac_drift_history": cardiac_drift_history,
+            "vam_records": vam_records,
             "runner_analytics": runner_analytics,
+            "runner_training_map": runner_training_map,
+            "runner_community": runner_community,
+            "runner_comparison_csrf": request.session["runner_comparison_csrf"],
             "athlete_summary": load_athlete_summary(db,user_id,sport,date_from,date_to),
             "archived_training_summary": archived_training_summary,
+            "archive_stale": archive_stale,
+            "exclusion_enabled": exclusion_enabled,
+            "exclusion_choices": exclusion_choices,
+            "exclusion_page": exclusion_page,
+            "exclusion_links": exclusion_links,
         },
     )
+
+
+@app.post("/ui/user/{user_id}/runner-profile/activity-exclusion")
+def ui_runner_activity_exclusion(
+    request: Request,
+    user_id: int,
+    strava_activity_id: int = Form(...),
+    choice: Literal["exclude", "restore"] = Form(...),
+    csrf_token: str = Form(...),
+    sport: str = Form("run"),
+    period: str = Form("all"),
+    tab: str = Form("ascent"),
+    exclusion_page: int = Form(1, ge=1, le=1_000_000),
+    db: Session = Depends(get_db),
+):
+    if os.getenv("RUNNER_PROFILE_EXCLUSION_ENABLED") != "1":
+        raise HTTPException(status_code=404)
+    if _get_session_user_id(request) != user_id:
+        raise HTTPException(status_code=403, detail="Ce profil ne t’appartient pas.")
+    expected = request.session.get("runner_comparison_csrf")
+    if not expected or not secrets.compare_digest(expected.encode(), csrf_token.encode()):
+        raise HTTPException(status_code=403, detail="Session expirée : recharge la page et réessaie.")
+    query = urlencode({"sport": sport, "period": period, "tab": tab, "exclusion_page": exclusion_page})
+    back_url = f"/ui/user/{user_id}/runner-profile?{query}#runner-exclusions"
+    try:
+        set_activity_sport_exclusion(db, user_id=user_id, strava_activity_id=strava_activity_id,
+                                     excluded=choice == "exclude")
+        db.commit()
+    except ValueError as exc:
+        db.rollback()
+        return templates.TemplateResponse(
+            "error.html", {"request": request, "title": "Sortie non modifiée", "message": str(exc),
+                           "back_url": back_url}, status_code=409,
+        )
+    return RedirectResponse(back_url, status_code=303)
+
+
+@app.post("/ui/user/{user_id}/runner-profile/comparison")
+def ui_runner_comparison_update(
+    request: Request,
+    user_id: int,
+    choice: str = Form(...),
+    csrf_token: str = Form(...),
+    sport: str = Form("run"),
+    period: str = Form("all"),
+    db: Session = Depends(get_db),
+):
+    guard = _guard_user_route(request, user_id)
+    if guard:
+        return guard
+    expected = request.session.get("runner_comparison_csrf", "")
+    if not expected or not secrets.compare_digest(expected, csrf_token):
+        raise HTTPException(status_code=403, detail="Session expirée : recharge la page et réessaie.")
+    if choice not in {"enable", "disable"}:
+        raise HTTPException(status_code=400, detail="Choix de participation invalide.")
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="Utilisateur introuvable.")
+    user.runner_comparison_opt_in = choice == "enable"
+    user.runner_comparison_consent_at = dt.datetime.utcnow() if user.runner_comparison_opt_in else None
+    db.commit()
+    query = urlencode({"sport": sport, "period": period})
+    return RedirectResponse(f"/ui/user/{user_id}/runner-profile?{query}#runner-community", status_code=303)
 
 
 @app.post("/ui/user/{user_id}/runner-profile/pace-projection", response_class=JSONResponse)
@@ -7731,6 +9851,7 @@ async def ui_runner_profile_pace_projection(
     sport: str = Form("run"),
     period: str = Form("all"),
     course_id: str = Form(""),
+    allow_incomplete_elevation: bool = Form(False),
     gpx_file: UploadFile | None = File(None),
     db: Session = Depends(get_db),
 ):
@@ -7760,7 +9881,9 @@ async def ui_runner_profile_pace_projection(
         dist_by_band, total_distance, km_segments, elevation_profile = _compute_slope_distribution_from_gpx(
             file_bytes,
             smoothing_radius_m=float((official_course or {}).get("gpx_elevation_smoothing_m") or 0.0),
+            include_unmeasured_points=allow_incomplete_elevation,
         )
+        has_complete_elevation = math.isclose(sum(dist_by_band.values()), total_distance, abs_tol=0.01)
         dist_by_band, total_distance, km_segments, elevation_profile = _calibrate_gpx_projection_to_official_course(
             dist_by_band,
             total_distance,
@@ -7808,7 +9931,9 @@ async def ui_runner_profile_pace_projection(
             )
         ],
         "km_splits": km_rows,
-        "elevation_profile": elevation_profile,
+        "has_complete_elevation": has_complete_elevation,
+        "route_profile": elevation_profile,
+        "elevation_profile": [point for point in elevation_profile if point["elevation_m"] is not None],
         "official_course": official_course,
     }
 
@@ -9211,27 +11336,67 @@ def _fulfill_paid_plan_attempt(db: Session, checkout_session_id: str) -> PlanPay
 
 
 def _delete_user_account_data(db: Session, user: User) -> None:
+    clear_auth_email_buckets(db, user.email)
+    payment_attempts = db.query(PlanPaymentAttempt).filter(PlanPaymentAttempt.user_id == user.id).all()
+    for attempt in payment_attempts:
+        existing_record = db.query(models.AnonymizedPaymentRecord).filter(
+            models.AnonymizedPaymentRecord.source_attempt_id == attempt.id
+        ).one_or_none()
+        if existing_record is None:
+            db.add(models.AnonymizedPaymentRecord(
+                source_attempt_id=attempt.id,
+                course_name="Plan de course",
+                amount_cents=attempt.amount_cents,
+                currency=attempt.currency,
+                status=attempt.status,
+                stripe_checkout_session_id=attempt.stripe_checkout_session_id,
+                stripe_payment_intent_id=attempt.stripe_payment_intent_id,
+                payment_confirmation_sent_at=attempt.payment_confirmation_sent_at,
+                created_at=attempt.created_at,
+                updated_at=attempt.updated_at,
+            ))
+        attempt.course_plan_id = None
+
+    db.query(CoursePlanDownload).filter(CoursePlanDownload.user_id == user.id).delete()
+    course_plans = db.query(models.CoursePlan).filter(models.CoursePlan.user_id == user.id).all()
+    for course_plan in course_plans:
+        course_plan.payment_attempt_id = None
+    db.flush()
+    for course_plan in course_plans:
+        db.delete(course_plan)
+    for attempt in payment_attempts:
+        db.delete(attempt)
+
     activities = db.query(Activity).filter(Activity.user_id == user.id).all()
     for activity in activities:
         db.delete(activity)
 
+    db.query(models.StravaConnectionState).filter(models.StravaConnectionState.user_id == user.id).delete()
     db.query(StravaToken).filter(StravaToken.user_id == user.id).delete()
+    db.query(models.PasswordResetToken).filter(models.PasswordResetToken.user_id == user.id).delete()
     db.query(LibreCredentials).filter(LibreCredentials.user_id == user.id).delete()
     db.query(DexcomToken).filter(DexcomToken.user_id == user.id).delete()
     db.query(CareLinkCredential).filter(CareLinkCredential.user_id == user.id).delete()
     db.query(NightscoutCredential).filter(NightscoutCredential.user_id == user.id).delete()
-    db.query(CoursePlanDownload).filter(CoursePlanDownload.user_id == user.id).delete()
-    db.query(PlanPaymentAttempt).filter(PlanPaymentAttempt.user_id == user.id).delete()
     db.query(PlanCreditWallet).filter(PlanCreditWallet.user_id == user.id).delete()
     db.query(UserLoginEvent).filter(UserLoginEvent.user_id == user.id).delete()
+    db.query(models.PurchaseClickEvent).filter(models.PurchaseClickEvent.user_id == user.id).delete()
     db.query(GlucosePoint).filter(GlucosePoint.user_id == user.id).delete()
     db.query(UserSettings).filter(UserSettings.user_id == user.id).delete()
+    db.query(ActivityEnrichmentJob).filter(ActivityEnrichmentJob.user_id == user.id).delete()
+    db.query(models.StravaCleanupRun).filter(models.StravaCleanupRun.user_id == user.id).update(
+        {models.StravaCleanupRun.user_id: None},
+        synchronize_session=False,
+    )
     db.query(models.UserVamPR).filter(models.UserVamPR.user_id == user.id).delete()
+    db.query(models.UserVamArchivedPeak).filter(models.UserVamArchivedPeak.user_id == user.id).delete()
     db.query(ActivityVamPeak).filter(ActivityVamPeak.user_id == user.id).delete()
     db.query(models.RunnerProfileActivityContribution).filter(
         models.RunnerProfileActivityContribution.user_id == user.id
     ).delete()
     db.query(models.RunnerProfileMonthly).filter(models.RunnerProfileMonthly.user_id == user.id).delete()
+    db.query(models.RunnerProfileArchiveMonth).filter(models.RunnerProfileArchiveMonth.user_id == user.id).delete()
+    db.query(models.RunnerProfileActivityExclusion).filter(models.RunnerProfileActivityExclusion.user_id == user.id).delete()
     db.delete(user)
 
 def _render_login_page(request: Request):
@@ -9318,31 +11483,59 @@ def ui_login(
     - sinon -> affiche une page d'erreur élégante
     """
     db = SessionLocal()
+    retry_after = None
+    user_id = None
     try:
-        user = db.query(User).filter(User.email == email).first()
+        retry_after = login_rate_limit_retry_after(db, request, email)
+        if retry_after is None:
+            user = db.query(User).filter(User.email == email).first()
+            login_valid = bool(user and pwd_context.verify(password, user.password_hash))
+            if login_valid:
+                user_id = int(user.id)
+                clear_login_failures(db, request, email)
+            else:
+                retry_after = record_login_failure(db, request, email)
     finally:
         db.close()
 
     next_path = _sanitize_next_path(next)
 
-    if not user or not pwd_context.verify(password, user.password_hash):
+    if retry_after is not None:
         return templates.TemplateResponse(
             "login_error.html",
-            {"request": request, "email": email, "login_next": next_path or ""},
+            {
+                "request": request,
+                "email": email,
+                "login_next": next_path or "",
+                "login_error_message": "Trop de tentatives de connexion. Réessaie dans quelques minutes.",
+            },
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    if user_id is None:
+        return templates.TemplateResponse(
+            "login_error.html",
+            {
+                "request": request,
+                "email": email,
+                "login_next": next_path or "",
+                "login_error_message": "L'adresse e-mail ou le mot de passe est incorrect.",
+            },
             status_code=401
         )
 
-    request.session["user_id"] = int(user.id)
+    request.session["user_id"] = user_id
     try:
         login_db = SessionLocal()
-        login_db.add(UserLoginEvent(user_id=user.id))
+        login_db.add(UserLoginEvent(user_id=user_id))
         login_db.commit()
     except Exception:
-        logger.exception("[AUTH] Impossible d'enregistrer la connexion de l'utilisateur %s", user.id)
+        logger.exception("[AUTH] Impossible d'enregistrer la connexion de l'utilisateur %s", user_id)
     finally:
         if 'login_db' in locals():
             login_db.close()
-    return RedirectResponse(url=next_path or f"/ui/user/{user.id}", status_code=302)
+    return RedirectResponse(url=next_path or f"/ui/user/{user_id}", status_code=302)
 
 
 @app.get("/ui/forgot-password", response_class=HTMLResponse)
@@ -9354,6 +11547,16 @@ def ui_forgot_password_form(request: Request):
 def ui_forgot_password_send(request: Request, email: str = Form(...)):
     db = SessionLocal()
     try:
+        retry_after = password_reset_rate_limit_retry_after(db, request, email)
+        if retry_after is None:
+            retry_after = record_password_reset_attempt(db, request, email)
+        if retry_after is not None:
+            raise HTTPException(
+                status_code=429,
+                detail="Trop de demandes de réinitialisation. Réessayez plus tard.",
+                headers={"Retry-After": str(retry_after)},
+            )
+
         user = db.query(User).filter(User.email == email).first()
         if user:
             token = secrets.token_urlsafe(32)
@@ -9367,7 +11570,7 @@ def ui_forgot_password_send(request: Request, email: str = Form(...)):
             db.add(rec)
             db.commit()
 
-            base_url = str(request.base_url).rstrip("/")
+            base_url = _get_app_base_url()
             reset_url = f"{base_url}/ui/reset-password?token={token}"
             _send_reset_email(to_email=user.email, reset_url=reset_url)
     finally:
@@ -9540,6 +11743,54 @@ def ui_runner_profile_history(
         db.close()
 
 
+def _activity_elevation_windows(points):
+    windows = (
+        ("15m", "15 min", 15 * 60),
+        ("1h", "1 h", 60 * 60),
+        ("2h", "2 h", 2 * 60 * 60),
+        ("5h", "5 h", 5 * 60 * 60),
+    )
+    times, cumulative_gain = [], []
+    total_gain = total_loss = 0.0
+    previous_altitude = None
+    first_elevation_time = None
+    elevation_available = False
+    for point in points:
+        altitude = float(point.altitude) if point.altitude is not None else None
+        if altitude is not None and previous_altitude is not None:
+            delta = altitude - previous_altitude
+            total_gain += max(0.0, delta)
+            total_loss += max(0.0, -delta)
+        if altitude is not None:
+            previous_altitude = altitude
+            if point.elapsed_time is not None:
+                if first_elevation_time is None:
+                    first_elevation_time = point.elapsed_time
+                elif point.elapsed_time > first_elevation_time:
+                    elevation_available = True
+        if point.elapsed_time is not None:
+            times.append(float(point.elapsed_time))
+            cumulative_gain.append(total_gain)
+
+    results = {}
+    for window_id, label, seconds in windows:
+        best_gain = best_duration = 0.0
+        start_index = 0
+        for index, elapsed in enumerate(times):
+            while start_index < index and elapsed - times[start_index] > seconds:
+                start_index += 1
+            window_gain = cumulative_gain[index] - cumulative_gain[start_index]
+            if window_gain > best_gain:
+                best_gain = window_gain
+                best_duration = elapsed - times[start_index]
+        results[window_id] = {
+            "label": label,
+            "gain": best_gain,
+            "vam": (best_gain * 3600.0 / best_duration) if best_duration > 0 else None,
+        }
+    return total_loss, results, elevation_available
+
+
 @app.get("/ui/user/{user_id}", response_class=HTMLResponse)
 def ui_user_dashboard(user_id: int, request: Request):
     """
@@ -9579,7 +11830,7 @@ def ui_user_dashboard(user_id: int, request: Request):
     vam_highlights = []
     dash_distance_projections = []
     runner_profile_overview = {"zones": {}}
-    dashboard_cohort_curves = {"zones": {}, "minimum_runners": 8}
+    dashboard_cohort_curves = {"zones": {}, "minimum_runners": MIN_COHORT_RUNNERS}
     dashboard_pace_reference = {}
     dashboard_pace_lookup = {}
     dashboard_modeled_pace_lookup = {}
@@ -9696,13 +11947,6 @@ def ui_user_dashboard(user_id: int, request: Request):
             recent_stream_points_count = len(recent_stream_rows)
             for stream_point in recent_stream_rows:
                 recent_streams_by_activity[int(stream_point.activity_id)].append(stream_point)
-
-        dashboard_windows = (
-            ("15m", "15 min", 15 * 60),
-            ("1h", "1 h", 60 * 60),
-            ("2h", "2 h", 2 * 60 * 60),
-            ("5h", "5 h", 5 * 60 * 60),
-        )
 
         def _dashboard_sparkline(values, width=320, height=72):
             clean = [float(value) for value in values if value is not None]
@@ -9824,39 +12068,7 @@ def ui_user_dashboard(user_id: int, request: Request):
             if len(gps) > 200:
                 step = max(1, len(gps) // 200)
                 gps = gps[::step]
-            times, cumulative_gain = [], []
-            total_gain_calc = total_loss_calc = 0.0
-            previous_altitude = None
-            for point in stream_rows:
-                altitude = float(point.altitude) if point.altitude is not None else None
-                if altitude is not None and previous_altitude is not None:
-                    delta = altitude - previous_altitude
-                    total_gain_calc += max(0.0, delta)
-                    total_loss_calc += max(0.0, -delta)
-                if altitude is not None:
-                    previous_altitude = altitude
-                if point.elapsed_time is not None:
-                    times.append(float(point.elapsed_time))
-                    cumulative_gain.append(total_gain_calc)
-
-            dplus_windows = {}
-            for window_id, window_label, seconds in dashboard_windows:
-                best_gain = 0.0
-                best_duration = 0.0
-                start_index = 0
-                for index, elapsed in enumerate(times):
-                    while start_index < index and elapsed - times[start_index] > seconds:
-                        start_index += 1
-                    window_gain = cumulative_gain[index] - cumulative_gain[start_index]
-                    if window_gain > best_gain:
-                        best_gain = window_gain
-                        best_duration = elapsed - times[start_index]
-                window_vam = (best_gain * 3600.0 / best_duration) if best_duration > 0 else None
-                dplus_windows[window_id] = {
-                    "label": window_label,
-                    "gain": best_gain,
-                    "vam": window_vam,
-                }
+            total_loss_calc, dplus_windows, _ = _activity_elevation_windows(stream_rows)
 
             # 🎯 couleur par niveau
             level = a.level
@@ -10056,6 +12268,7 @@ def ui_user_dashboard(user_id: int, request: Request):
                     )
                     .filter(models.RunnerProfileActivityContribution.user_id == user_id)
                     .filter(models.RunnerProfileActivityContribution.metric_scope == "slope_zone")
+                    .filter(sport_activity_included(models.RunnerProfileActivityContribution.user_id, models.RunnerProfileActivityContribution.strava_activity_id))
                     .filter(models.RunnerProfileActivityContribution.activity_start_date.isnot(None))
                     .filter(models.RunnerProfileActivityContribution.activity_start_date >= recent_hr_cutoff)
                     .group_by(models.RunnerProfileActivityContribution.hr_zone)
@@ -10172,6 +12385,7 @@ def ui_user_dashboard(user_id: int, request: Request):
             )
             .filter(models.RunnerProfileActivityContribution.user_id == user_id)
             .filter(models.RunnerProfileActivityContribution.metric_scope == "activity_meta")
+            .filter(sport_activity_included(models.RunnerProfileActivityContribution.user_id, models.RunnerProfileActivityContribution.strava_activity_id))
             .filter(models.RunnerProfileActivityContribution.activity_start_date.isnot(None))
             .filter(models.RunnerProfileActivityContribution.activity_start_date >= mix_since)
             .all()
@@ -10247,6 +12461,7 @@ def ui_user_dashboard(user_id: int, request: Request):
             )
             .join(models.Activity, models.Activity.id == models.UserVamPR.activity_id, isouter=True)
             .filter(models.UserVamPR.user_id == user_id)
+            .filter(sport_activity_included(models.UserVamPR.user_id, models.UserVamPR.source_strava_activity_id))
             .order_by(models.UserVamPR.sport.asc(), models.UserVamPR.window_min.asc())
             .all()
         ) if plan_builder_enabled else []
@@ -10267,6 +12482,7 @@ def ui_user_dashboard(user_id: int, request: Request):
             )
             .join(models.Activity, models.Activity.id == models.ActivityZoneSlopeAgg.activity_id)
             .filter(models.Activity.user_id == user_id)
+            .filter(sport_activity_included(models.Activity.user_id, models.Activity.strava_activity_id))
         )
 
         if hr_zone_filter and hr_zone_filter.lower() != "all":
@@ -10378,6 +12594,9 @@ def ui_user_dashboard(user_id: int, request: Request):
             "daily_glucose_day_end": daily_glucose_day_end,
             "show_daily_glucose": show_daily_glucose,
             "dashboard_warning": dashboard_warning,
+            "archive_stale": db.query(models.RunnerProfileArchiveMonth.id).filter_by(
+                user_id=user_id, stale=True,
+            ).first() is not None,
             "custom_course_mode": custom_course_mode,
             "plan_builder_enabled": plan_builder_enabled,
             "plan_builder_available": PLAN_BUILDER_ENABLED,
@@ -10431,13 +12650,6 @@ def ui_user_activities(user_id: int, request: Request):
     availability = request.query_params.get("data", "all")
     days = {"30":30,"90":90,"365":365}.get(period)
 
-    WINDOW_DEFS = [
-        {"id": "15m", "label": "15 min", "seconds": 15 * 60},
-        {"id": "1h", "label": "1 h", "seconds": 60 * 60},
-        {"id": "2h", "label": "2 h", "seconds": 2 * 60 * 60},
-        {"id": "5h", "label": "5 h", "seconds": 5 * 60 * 60},
-    ]
-
     def _build_activity_row(activity: Activity) -> dict:
         summary = activity.analytics_summary or {}
         start_dt = _safe_dt(activity.start_date)
@@ -10449,7 +12661,7 @@ def ui_user_activities(user_id: int, request: Request):
             "elevation_gain_m": activity.total_elevation_gain,
             "elevation_loss_m": summary.get("elevation_loss_m"),
             "duration_str": _format_duration(activity.elapsed_time) if activity.elapsed_time else "—",
-            "dplus_windows": {}, "sport": activity.sport,
+            "sport": activity.sport,
             "altitude_profile": sparkline([{"x":p["x"],"y":p.get("altitude")} for p in effort]),
             "glucose_profile": sparkline(summary.get("glucose_chart") or [],glucose=True),
             "glycemia": summary.get("glycemia") or {}, "energy": summary.get("energy") or {},
@@ -10467,16 +12679,56 @@ def ui_user_activities(user_id: int, request: Request):
         if availability=="glucose": activity_query=activity_query.filter(Activity.time_in_range_percent.isnot(None))
         if availability=="missing": activity_query=activity_query.filter(Activity.time_in_range_percent.is_(None))
         total_activities = activity_query.count()
+        page = min(page, max(1, (total_activities + page_size - 1) // page_size))
         offset = (page - 1) * page_size
         activities = (
             activity_query
-            .order_by(desc(Activity.start_date))
+            .order_by(desc(Activity.start_date), desc(Activity.id))
             .offset(offset)
             .limit(page_size)
             .all()
         )
 
         activity_rows = [_build_activity_row(act) for act in activities]
+        missing_previews = {
+            row["id"]: row for row in activity_rows
+            if not row["altitude_profile"] or not row["glucose_profile"] or row["elevation_loss_m"] is None
+        }
+        if missing_previews:
+            streams_by_activity = defaultdict(list)
+            for point in (
+                db.query(
+                    ActivityStreamPoint.activity_id, ActivityStreamPoint.elapsed_time,
+                    ActivityStreamPoint.altitude, ActivityStreamPoint.glucose_mgdl,
+                )
+                .filter(ActivityStreamPoint.activity_id.in_(list(missing_previews)))
+                .order_by(ActivityStreamPoint.activity_id, ActivityStreamPoint.idx)
+            ):
+                streams_by_activity[point.activity_id].append(point)
+
+            for activity in activities:
+                row = missing_previews.get(activity.id)
+                points = streams_by_activity.get(activity.id)
+                if row is None or not points:
+                    continue
+                if not row["altitude_profile"]:
+                    row["altitude_profile"] = sparkline([
+                        {"x": point.elapsed_time, "y": point.altitude}
+                        for point in points if point.elapsed_time is not None
+                    ])
+                if row["elevation_loss_m"] is None:
+                    loss, _, available = _activity_elevation_windows(points)
+                    if available:
+                        row["elevation_loss_m"] = loss
+                if not row["glucose_profile"]:
+                    start = _safe_dt(activity.start_date)
+                    if start is not None:
+                        end = start + dt.timedelta(seconds=activity.elapsed_time) if activity.elapsed_time else None
+                        samples = [
+                            {"ts": start + dt.timedelta(seconds=point.elapsed_time), "mgdl": point.glucose_mgdl}
+                            for point in points if point.elapsed_time is not None and point.glucose_mgdl is not None
+                        ]
+                        row["glucose_profile"] = sparkline(glucose_chart_series(samples, start, end), glucose=True)
         has_prev = page > 1
         has_next = offset + page_size < total_activities
 
@@ -10489,7 +12741,6 @@ def ui_user_activities(user_id: int, request: Request):
             "request": request,
             "user": user,
             "activities": activity_rows,
-            "window_defs": WINDOW_DEFS,
             "filters": {"sport":sport,"period":period,"data":availability},
             "pagination": {
                 "page": page,
@@ -10585,6 +12836,12 @@ def ui_user_activity_detail(user_id: int, activity_id: int, request: Request):
         if not activity:
             return HTMLResponse("Activité introuvable", status_code=404)
 
+        report_job = db.query(ActivityEnrichmentJob).filter_by(
+            user_id=user_id, strava_activity_id=activity.strava_activity_id,
+            status="failed", last_reason="strava_description_invalid",
+        ).one_or_none()
+        report_error = report_job.last_error if report_job else None
+
         glucose_source_connected = bool(
             db.query(LibreCredentials.id).filter(LibreCredentials.user_id == user_id).first()
             or has_dexcom_share_credentials(
@@ -10595,7 +12852,8 @@ def ui_user_activity_detail(user_id: int, activity_id: int, request: Request):
         )
 
         sport_norm = (activity.sport or activity.activity_type or "").lower()
-        is_running_activity = sport_norm == "run"
+        analysis_sport = sport_norm if sport_norm in {"run", "ride", "ski_alpine", "ski_nordic", "ski_rando"} else normalize_activity_type(sport_norm)
+        is_running_activity = analysis_sport == "run"
 
         # --- 2) STREAM POINTS ---
         points = (
@@ -10604,6 +12862,21 @@ def ui_user_activity_detail(user_id: int, activity_id: int, request: Request):
             .order_by(ActivityStreamPoint.idx.asc())
             .all()
         )
+        def analysis_number(value):
+            return float(value) if value is not None and math.isfinite(float(value)) else None
+
+        detailed_stream = [{
+            "time": analysis_number(p.elapsed_time),
+            "distance": analysis_number(p.distance),
+            "altitude": analysis_number(p.altitude),
+            "grade": analysis_number(p.slope_percent if p.slope_percent is not None else p.grade),
+            "heart": analysis_number(p.heartrate),
+            "cadence": analysis_number(p.cadence),
+            "power": analysis_number(p.watts),
+            "speed": analysis_number(p.velocity),
+            "moving": p.moving,
+        } for p in points]
+        _, activity_dplus_windows, activity_elevation_available = _activity_elevation_windows(points)
         analysis_start = _safe_dt(activity.start_date)
         analysis_end = analysis_start + dt.timedelta(seconds=activity.elapsed_time or 0)
         surrounding_glucose = load_glucose_graph_from_db(db,user_id,analysis_start-dt.timedelta(minutes=30),analysis_end+dt.timedelta(hours=2),margin_min=0)
@@ -10613,7 +12886,9 @@ def ui_user_activity_detail(user_id: int, activity_id: int, request: Request):
         activity_analytics = activity.analytics_summary or build_activity_analytics(activity,user,points,analysis_samples)
         activity_analytics = dict(activity_analytics)
         # Match the existing overview terrain cards: descents <= -5%, climbs >= 5%.
-        activity_analytics["energy"] = activity_energy(points, user.weight_kg, sport=activity.sport or "unknown", max_hr=user.max_heartrate, duration_seconds=activity.elapsed_time, terrain_threshold=5)
+        raw_energy_sport = (activity.activity_type or "").lower()
+        energy_sport = raw_energy_sport if raw_energy_sport in {"walk", "hike"} else activity.sport or "unknown"
+        activity_analytics["energy"] = activity_energy(points, user.weight_kg, sport=energy_sport, max_hr=user.max_heartrate, duration_seconds=activity.elapsed_time, terrain_threshold=5)
         activity_analytics["glycemia"] = {key:value for key,value in glucose_analysis.items() if key != "intervals"}
         activity_analytics["glucose_chart"] = downsample([{ "x":(p["x"]-analysis_start.timestamp())/60,"y":p["y"]} for p in glucose_chart_series(analysis_samples,analysis_start,analysis_end)])
         activity_analytics["glucose_intervals"] = [{"start":(v["start"]-analysis_start.timestamp())/60,"end":(v["end"]-analysis_start.timestamp())/60,"mgdl":v["mgdl"]} for v in glucose_analysis["intervals"]]
@@ -11354,7 +13629,7 @@ def ui_user_activity_detail(user_id: int, activity_id: int, request: Request):
                 "key": terrain_key,
                 "label": terrain_labels[terrain_key],
                 "distance_km": round(distance_m / 1000.0, 1) if distance_m else None,
-                "pace": format_pace_short(distance_m, seconds) if seconds > 0 and distance_m > 0 else "–",
+                "pace": (format_pace_short(distance_m, seconds) if is_running_activity else format_speed_short(distance_m, seconds)) if seconds > 0 and distance_m > 0 else "–",
                 "vam": round(vertical_rate) if vertical_rate is not None else None,
                 "hr": round(sum(accumulator["hr"]) / len(accumulator["hr"])) if accumulator["hr"] else None,
                 "glucose": round(sum(accumulator["glucose"]) / len(accumulator["glucose"])) if accumulator["glucose"] else None,
@@ -11481,7 +13756,7 @@ def ui_user_activity_detail(user_id: int, activity_id: int, request: Request):
             if dur_sec > 0 and longueur_m > 0:
                 sec_per_km = dur_sec / (longueur_m / 1000.0)
                 if sec_per_km > 0:
-                    avg_pace_str = format_pace(sec_per_km)
+                    avg_pace_str = format_pace(sec_per_km) if is_running_activity else format_speed_kmh(sec_per_km)
 
             hr_avg = None
             if hr_count > 0:
@@ -11540,7 +13815,7 @@ def ui_user_activity_detail(user_id: int, activity_id: int, request: Request):
 
                 if dur > 0 and prev["longueur_m"] > 0:
                     sec_per_km = dur / (prev["longueur_m"] / 1000.0)
-                    prev["avg_pace"] = format_pace(sec_per_km) if sec_per_km > 0 else None
+                    prev["avg_pace"] = (format_pace(sec_per_km) if is_running_activity else format_speed_kmh(sec_per_km)) if sec_per_km > 0 else None
                 else:
                     prev["avg_pace"] = None
 
@@ -11650,8 +13925,8 @@ def ui_user_activity_detail(user_id: int, activity_id: int, request: Request):
                     a["hr_vals"].append(float(p.heartrate))
 
                 # Cadence -> ppm
-                if p.cadence is not None:
-                    a["cad_vals"].append(float(p.cadence) * 2.0)
+                if p.cadence is not None and analysis_sport in {"run", "ride"}:
+                    a["cad_vals"].append(float(p.cadence) * (2.0 if analysis_sport == "run" else 1.0))
 
                 # Glycémie
                 if p.glucose_mgdl is not None:
@@ -11701,7 +13976,7 @@ def ui_user_activity_detail(user_id: int, activity_id: int, request: Request):
                     dist_seg_m = a["last_dist"] - a["first_dist"]
                     dur_seg_s = a["last_time"] - a["first_time"]
                     sec_per_km = dur_seg_s / (dist_seg_m / 1000.0)
-                    pace_str = format_pace_for_split(sec_per_km)
+                    pace_str = format_pace_for_split(sec_per_km) if is_running_activity else format_speed_kmh(sec_per_km)
 
                 hr_avg = round(sum(a["hr_vals"]) / len(a["hr_vals"])) if a["hr_vals"] else None
                 cad_avg = round(sum(a["cad_vals"]) / len(a["cad_vals"])) if a["cad_vals"] else None
@@ -11751,16 +14026,38 @@ def ui_user_activity_detail(user_id: int, activity_id: int, request: Request):
         db.close()
 
     # --- RETURN PAGE ---
+    if "strava_report_csrf" not in request.session:
+        request.session["strava_report_csrf"] = secrets.token_urlsafe(32)
     return templates.TemplateResponse(
         "activity_detail.html",
         {
             "request": request,
             "user": user,
             "activity": activity,
+            "strava_report_csrf": request.session["strava_report_csrf"],
+            "report_error": report_error,
             "activity_analytics": activity_analytics, "phase_glucose": phase_glucose,
+            "detailed_analysis": {
+                "sport": analysis_sport,
+                "points": detailed_stream,
+                "glucose": activity_analytics["glucose_chart"],
+                "glucose_intervals": activity_analytics["glucose_intervals"],
+                "glucose_summary": activity_analytics["glycemia"],
+                "name": activity.name or "Ma sortie",
+                "date": activity.start_date.strftime("%d/%m/%Y"),
+                "distance": analysis_number(activity.distance),
+                "duration": analysis_number(activity.elapsed_time),
+                "gain": analysis_number(activity.total_elevation_gain),
+                "heart": analysis_number(activity.average_heartrate),
+                "climbs": climbs,
+            },
             "dist_km": round(dist_km, 2),
             "dplus": dplus,
             "duration_sec": duration_sec,
+            "activity_average_pace": format_pace_short(activity.distance, duration_sec),
+            "activity_average_speed": format_speed_short(activity.distance, duration_sec),
+            "activity_dplus_windows": activity_dplus_windows,
+            "activity_elevation_available": activity_elevation_available,
             "fc": fc,
             "gly_avg": gly_avg,
             "level": level,
@@ -11802,6 +14099,7 @@ def ui_user_activity_detail(user_id: int, activity_id: int, request: Request):
             "split_km_options": split_km_options,
             "splits_rows": splits_rows,
             "is_running_activity": is_running_activity,
+            "analysis_sport": analysis_sport,
             "cardiac_drift": cardiac_drift,
 
         }
@@ -11904,6 +14202,70 @@ async def ui_user_activity_share(user_id: int, activity_id: int, request: Reques
 #-------------------------------------------------------------------------------
 # SUPPRESSION D’UNE ACTIVITÉ
 #-------------------------------------------------------------------------------
+@app.post("/ui/user/{user_id}/activity/{activity_id}/remove-strava-report")
+async def ui_user_activity_remove_strava_report(request: Request, user_id: int, activity_id: int, csrf_token: str = Form("")):
+    guard = _guard_user_route(request, user_id)
+    if guard:
+        return guard
+    expected = request.session.get("strava_report_csrf", "")
+    if not expected or not secrets.compare_digest(expected, csrf_token):
+        raise HTTPException(status_code=403, detail="Jeton de sécurité invalide.")
+    db = SessionLocal()
+    locked_id = None
+    job = None
+    suppression_set = False
+    try:
+        activity = db.query(Activity).filter(Activity.user_id == user_id, Activity.id == activity_id).first()
+        if not activity:
+            raise HTTPException(status_code=404, detail="Activité introuvable.")
+        locked_id = activity.strava_activity_id
+        if not _acquire_activity_enrichment_lock(user_id, locked_id):
+            locked_id = None
+            raise HTTPException(status_code=409, detail="Une analyse est en cours ; réessaie dans quelques instants.")
+        client = StravaClient(user_id=user_id)
+        try:
+            strava_activity = await client.get_activity(activity.strava_activity_id)
+            description = strava_activity.get("description") or ""
+            if REPORT_START in description or REPORT_END in description:
+                cleaned = merge_desc(description, "")
+            elif activity.glucose_summary_block and "Pour tous les fans de data" in activity.glucose_summary_block and description.count(activity.glucose_summary_block) == 1:
+                cleaned = description.replace(activity.glucose_summary_block, "", 1).strip()
+            else:
+                raise HTTPException(status_code=409, detail="Aucun bloc identifiable avec certitude. Vérifie la description directement sur Strava.")
+            if cleaned == description:
+                raise HTTPException(status_code=409, detail="Aucun Data Report identifiable.")
+            if len(cleaned) > 1800:
+                raise HTTPException(status_code=409, detail="La description restante dépasse la limite Strava ; aucune modification envoyée.")
+            job = db.query(ActivityEnrichmentJob).filter_by(user_id=user_id, strava_activity_id=activity.strava_activity_id).one_or_none()
+            if job is None:
+                job = ActivityEnrichmentJob(user_id=user_id, strava_activity_id=activity.strava_activity_id, status="succeeded")
+                db.add(job)
+            job.strava_report_suppressed = True
+            db.commit()
+            suppression_set = True
+            await client.update_activity_description(activity.strava_activity_id, cleaned)
+        except ValueError as exc:
+            if suppression_set and job is not None:
+                job.strava_report_suppressed = False
+                db.commit()
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except HTTPException:
+            raise
+        except Exception as exc:
+            if suppression_set and job is not None:
+                job.strava_report_suppressed = False
+                db.commit()
+            logger.exception("Impossible de supprimer le Data Report Strava pour activity_id=%s", activity_id)
+            raise HTTPException(status_code=502, detail="La suppression sur Strava a échoué ; réessaie plus tard.") from exc
+        activity.glucose_summary_block = None
+        db.commit()
+    finally:
+        if locked_id is not None:
+            _release_activity_enrichment_lock(user_id, locked_id)
+        db.close()
+    return RedirectResponse(url=f"/ui/user/{user_id}/activity/{activity_id}?report_removed=1", status_code=303)
+
+
 @app.post("/ui/user/{user_id}/activity/{activity_id}/delete", response_class=HTMLResponse)
 def ui_user_activity_delete(request: Request, user_id: int, activity_id: int):
     """
@@ -11916,6 +14278,7 @@ def ui_user_activity_delete(request: Request, user_id: int, activity_id: int):
 
     db = SessionLocal()
     try:
+        lock_runner_archive(db, user_id)
         activity = (
             db.query(Activity)
             .filter(
@@ -12431,6 +14794,172 @@ def ui_dexcom_disconnect(request: Request, user_id: int):
     return RedirectResponse(url=f"/ui/user/{user_id}/profile", status_code=303)
 
 
+def _serialize_user_data_rows(db: Session, model, **filters) -> list[dict]:
+    records = db.query(model).filter_by(**filters).all()
+    return [
+        {column.name: getattr(record, column.name) for column in model.__table__.columns}
+        for record in records
+    ]
+
+
+@app.get("/ui/user/{user_id}/export")
+def ui_user_export_data(request: Request, user_id: int):
+    guard = _guard_user_route(request, user_id)
+    if guard:
+        return guard
+    if _get_session_user_id(request) != user_id:
+        raise HTTPException(status_code=403, detail="L’export est réservé au propriétaire du compte.")
+
+    db = SessionLocal()
+    try:
+        user = db.get(User, user_id)
+        if user is None:
+            raise HTTPException(status_code=404, detail="Utilisateur introuvable.")
+
+        activities = _serialize_user_data_rows(db, Activity, user_id=user_id)
+        activity_ids = [activity["id"] for activity in activities]
+        activity_stream_points = [
+                {column.name: getattr(record, column.name) for column in models.ActivityStreamPoint.__table__.columns}
+                for record in db.query(models.ActivityStreamPoint)
+                .filter(models.ActivityStreamPoint.activity_id.in_(activity_ids))
+                .all()
+        ] if activity_ids else []
+
+        nightscout = user.nightscout_credentials
+        nightscout_url = None
+        if nightscout and nightscout.base_url:
+            parsed_url = urlsplit(nightscout.base_url)
+            safe_netloc = parsed_url.netloc.rsplit("@", 1)[-1]
+            nightscout_url = (
+                f"{parsed_url.scheme}://{safe_netloc}"
+                if parsed_url.scheme and safe_netloc
+                else None
+            )
+
+        data = {
+            "exported_at": dt.datetime.now(dt.timezone.utc),
+            "export_version": 1,
+            "profile": {
+                "id": user.id,
+                "email": user.email,
+                "first_name": user.first_name,
+                "last_name": user.last_name,
+                "location": user.location,
+                "profile_image_url": user.profile_image_url,
+                "club_slug": user.club_slug,
+                "created_at": user.created_at,
+                "birthdate": user.birthdate,
+                "sex": user.sex,
+                "max_heartrate": user.max_heartrate,
+                "height_cm": user.height_cm,
+                "weight_kg": user.weight_kg,
+                "is_pro": user.is_pro,
+                "runner_comparison_opt_in": user.runner_comparison_opt_in,
+                "runner_comparison_consent_at": user.runner_comparison_consent_at,
+                "glucose_source_active": user.glucose_source_active,
+                "cgm_source": user.cgm_source,
+                "glucose_provider": user.glucose_provider,
+                "send_to_strava": user.send_to_strava,
+            },
+            "preferences": _serialize_user_data_rows(db, UserSettings, user_id=user_id),
+            "activities": activities,
+            "activity_stream_points": activity_stream_points,
+            "glucose_points": _serialize_user_data_rows(db, GlucosePoint, user_id=user_id),
+            "vam_records": {
+                "personal_records": _serialize_user_data_rows(db, models.UserVamPR, user_id=user_id),
+                "archived_peaks": _serialize_user_data_rows(db, models.UserVamArchivedPeak, user_id=user_id),
+                "activity_peaks": [
+                    {column.name: getattr(record, column.name) for column in models.ActivityVamPeak.__table__.columns}
+                    for record in db.query(models.ActivityVamPeak)
+                    .filter(models.ActivityVamPeak.activity_id.in_(activity_ids))
+                    .all()
+                ] if activity_ids else [],
+                "zone_slope_aggregates": [
+                    {column.name: getattr(record, column.name) for column in models.ActivityZoneSlopeAgg.__table__.columns}
+                    for record in db.query(models.ActivityZoneSlopeAgg)
+                    .filter(models.ActivityZoneSlopeAgg.activity_id.in_(activity_ids))
+                    .all()
+                ] if activity_ids else [],
+            },
+            "runner_profile": {
+                "activity_contributions": _serialize_user_data_rows(
+                    db, models.RunnerProfileActivityContribution, user_id=user_id
+                ),
+                "monthly_summaries": _serialize_user_data_rows(
+                    db, models.RunnerProfileMonthly, user_id=user_id
+                ),
+                "archive_months": _serialize_user_data_rows(
+                    db, models.RunnerProfileArchiveMonth, user_id=user_id
+                ),
+                "activity_exclusions": _serialize_user_data_rows(
+                    db, models.RunnerProfileActivityExclusion, user_id=user_id
+                ),
+            },
+            "course_plans": _serialize_user_data_rows(db, models.CoursePlan, user_id=user_id),
+            "course_plan_downloads": _serialize_user_data_rows(
+                db, CoursePlanDownload, user_id=user_id
+            ),
+            "payment_attempts": _serialize_user_data_rows(db, PlanPaymentAttempt, user_id=user_id),
+            "plan_credit_wallet": _serialize_user_data_rows(db, PlanCreditWallet, user_id=user_id),
+            "activity_enrichment_jobs": [{
+                "strava_activity_id": job.strava_activity_id,
+                "strava_report_suppressed": job.strava_report_suppressed,
+                "status": job.status,
+                "trigger_source": job.trigger_source,
+                "attempts": job.attempts,
+                "last_reason": job.last_reason,
+                "created_at": job.created_at,
+                "updated_at": job.updated_at,
+                "completed_at": job.completed_at,
+            } for job in db.query(ActivityEnrichmentJob).filter(
+                ActivityEnrichmentJob.user_id == user_id
+            ).all()],
+            "login_events": _serialize_user_data_rows(db, UserLoginEvent, user_id=user_id),
+            "purchase_click_events": _serialize_user_data_rows(
+                db, models.PurchaseClickEvent, user_id=user_id
+            ),
+            "connections": {
+                "strava": _serialize_user_data_rows(db, models.StravaConnectionState, user_id=user_id),
+                "librelinkup": [{
+                    "email": user.libre_credentials.email,
+                    "region": user.libre_credentials.region,
+                    "last_fetch_at": user.libre_credentials.last_fetch_at,
+                    "last_success_at": user.libre_credentials.last_success_at,
+                    "status": "configured",
+                }] if user.libre_credentials else [],
+                "dexcom": [{
+                    "username": next(
+                        (token.share_username for token in user.dexcom_tokens if token.share_username),
+                        None,
+                    ),
+                    "region": next(
+                        (token.share_region for token in user.dexcom_tokens if token.share_region),
+                        None,
+                    ),
+                    "status": "configured" if user.dexcom_tokens else "not_configured",
+                }],
+                "carelink": [{
+                    "username": user.carelink_credentials.username,
+                    "region": user.carelink_credentials.region,
+                    "patient_id": user.carelink_credentials.patient_id,
+                    "last_sync_at": user.carelink_credentials.last_sync_at,
+                    "status": user.carelink_credentials.status,
+                }] if user.carelink_credentials else [],
+                "nightscout": [{
+                    "base_url": nightscout_url,
+                    "last_success_at": nightscout.last_success_at,
+                    "status": "configured",
+                }] if nightscout else [],
+            },
+        }
+        return JSONResponse(
+            content=jsonable_encoder(data),
+            headers={"Content-Disposition": f'attachment; filename="running-data-plan-{user_id}.json"'},
+        )
+    finally:
+        db.close()
+
+
 @app.post("/ui/user/{user_id}/delete-account", response_class=HTMLResponse)
 async def ui_user_delete_account(request: Request, user_id: int):
     """
@@ -12439,6 +14968,11 @@ async def ui_user_delete_account(request: Request, user_id: int):
     guard = _guard_user_route(request, user_id)
     if guard:
         return guard
+    if user_id == _get_admin_user_id():
+        raise HTTPException(
+            status_code=409,
+            detail="Transfère d’abord le rôle d’administrateur avant de supprimer ce compte.",
+        )
 
     try:
         await StravaClient(user_id=user_id).revoke_authorization()
@@ -12503,9 +15037,15 @@ async def _process_imported_activity_in_background(filepath: str, suffix: str, u
 @app.post("/api/users/{user_id}/import-activity")
 async def import_activity(
     user_id: int,
+    request: Request,
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
 ):
+    session_user_id = _get_session_user_id(request)
+    if session_user_id is None:
+        raise HTTPException(status_code=401, detail="Connecte-toi pour importer une activité.")
+    if session_user_id not in {1, user_id}:
+        raise HTTPException(status_code=403, detail="Tu ne peux pas importer une activité pour ce compte.")
     filename = file.filename or ""
     suffix = os.path.splitext(filename)[1].lower()
     if suffix not in {".gpx", ".fit"}:

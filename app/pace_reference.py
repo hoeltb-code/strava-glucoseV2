@@ -4,7 +4,7 @@ from .pace_trend import fit, evaluate
 
 MIN_PERSONAL_SECONDS = 300
 MIN_PERSONAL_POINTS = 20
-MIN_COHORT_RUNNERS = 8
+MIN_COHORT_RUNNERS = 50
 
 
 def reference_model(profile, personal_model, cohort, slopes, zones, slope_centers=None):

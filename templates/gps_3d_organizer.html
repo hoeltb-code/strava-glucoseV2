@@ -1,0 +1,440 @@
+{% extends "base.html" %}
+{% block title %}Créateur de parcours 3D · Running Data Plan{% endblock %}
+{% block extra_head %}
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Russo+One&display=swap">
+<link rel="stylesheet" href="/static/css/gps-3d-organizer.css?v=54">
+{% if google_maps_api_key %}
+<script async src="https://maps.googleapis.com/maps/api/js?loading=async&key={{ google_maps_api_key|urlencode }}&v=beta&libraries=maps3d"></script>
+{% endif %}
+{% endblock %}
+{% block content %}
+{% set organizer_special = organizer_admin or organizer_render_job_id %}
+<main class="gps-organizer{% if organizer_render_job_id %} is-recording{% endif %}{% if organizer_admin %} is-admin{% endif %}{% if not organizer_special %} is-landing{% endif %}" data-api-key="{{ google_maps_api_key|e }}" data-render-job="{{ organizer_render_job_id|default('', true)|e }}">
+  {% if not organizer_special %}
+  <section id="organizer-landing" class="organizer-landing">
+    <nav class="organizer-landing-nav" aria-label="Accès Studio">
+      {% if organizer_can_render %}<a href="/ui/gps-3d-studio-organizer/render" class="organizer-back">Rendu vidéo <span aria-hidden="true">↗</span></a>{% endif %}
+      {% if organizer_can_render %}<a href="/ui/gps-3d-studio" class="organizer-back">GPS 3D Studio <span aria-hidden="true">↗</span></a>{% endif %}
+    </nav>
+    <div class="organizer-landing-hero">
+      <img class="organizer-landing-technician" src="/static/images/organizer-technician-globe.webp" width="384" height="384" alt="">
+      <div class="organizer-landing-copy">
+        <p class="organizer-eyebrow"><span class="organizer-eyebrow-dot" aria-hidden="true"></span>Running Data Plan · Espace organisateurs</p>
+        <h1>Votre parcours en vidéo 3D,<br><span>prêt à visualiser en 2 minutes.</span></h1>
+        <p>Donnez envie de prendre le départ : découvrez votre parcours en relief et préparez une vidéo pour faire connaître votre course.</p>
+        <a class="organizer-landing-cta" href="#organizer-start">{% if organizer_can_render %}Créer mon parcours 3D{% else %}Demander des informations{% endif %} <span aria-hidden="true">↓</span></a>
+        <a class="organizer-landing-secondary" href="#organizer-quote">Parlons de votre projet</a>
+        <p class="organizer-landing-note">{% if organizer_can_render %}Préparez le fichier GPX de votre course pour commencer.{% else %}L’atelier est actuellement en accès privé.{% endif %}</p>
+      </div>
+      <figure class="organizer-landing-demo">
+        <div class="organizer-landing-video">
+          <iframe id="organizer-demo-video" {% if organizer_can_render %}data-src{% else %}src{% endif %}="https://www.youtube-nocookie.com/embed/5uH6hxPv7_M?autoplay=1&amp;mute=1&amp;playsinline=1&amp;loop=1&amp;playlist=5uH6hxPv7_M&amp;rel=0" title="Exemple de parcours 3D : IRONMAN de Nice" allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+        </div>
+        <figcaption>Un exemple de parcours en 3D · <a href="https://www.youtube.com/watch?v=5uH6hxPv7_M" target="_blank" rel="noopener">Voir sur YouTube ↗</a></figcaption>
+        <div class="organizer-demo-formats">
+          <span>Disponible en deux formats</span>
+          <span class="organizer-demo-format">16:9 <small>horizontal</small></span>
+          <span class="organizer-demo-format">9:16 <small>vertical</small></span>
+        </div>
+      </figure>
+    </div>
+    <section id="organizer-start" class="organizer-landing-start">
+      {% if organizer_can_render %}
+      <p class="organizer-landing-kicker">C’est parti</p>
+      <h2>Votre course prend vie ici</h2>
+      <p>Choisissez votre sport et importez votre fichier GPX pour accéder à l’atelier de création. Pour un triathlon, préparez les trois traces : natation, vélo et course à pied.</p>
+      <div id="organizer-landing-import"></div>
+      {% else %}
+      <div id="organizer-quote">
+        <p class="organizer-landing-kicker">Parlons de votre course</p>
+        <h2>Une question ou un projet de vidéo 3D ?</h2>
+        <p>L’atelier est pour le moment réservé à notre équipe. Envoyez-nous votre demande ici.</p>
+        {% include "_organizer_quote.html" %}
+      </div>
+      {% endif %}
+    </section>
+    <section class="organizer-landing-info">
+      <p class="organizer-landing-kicker">Une vidéo à votre image</p>
+      <h2>Un parcours qui donne envie</h2>
+      <div class="organizer-landing-cards">
+        <article><span>01</span><h3>Vos chiffres officiels</h3><p>Ajustez la distance et le D+ de votre course.</p></article>
+        <article><span>02</span><h3>Votre mise en scène</h3><p>Choisissez les couleurs, la caméra, le profil et le titre.</p></article>
+        <article><span>03</span><h3>Un aperçu immédiat</h3><p>Visualisez le parcours en relief avant d’envoyer votre projet pour un rendu HD ou 2K.</p></article>
+      </div>
+    </section>
+    <section class="organizer-landing-info">
+      <p class="organizer-landing-kicker">La cartographie au service de votre course</p>
+      <h2>Un terrain de jeu en 3D</h2>
+      <p class="organizer-landing-description">Avec Google Maps 3D, faites découvrir les reliefs et les paysages de votre parcours, ou survolez les villes en 3D photoréaliste selon la couverture disponible.</p>
+      <ul class="organizer-feature-tags" aria-label="Parcours et formats">
+        <li>⛰️ Reliefs &amp; trail</li><li>🚵 VTT &amp; cyclisme</li><li>🏊 Triathlon</li><li>🏙️ Courses urbaines</li>
+        <li>📱 Vertical 9:16 · réseaux sociaux</li><li>🖥️ Horizontal 16:9 · YouTube &amp; salons</li>
+      </ul>
+    </section>
+    <section class="organizer-landing-info">
+      <p class="organizer-landing-kicker">En quelques étapes</p>
+      <h2>De votre GPX à votre projet</h2>
+      <div class="organizer-landing-cards">
+        <article><span>01</span><h3>Importez</h3><p>Choisissez votre sport et chargez votre trace GPX.</p></article>
+        <article><span>02</span><h3>Personnalisez</h3><p>Réglez votre parcours et visualisez le résultat en 3D.</p></article>
+        <article><span>03</span><h3>Envoyez</h3><p>Transmettez votre projet et vos coordonnées à notre équipe pour la réalisation du film.</p></article>
+      </div>
+    </section>
+    <section class="organizer-landing-social">
+      <div><p class="organizer-landing-kicker">Plus de visibilité</p><h2>Faites découvrir votre course</h2><p>Nos vidéos rassemblent des vues et suscitent l’engagement des passionnés. Nous collaborons notamment avec Distances+ et de nombreuses courses.</p></div>
+      <ul aria-label="Nos communautés"><li><strong>20 K+</strong><span>Instagram</span></li><li><strong>20 K+</strong><span>Facebook</span></li><li><strong>10 K+</strong><span>TikTok</span></li></ul>
+    </section>
+    <section class="organizer-landing-info">
+      <p class="organizer-landing-kicker">À vous de choisir</p>
+      <h2>Une formule adaptée à votre événement</h2>
+      <div class="organizer-offers">
+        <article class="organizer-offer">
+          <p class="organizer-landing-kicker">Formule simple</p>
+          <h3>Créez votre parcours</h3>
+          <p class="organizer-offer-price">75 € <span>par course</span></p>
+          <p>Personnalisez votre parcours dans l’atelier. Notre équipe réalise la vidéo, avec diffusion sur nos réseaux sociaux incluse.</p>
+          <a class="organizer-landing-cta" href="#organizer-start">{% if organizer_can_render %}Essayer l’atelier{% else %}Demander des informations{% endif %}</a>
+        </article>
+        <article class="organizer-offer">
+          <p class="organizer-landing-kicker">Sur mesure</p>
+          <h3>Une vidéo pensée pour vous</h3>
+          <p>Pour aller plus loin : voix off, points d’intérêt et musique, selon votre projet.</p>
+          <a class="organizer-landing-secondary" href="#organizer-quote">Discuter de mon projet</a>
+        </article>
+      </div>
+    </section>
+    {% if organizer_can_render %}
+    <section id="organizer-quote" class="organizer-landing-info">
+      <p class="organizer-landing-kicker">Parlons de votre course</p>
+      <h2>Une question ou un projet sur mesure ?</h2>
+      {% include "_organizer_quote.html" %}
+    </section>
+    {% endif %}
+  </section>
+  {% endif %}
+  {% if organizer_can_render or organizer_special %}
+  <div class="organizer-layout">
+    {% if organizer_admin %}
+    <aside class="organizer-controls organizer-admin" aria-label="Rendu vidéo d’un parcours organisateur">
+      <p class="organizer-eyebrow"><span class="organizer-eyebrow-dot" aria-hidden="true"></span>Administration · Rendu vidéo</p>
+      <section class="organizer-admin-block">
+        <h2>1. Charger le parcours</h2>
+        <label class="organizer-field">Envoi reçu
+          <select id="render-submission"><option value="">Chargement…</option></select>
+        </label>
+        <button id="render-load-submission" class="organizer-secondary" type="button">Charger cet envoi</button>
+        <p class="organizer-help">Ou déposez les deux fichiers reçus par e-mail (.json ou .json.gz) :</p>
+        <label class="organizer-field">Paramétrage<input id="render-settings-file" type="file" accept=".json,.gz,application/json,application/gzip"></label>
+        <label class="organizer-field">Parcours (traces GPX)<input id="render-route-file" type="file" accept=".json,.gz,application/json,application/gzip"></label>
+        <p id="render-load-status" class="organizer-help" role="status"></p>
+        <ul id="render-summary" class="organizer-summary" hidden></ul>
+      </section>
+      <section class="organizer-admin-block">
+        <h2>2. Format du film</h2>
+        <fieldset class="organizer-choice" id="render-aspect">
+          <label><input type="radio" name="render-aspect" value="9:16" checked><span>Vertical 9:16</span></label>
+          <label><input type="radio" name="render-aspect" value="16:9"><span>Horizontal 16:9</span></label>
+        </fieldset>
+        <fieldset class="organizer-choice" id="render-resolution">
+          <label><input type="radio" name="render-resolution" value="hd" checked><span>HD</span></label>
+          <label><input type="radio" name="render-resolution" value="2k"><span>2K</span></label>
+          <label><input type="radio" name="render-resolution" value="4k"><span>4K</span></label>
+        </fieldset>
+        <label class="organizer-field">Qualité des images
+          <select id="render-quality">
+            <option value="quality">Maximale · PNG</option>
+            <option value="medium" selected>Haute · JPEG 92 %</option>
+            <option value="fast">Rapide · JPEG 85 %</option>
+          </select>
+        </label>
+        <p id="render-dimensions" class="organizer-help"></p>
+      </section>
+      <section class="organizer-admin-block">
+        <h2>3. Enregistrer</h2>
+        <label class="organizer-field">Dossier parent des images
+          <span class="organizer-directory"><input id="render-directory" type="text" spellcheck="false"><button id="render-choose-directory" class="organizer-secondary" type="button">Choisir…</button></span>
+        </label>
+        <button id="render-start" class="organizer-next" type="button" disabled>Lancer le rendu</button>
+        <button id="render-cancel" class="organizer-secondary" type="button" hidden>Annuler le rendu</button>
+        <progress id="render-progress" max="1" value="0" hidden></progress>
+        <p id="render-status" class="organizer-submit-status" role="status" hidden></p>
+      </section>
+    </aside>
+    {% endif %}
+    <aside class="organizer-controls" aria-label="Création du parcours, étape par étape"{% if organizer_special %} hidden{% endif %}>
+      <div class="organizer-progress-summary" aria-live="polite">
+        <span id="organizer-progress-label">Étape 1 sur 9</span>
+        <div class="organizer-progress-track" aria-hidden="true"><div id="organizer-progress-fill"></div></div>
+      </div>
+      <section class="organizer-step is-open" data-step="1">
+        <button class="organizer-step-trigger" type="button" aria-expanded="true">
+          <span class="organizer-step-number">1</span><span class="organizer-step-title">Sport et trace GPX</span><span class="organizer-step-chevron" aria-hidden="true">⌄</span>
+        </button>
+        <div class="organizer-step-panel" id="organizer-import-step">
+          <div id="organizer-import-controls">
+          <fieldset class="organizer-sports">
+            <legend>Votre sport</legend>
+            <label class="organizer-sport"><input type="radio" name="organizer-sport" value="trail"><span><b aria-hidden="true">⛰️</b>Trail</span></label>
+            <label class="organizer-sport"><input type="radio" name="organizer-sport" value="running"><span><b aria-hidden="true">👟</b>Running</span></label>
+            <label class="organizer-sport"><input type="radio" name="organizer-sport" value="triathlon"><span><b aria-hidden="true">🏊</b>Triathlon</span></label>
+            <label class="organizer-sport"><input type="radio" name="organizer-sport" value="gravel"><span><b aria-hidden="true">🚵</b>Gravel</span></label>
+            <label class="organizer-sport"><input type="radio" name="organizer-sport" value="vtt"><span><b aria-hidden="true">🚵</b>VTT</span></label>
+            <label class="organizer-sport"><input type="radio" name="organizer-sport" value="cyclo"><span><b aria-hidden="true">🚴</b>Cyclo</span></label>
+          </fieldset>
+          <div id="organizer-single-card" class="organizer-tri-card organizer-single-card" data-mode="single">
+          <label id="organizer-gpx-drop" class="gpx-drop-zone organizer-tri-drop" for="organizer-gpx">
+            <strong><i class="organizer-tri-dot" aria-hidden="true"></i><span id="organizer-sport-name">Trace GPX</span></strong>
+            <span>Choisir ou déposer le GPX</span>
+            <input id="organizer-gpx" type="file" accept=".gpx,application/gpx+xml">
+          </label>
+          <p id="organizer-gpx-status" class="organizer-help" role="status" aria-live="polite">Aucune trace chargée.</p>
+          <label id="organizer-track-wrap" class="organizer-field" hidden>
+            Plusieurs traces détectées
+            <select id="organizer-track"></select>
+          </label>
+          </div>
+          <div id="organizer-tri-imports" class="organizer-tri-list" data-mode="tri" hidden></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="organizer-step" data-step="2">
+        <button class="organizer-step-trigger" type="button" aria-expanded="false" disabled>
+          <span class="organizer-step-number">2</span><span class="organizer-step-title">Valider la distance</span><span class="organizer-step-chevron" aria-hidden="true">⌄</span>
+        </button>
+        <div class="organizer-step-panel" hidden>
+          <p class="organizer-step-help">Vérifiez les valeurs calculées depuis le GPX ou saisissez les chiffres officiels de la course.</p>
+          <div class="organizer-tri-card organizer-single-card" data-mode="single">
+          <p class="organizer-tri-title"><i class="organizer-tri-dot" aria-hidden="true"></i><span class="organizer-sport-label">Trace GPX</span></p>
+          <div class="organizer-stats" aria-live="polite">
+            <div><strong id="organizer-stat-distance">—</strong><span>Distance</span></div>
+            <div><strong id="organizer-stat-gain">—</strong><span>D+</span></div>
+          </div>
+          <label class="organizer-field">
+            Distance officielle (km)
+            <input id="organizer-distance-override" type="text" inputmode="decimal" placeholder="Calculée depuis le GPX">
+          </label>
+          <label class="organizer-field">
+            D+ officiel (m)
+            <input id="organizer-gain-override" type="text" inputmode="decimal" placeholder="Calculé depuis le GPX">
+          </label>
+          </div>
+          <div id="organizer-tri-stats" class="organizer-tri-list" data-mode="tri" hidden></div>
+          <p id="organizer-stats-error" class="organizer-error" role="alert" hidden></p>
+          <button id="organizer-confirm-distance" class="organizer-next" type="button">Valider et continuer</button>
+        </div>
+      </section>
+
+      <section class="organizer-step" data-step="3">
+        <button class="organizer-step-trigger" type="button" aria-expanded="false" disabled>
+          <span class="organizer-step-number">3</span><span class="organizer-step-title">Afficher les kilomètres ?</span><span class="organizer-step-chevron" aria-hidden="true">⌄</span>
+        </button>
+        <div class="organizer-step-panel" hidden>
+          <div class="organizer-tri-card organizer-single-card" data-mode="single">
+          <p class="organizer-tri-title"><i class="organizer-tri-dot" aria-hidden="true"></i><span class="organizer-sport-label">Trace GPX</span></p>
+          <label class="organizer-toggle">
+            <input id="organizer-km-enabled" type="checkbox">
+            <span>Oui, afficher les repères kilométriques</span>
+          </label>
+          <div id="organizer-km-controls" hidden>
+            <label class="organizer-field">
+              <span class="organizer-range-label">Intervalle <output id="organizer-km-interval-value">1 km</output></span>
+              <input id="organizer-km-interval" type="range" min="1" max="20" step="1" value="1">
+            </label>
+            <p id="organizer-km-note" class="organizer-help"></p>
+          </div>
+          </div>
+          <div id="organizer-tri-km" class="organizer-tri-list" data-mode="tri" hidden></div>
+          <button id="organizer-confirm-km" class="organizer-next" type="button">Continuer</button>
+        </div>
+      </section>
+
+      <section class="organizer-step" data-step="4">
+        <button class="organizer-step-trigger" type="button" aria-expanded="false" disabled>
+          <span class="organizer-step-number">4</span><span class="organizer-step-title">Choisir la durée vidéo</span><span class="organizer-step-chevron" aria-hidden="true">⌄</span>
+        </button>
+        <div class="organizer-step-panel" hidden>
+          <p class="organizer-step-help">Choisissez le temps que durera le déroulé complet du parcours.</p>
+          <label class="organizer-duration-control">
+            <span>Durée de la vidéo <output id="organizer-duration-value">00:45</output></span>
+            <input id="organizer-duration" type="range" min="10" max="300" step="5" value="45">
+          </label>
+          <button id="organizer-confirm-duration" class="organizer-next" type="button">Valider la durée</button>
+        </div>
+      </section>
+
+      <section class="organizer-step" data-step="5">
+        <button class="organizer-step-trigger" type="button" aria-expanded="false" disabled>
+          <span class="organizer-step-number">5</span><span class="organizer-step-title">Lancer et régler la caméra</span><span class="organizer-step-chevron" aria-hidden="true">⌄</span>
+        </button>
+        <div class="organizer-step-panel" hidden>
+          <div class="organizer-tri-card organizer-single-card" data-mode="single">
+          <p class="organizer-tri-title"><i class="organizer-tri-dot" aria-hidden="true"></i><span class="organizer-sport-label">Trace GPX</span></p>
+          <label class="organizer-field">
+            <span class="organizer-range-label">Hauteur <output id="organizer-camera-height-value">1,8 km</output></span>
+            <input id="organizer-camera-height" type="range" min="0" max="1000" step="1" value="228">
+          </label>
+          <label class="organizer-field">
+            <span class="organizer-range-label">Inclinaison <output id="organizer-camera-tilt-value">68°</output></span>
+            <input id="organizer-camera-tilt" type="range" min="20" max="85" step="1" value="68">
+          </label>
+          </div>
+          <div id="organizer-tri-camera" data-mode="tri" hidden></div>
+          <p id="organizer-tri-camera-note" class="organizer-help" data-mode="tri" hidden>Hauteurs proposées selon la longueur de chaque discipline et son temps d’affichage dans la vidéo.</p>
+          <button id="organizer-tri-camera-reset" class="organizer-secondary" type="button" data-mode="tri" hidden>Revenir aux hauteurs proposées</button>
+          <button id="organizer-confirm-camera" class="organizer-next" type="button">Continuer vers le style de la trace</button>
+        </div>
+      </section>
+
+      <section class="organizer-step" data-step="6">
+        <button class="organizer-step-trigger" type="button" aria-expanded="false" disabled>
+          <span class="organizer-step-number">6</span><span class="organizer-step-title">Régler le style de la trace</span><span class="organizer-step-chevron" aria-hidden="true">⌄</span>
+        </button>
+        <div class="organizer-step-panel" hidden>
+          <label class="organizer-field">
+            <span class="organizer-range-label">Épaisseur de la trace <output id="organizer-trace-width-value">7 px</output></span>
+            <input id="organizer-trace-width" type="range" min="2" max="40" step="1" value="7">
+          </label>
+          <label class="organizer-field organizer-trace-color-field organizer-tri-card organizer-single-card" data-mode="single">
+            <span class="organizer-tri-title"><i class="organizer-tri-dot" aria-hidden="true"></i><span class="organizer-sport-label">Trace GPX</span></span>
+            <span><input id="organizer-trace-color" type="color" value="#FBFF00"><output id="organizer-trace-color-value">#FBFF00</output></span>
+          </label>
+          <div id="organizer-tri-colors" class="organizer-tri-list" data-mode="tri" hidden></div>
+          <button id="organizer-confirm-style" class="organizer-next" type="button">Continuer vers la présentation</button>
+        </div>
+      </section>
+
+      <section class="organizer-step" data-step="7">
+        <button class="organizer-step-trigger" type="button" aria-expanded="false" disabled>
+          <span class="organizer-step-number">7</span><span class="organizer-step-title">Afficher le profil de la course ?</span><span class="organizer-step-chevron" aria-hidden="true">⌄</span>
+        </button>
+        <div class="organizer-step-panel" hidden>
+          <label class="organizer-toggle">
+            <input id="organizer-profile-enabled" type="checkbox">
+            <span>Oui, afficher le profil, la distance et le D+</span>
+          </label>
+          <div id="organizer-profile-controls" hidden>
+            <p id="organizer-profile-note" class="organizer-help"></p>
+          </div>
+          <button id="organizer-confirm-profile" class="organizer-next" type="button">Continuer vers le titre</button>
+        </div>
+      </section>
+
+      <section class="organizer-step" data-step="8">
+        <button class="organizer-step-trigger" type="button" aria-expanded="false" disabled>
+          <span class="organizer-step-number">8</span><span class="organizer-step-title">Ajouter le titre de la course</span><span class="organizer-step-chevron" aria-hidden="true">⌄</span>
+        </button>
+        <div class="organizer-step-panel" hidden>
+          <label class="organizer-toggle">
+            <input id="organizer-title-enabled" type="checkbox">
+            <span>Afficher le titre et le sous-titre</span>
+          </label>
+          <div id="organizer-title-controls" hidden>
+            <label class="organizer-field">Titre de la course<input id="organizer-title" type="text" maxlength="80" placeholder="Ex. Trail des Crêtes"></label>
+            <label class="organizer-field">Sous-titre<input id="organizer-subtitle" type="text" maxlength="120" placeholder="Ex. 42 km · 2 800 m D+"></label>
+          </div>
+          <p class="organizer-preview-note">Le titre et le sous-titre sont prévisualisés dans le style GPS 3D Studio.</p>
+          <button id="organizer-confirm-title" class="organizer-next" type="button">Continuer vers la validation</button>
+        </div>
+      </section>
+
+      <section class="organizer-step" data-step="9">
+        <button class="organizer-step-trigger" type="button" aria-expanded="false" disabled>
+          <span class="organizer-step-number">9</span><span class="organizer-step-title">Valider et envoyer le parcours</span><span class="organizer-step-chevron" aria-hidden="true">⌄</span>
+        </button>
+        <div class="organizer-step-panel" hidden>
+          <ul id="organizer-summary" class="organizer-summary"></ul>
+          <h3 class="organizer-form-title">Vos coordonnées</h3>
+          <div class="organizer-field-row">
+            <label class="organizer-field"><span>Prénom <span class="organizer-required" aria-hidden="true">*</span></span><input id="organizer-contact-firstname" type="text" maxlength="80" autocomplete="given-name" required data-label="Prénom"></label>
+            <label class="organizer-field"><span>Nom <span class="organizer-required" aria-hidden="true">*</span></span><input id="organizer-contact-lastname" type="text" maxlength="80" autocomplete="family-name" required data-label="Nom"></label>
+          </div>
+          <label class="organizer-field"><span>E-mail <span class="organizer-required" aria-hidden="true">*</span></span><input id="organizer-contact-email" type="email" maxlength="160" autocomplete="email" placeholder="contact@macourse.fr" required data-label="E-mail"></label>
+          <label class="organizer-field"><span>Téléphone <span class="organizer-required" aria-hidden="true">*</span></span><input id="organizer-contact-phone" type="tel" maxlength="30" autocomplete="tel" placeholder="06 12 34 56 78" required data-label="Téléphone"></label>
+          <h3 class="organizer-form-title">Votre course</h3>
+          <label class="organizer-field"><span>Nom de la course <span class="organizer-required" aria-hidden="true">*</span></span><input id="organizer-event-race" type="text" maxlength="120" placeholder="Trail des Crêtes 42 km" required data-label="Nom de la course"></label>
+          <label class="organizer-field">Nom de l’événement<input id="organizer-event-name" type="text" maxlength="120" placeholder="Festival Trail des Crêtes 2026"></label>
+          <div class="organizer-field-row">
+            <label class="organizer-field">Date de la course<input id="organizer-event-date" type="date"></label>
+            <label class="organizer-field">Heure du départ<input id="organizer-event-start" type="time"></label>
+          </div>
+          <label class="organizer-field">Date de diffusion souhaitée<input id="organizer-event-publish" type="date"></label>
+          <label class="organizer-field">Message (facultatif)<textarea id="organizer-contact-message" rows="3" maxlength="1000" placeholder="Format souhaité, précisions sur le parcours…"></textarea></label>
+          <p class="organizer-help"><span class="organizer-required" aria-hidden="true">*</span> Champs obligatoires.</p>
+          <p id="organizer-submit-missing" class="organizer-submit-missing" hidden></p>
+          <p class="organizer-help">Le paramétrage et les traces GPX sont transmis à notre équipe, qui réalise l’enregistrement du film.</p>
+          <button id="organizer-submit" class="organizer-next" type="button">Valider et envoyer le paramétrage</button>
+          <p id="organizer-submit-status" class="organizer-submit-status" role="status" hidden></p>
+        </div>
+      </section>
+    </aside>
+    <section class="organizer-preview" aria-label="Vue 3D du parcours">
+      <div class="organizer-stage-bar">
+        <span class="organizer-live"><span aria-hidden="true"></span>Aperçu en direct</span>
+        <span class="organizer-stage-actions">
+          <span id="organizer-aspect-chip" class="organizer-chip">Vertical 9:16</span>
+          {% if organizer_admin %}<a href="/ui/gps-3d-studio-organizer" class="organizer-back">← Espace organisateurs</a>{% elif organizer_can_render %}<a href="/ui/gps-3d-studio-organizer/render" class="organizer-back">Rendu vidéo <span aria-hidden="true">↗</span></a>{% endif %}
+          <a href="/ui/gps-3d-studio" class="organizer-back">GPS 3D Studio <span aria-hidden="true">↗</span></a>
+        </span>
+      </div>
+      <div id="organizer-map-empty" class="organizer-intro">
+        <p class="organizer-eyebrow"><span class="organizer-eyebrow-dot" aria-hidden="true"></span>Running Data Plan · Espace organisateurs</p>
+        <h1>Votre parcours en vidéo 3D</h1>
+        <p class="organizer-lead">Chargez vos traces pour visualiser le parcours.</p>
+      </div>
+      <div class="organizer-player">
+        <div class="organizer-map-frame">
+          <gmp-map-3d id="organizer-map" mode="satellite" quality-mode="FIDELITY" default-ui-hidden
+            center="45.94,6.87,0" range="5000" tilt="65" heading="35"
+            aria-label="Vue 3D du parcours"></gmp-map-3d>
+          <div id="organizer-title-overlay" class="organizer-title-overlay" hidden aria-live="off"><strong id="organizer-title-preview"></strong><span id="organizer-subtitle-preview"></span></div>
+          <div id="organizer-profile-hud" class="organizer-profile-hud" hidden aria-live="off">
+            <header><div><strong><span id="organizer-profile-distance">0,0</span><small> KM</small></strong><em>DISTANCE</em></div><div><strong>+<span id="organizer-profile-gain">0</span><small> M</small></strong><em>DÉNIVELÉ</em></div></header>
+            <div class="organizer-profile-chart">
+              <div class="organizer-profile-plot">
+                <svg viewBox="0 0 1000 300" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="organizer-profile-gradient" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="var(--profile-color)" stop-opacity=".8"/><stop offset="1" stop-color="var(--profile-color)" stop-opacity=".16"/></linearGradient><clipPath id="organizer-profile-clip"><rect id="organizer-profile-progress-rect" x="0" y="0" width="0" height="300"/></clipPath></defs><g class="organizer-profile-grid"><path d="M0 100H1000M0 200H1000M250 0V300M500 0V300M750 0V300"/></g><path id="organizer-profile-area" class="organizer-profile-area"/><path id="organizer-profile-area-progress" class="organizer-profile-area-progress" clip-path="url(#organizer-profile-clip)"/><path id="organizer-profile-line" class="organizer-profile-line"/><path id="organizer-profile-line-progress" class="organizer-profile-line-progress" clip-path="url(#organizer-profile-clip)"/><line id="organizer-profile-cursor" class="organizer-profile-cursor" y1="0" y2="300"/></svg>
+              </div>
+              <span id="organizer-profile-max" class="organizer-profile-max">—</span><span id="organizer-profile-min" class="organizer-profile-min">—</span>
+            </div>
+            <i id="organizer-profile-star" class="organizer-profile-star"></i>
+          </div>
+          <div id="organizer-map-message" class="organizer-map-message" role="status" hidden></div>
+        </div>
+        <div class="organizer-transport">
+          <div class="organizer-transport-row">
+            <button id="organizer-play" type="button" disabled>▶ Lire le parcours</button>
+            <button id="organizer-restart" type="button" aria-label="Recommencer" title="Recommencer" disabled>↺</button>
+            <output id="organizer-playback-time" aria-live="polite">00:00 / 00:45</output>
+          </div>
+          <input id="organizer-progress" type="range" min="0" max="1000" step="1" value="0" aria-label="Progression du parcours" disabled>
+        </div>
+      </div>
+    </section>
+  </div>
+  {% endif %}
+  {% if not organizer_special %}
+  <section id="organizer-showcase" class="organizer-showcase" aria-label="Exemples de vidéos">
+    <p class="organizer-tags-title">Quelques exemples</p>
+    <div class="organizer-examples">
+      <figure class="organizer-example"><div class="organizer-example-crop"><iframe src="https://www.instagram.com/p/DgLLuyWBcQE/embed/" title="Exemple de vidéo parcours 3D 1" loading="lazy" allowtransparency="true" scrolling="no"></iframe></div><a href="https://www.instagram.com/p/DgLLuyWBcQE/" target="_blank" rel="noopener">Voir sur Instagram ↗</a></figure>
+      <figure class="organizer-example"><div class="organizer-example-crop"><iframe src="https://www.instagram.com/p/Df6Y1LyAza5/embed/" title="Exemple de vidéo parcours 3D 2" loading="lazy" allowtransparency="true" scrolling="no"></iframe></div><a href="https://www.instagram.com/p/Df6Y1LyAza5/" target="_blank" rel="noopener">Voir sur Instagram ↗</a></figure>
+      <figure class="organizer-example"><div class="organizer-example-crop"><iframe src="https://www.instagram.com/p/DfxNq-YgSzw/embed/" title="Exemple de vidéo parcours 3D 3" loading="lazy" allowtransparency="true" scrolling="no"></iframe></div><a href="https://www.instagram.com/p/DfxNq-YgSzw/" target="_blank" rel="noopener">Voir sur Instagram ↗</a></figure>
+      <figure class="organizer-example"><div class="organizer-example-crop"><iframe src="https://www.instagram.com/p/DgF3fW4N1qj/embed/" title="Exemple de vidéo parcours 3D 4" loading="lazy" allowtransparency="true" scrolling="no"></iframe></div><a href="https://www.instagram.com/p/DgF3fW4N1qj/" target="_blank" rel="noopener">Voir sur Instagram ↗</a></figure>
+      <figure class="organizer-example organizer-example-wide"><div class="organizer-example-yt"><iframe src="https://www.youtube-nocookie.com/embed/5uH6hxPv7_M?rel=0" title="IRONMAN de Nice : un parcours hors norme entre mer et montagne" loading="lazy" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe></div><a href="https://www.youtube.com/watch?v=5uH6hxPv7_M" target="_blank" rel="noopener">Voir sur YouTube ↗</a></figure>
+    </div>
+  </section>
+  {% endif %}
+</main>
+{% endblock %}
+{% block extra_js %}
+{% if not organizer_admin and not organizer_render_job_id %}
+<script src="/static/js/gps-3d-organizer-quote.js?v=1" defer></script>
+{% if turnstile_site_key %}<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>{% endif %}
+{% endif %}
+{% if organizer_admin %}
+<script type="module" src="/static/js/gps-3d-organizer-admin.js?v=6"></script>
+{% elif organizer_can_render or organizer_render_job_id %}
+<script type="module" src="/static/js/gps-3d-organizer.js?v=45"></script>
+{% endif %}
+{% endblock %}

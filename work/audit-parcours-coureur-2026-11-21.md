@@ -2,7 +2,7 @@
 
 La structure des données est cohérente : une sortie produit des points détaillés, puis des contributions individuelles et des agrégats mensuels. Elle permet de conserver un profil après suppression des données détaillées. En revanche, **un modèle lissé n’est pas encore une prédiction de chrono validée** et **le nettoyage d’une activité aberrante n’est pas encore complet**.
 
-Audit du code local, tests sur base SQLite en mémoire et contrôle du rendu avec des données fictives. Pas de mesure de précision sur les coureurs réels, pas de migration ni de nettoyage de la base de production, pas de paiement ou d’envoi Strava déclenché.
+Audit du code local, tests sur base SQLite en mémoire et contrôle du rendu avec des données fictives. Pas de mesure de précision sur les coureurs réels, pas de migration ni de nettoyage de la base de production, pas de paiement ou d’envoi Strava déclenché. Les modifications GPS 3D déjà présentes ont été conservées.
 
 ## Ce qui a été corrigé
 

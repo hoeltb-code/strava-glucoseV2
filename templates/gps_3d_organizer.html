@@ -432,6 +432,11 @@
               {% if organizer_account.phone %}<div><dt>Téléphone</dt><dd>{{ organizer_account.phone }}</dd></div>{% endif %}
             </dl>
             <p class="organizer-help"><a href="{{ account_base }}/profil">Modifier ces informations dans mon compte</a></p>
+            <label class="organizer-field">Date de la course<input id="organizer-send-race-date" type="date" value="{{ organizer_account.race_date.isoformat() if organizer_account.race_date else '' }}"></label>
+            <label class="organizer-field">Date souhaitée de mise à disposition de la vidéo<input id="organizer-send-publish-date" type="date"></label>
+            <label class="organizer-order-option"><input id="organizer-send-landscape" type="checkbox"><span><strong>Je souhaite également une version 16:9</strong><small>Pour diffuser la vidéo sur YouTube.</small></span></label>
+            <label class="organizer-order-option"><input id="organizer-send-4k" type="checkbox"><span><strong>Je souhaite un format 4K</strong><small>Pour les écrans de télévision dans les salons ou pour mettre en avant les partenaires.</small></span></label>
+            <p class="organizer-help">Nous confirmerons les formats et les modalités avec vous avant la réalisation.</p>
             {% if not organizer_account.phone %}
             <label class="organizer-field">Numéro de téléphone (obligatoire)<input id="organizer-send-phone" type="tel" maxlength="30" autocomplete="tel" placeholder="06 12 34 56 78" required></label>
             {% endif %}
@@ -530,12 +535,12 @@
 {% if turnstile_site_key %}<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>{% endif %}
 {% endif %}
 {% if organizer_admin %}
-<script type="module" src="/ui/gps-3d-studio/organizer-assets/gps-3d-organizer-admin.js?v=11"></script>
+<script type="module" src="/ui/gps-3d-studio/organizer-assets/gps-3d-organizer-admin.js?v=12"></script>
 {% elif organizer_render_job_id %}
-<script type="module" src="/ui/gps-3d-studio/organizer-assets/gps-3d-organizer-record.js?v=4"></script>
+<script type="module" src="/ui/gps-3d-studio/organizer-assets/gps-3d-organizer-record.js?v=5"></script>
 {% elif organizer_can_render %}
-<script type="module" src="/ui/gps-3d-studio/organizer-assets/gps-3d-organizer.js?v=50"></script>
+<script type="module" src="/ui/gps-3d-studio/organizer-assets/gps-3d-organizer.js?v=51"></script>
 {% elif organizer_preview_only %}
-<script type="module" src="/ui/gps-3d-studio-organizer/atelier-assets/gps-3d-organizer.js?v=50"></script>
+<script type="module" src="/ui/gps-3d-studio-organizer/atelier-assets/gps-3d-organizer.js?v=51"></script>
 {% endif %}
 {% endblock %}

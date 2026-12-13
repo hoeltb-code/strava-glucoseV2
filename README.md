@@ -69,6 +69,11 @@ L’espace connecté conserve l’en-tête du site avec **Mon compte**,
 l’organisateur peut commander la vidéo standard à 75 € ou cocher **Je
 souhaite un devis personnalisé** (points d’intérêt, logo, musique, voix off).
 Le téléphone vient du profil ou est demandé dans le formulaire s’il manque.
+La date de course est préremplie depuis le profil et modifiable pour la demande.
+L’organisateur peut préciser la date souhaitée de mise à disposition et demander
+une version 16:9 pour YouTube et un format 4K (TV, salons, partenaires).
+Ces choix sont joints aux e-mails et au JSON de paramétrage, sans modifier
+automatiquement le tarif : les modalités sont confirmées par l’équipe.
 La demande, le téléphone et les éventuelles précisions sont envoyés à
 l’administrateur avec les deux JSON habituels
 (`parametrage-…json` et `parcours-…json`, rechargeables dans la page de rendu)

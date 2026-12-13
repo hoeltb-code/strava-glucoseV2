@@ -7018,6 +7018,10 @@ def _gps_organizer_summary(settings_payload: dict, submission_id: str, *, part: 
             lines += ["", "DEMANDE : Devis personnalisé"]
         elif order.get("type") == "standard":
             lines += ["", f"DEMANDE : Commande de la vidéo standard ({GPS_ORGANIZER_VIDEO_PRICE_EUR} €)"]
+        lines += [
+            f"  Version 16:9 pour YouTube : {'oui' if order.get('landscapeRequested') else 'non'}",
+            f"  Format 4K (salons, TV, partenaires) : {'oui' if order.get('fourKRequested') else 'non'}",
+        ]
     lines += [
         "",
         "VIDÉO",
@@ -7190,6 +7194,24 @@ async def gps_3d_studio_organizer_account_submit(request: Request, db: Session =
     if not isinstance(quote_requested, bool):
         return JSONResponse({"detail": "Précisez si vous souhaitez commander la vidéo standard ou demander un devis."},
                             status_code=400)
+    dates = {}
+    for key, fallback in (
+        ("raceDate", account.race_date.isoformat() if account.race_date else ""),
+        ("publishDate", ""),
+    ):
+        value = payload.get(key, fallback)
+        if not isinstance(value, str) or (value and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)):
+            return JSONResponse({"detail": "Vérifiez les dates de la course et de mise à disposition."}, status_code=400)
+        try:
+            if value:
+                datetime.strptime(value, "%Y-%m-%d")
+        except ValueError:
+            return JSONResponse({"detail": "Vérifiez les dates de la course et de mise à disposition."}, status_code=400)
+        dates[key] = value
+    landscape_requested = payload.get("landscapeRequested", False)
+    four_k_requested = payload.get("fourKRequested", False)
+    if not isinstance(landscape_requested, bool) or not isinstance(four_k_requested, bool):
+        return JSONResponse({"detail": "Vérifiez les formats vidéo souhaités."}, status_code=400)
     message = payload.get("message")
     message = message.strip()[:3000] if isinstance(message, str) else ""
     settings_payload = {
@@ -7199,13 +7221,15 @@ async def gps_3d_studio_organizer_account_submit(request: Request, db: Session =
             "organization": account.organization, "accountId": account.id, "message": message,
         },
         "event": {
-            "raceName": account.race, "eventName": "", "startTime": "", "publishDate": "",
-            "raceDate": account.race_date.isoformat() if account.race_date else "",
+            "raceName": account.race, "eventName": "", "startTime": "", "publishDate": dates["publishDate"],
+            "raceDate": dates["raceDate"],
             "location": account.location, "sports": account.sport, "website": account.website,
         },
         "order": {
             "type": "quote" if quote_requested else "standard",
             "priceEUR": None if quote_requested else GPS_ORGANIZER_VIDEO_PRICE_EUR,
+            "landscapeRequested": landscape_requested,
+            "fourKRequested": four_k_requested,
         },
     }
     return await _gps_organizer_deliver(settings_payload, route_payload, {"submittedByOrganizerId": account.id})

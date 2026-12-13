@@ -23,11 +23,11 @@
     <form class="organizer-quote-form" method="post" action="{{ account_base }}/{{ action }}">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       {% if action in ['inscription', 'profil'] %}
-      <label class="organizer-field">Nom et prénom<input name="name" autocomplete="name" maxlength="120" required value="{{ account.name if account else form.get('name', '') }}"></label>
+      <label class="organizer-field"><span>Nom et prénom <span class="organizer-required" aria-hidden="true">*</span></span><input name="name" autocomplete="name" maxlength="120" required value="{{ account.name if account else form.get('name', '') }}"></label>
       <label class="organizer-field">Numéro de téléphone (facultatif)<input name="phone" type="tel" autocomplete="tel" maxlength="30" placeholder="06 12 34 56 78" value="{{ account.phone if account else form.get('phone', '') }}"></label>
       {% endif %}
       {% if action in ['inscription', 'connexion', 'renvoyer', 'oubli', 'verification'] %}
-      <label class="organizer-field">E-mail<input type="email" name="email" autocomplete="email" maxlength="254" required value="{{ email }}"></label>
+      <label class="organizer-field"><span>E-mail <span class="organizer-required" aria-hidden="true">*</span></span><input type="email" name="email" autocomplete="email" maxlength="254" required value="{{ email }}"></label>
       {% endif %}
       {% if action == 'verification' %}
       <label class="organizer-field">Code à 6 chiffres<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>
@@ -38,16 +38,16 @@
       {% endif %}
       {% if action in ['inscription', 'connexion', 'reinitialisation'] %}
       {% set new_password = action in ['inscription', 'reinitialisation'] %}
-      <label class="organizer-field">{{ 'Nouveau mot de passe (12 caractères minimum)' if new_password else 'Mot de passe' }}
+      <label class="organizer-field"><span>{{ 'Nouveau mot de passe (12 caractères minimum)' if new_password else 'Mot de passe' }} <span class="organizer-required" aria-hidden="true">*</span></span>
         <input type="password" name="password" autocomplete="{{ 'new-password' if new_password else 'current-password' }}" {% if new_password %}minlength="12"{% endif %} maxlength="128" required>
       </label>
       {% if new_password %}
-      <label class="organizer-field">Confirmer le mot de passe<input type="password" name="confirmation" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+      <label class="organizer-field"><span>Confirmer le mot de passe <span class="organizer-required" aria-hidden="true">*</span></span><input type="password" name="confirmation" autocomplete="new-password" minlength="12" maxlength="128" required></label>
       {% endif %}
       {% endif %}
       {% if action == 'inscription' %}
       <h2 class="organizer-form-title">Votre course</h2>
-      <label class="organizer-field">Course ou événement<input name="race" maxlength="160" required placeholder="Trail des Crêtes 42 km" value="{{ form.get('race', '') }}"></label>
+      <label class="organizer-field"><span>Course ou événement <span class="organizer-required" aria-hidden="true">*</span></span><input name="race" maxlength="160" required placeholder="Trail des Crêtes 42 km" value="{{ form.get('race', '') }}"></label>
       <label class="organizer-field">Structure organisatrice (facultatif)<input name="organization" autocomplete="organization" maxlength="120" value="{{ form.get('organization', '') }}"></label>
       <div class="organizer-field-row">
         <label class="organizer-field">Lieu (facultatif)<input name="location" maxlength="160" value="{{ form.get('location', '') }}"></label>
@@ -55,7 +55,8 @@
       </div>
       <label class="organizer-field">Site de la course (facultatif)<input type="url" name="website" maxlength="300" placeholder="https://…" value="{{ form.get('website', '') }}"></label>
       <p class="organizer-help">Ce compte donne accès à l’espace Organizer, pas aux fonctions coureur. Aucun compte Strava n’est nécessaire.</p>
-      <label class="organizer-account-check"><input type="checkbox" name="terms" value="true" required><span>J’accepte les <a href="/conditions-utilisation">conditions d’utilisation</a>.</span></label>
+      <label class="organizer-account-check"><input type="checkbox" name="terms" value="true" required><span>J’accepte les <a href="/conditions-utilisation">conditions d’utilisation</a>. <span class="organizer-required" aria-hidden="true">*</span></span></label>
+      <p class="organizer-help"><span class="organizer-required" aria-hidden="true">*</span> Champs obligatoires.</p>
       {% endif %}
       {% if action == 'profil' and account %}
       <p class="organizer-help">Adresse validée : {{ account.email }}</p>

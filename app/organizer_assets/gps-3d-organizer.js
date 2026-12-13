@@ -1398,6 +1398,10 @@ async function sendOrganizerOrder(event) {
       headers: {'Content-Type': 'application/json', 'X-CSRF-Token': form.dataset.csrf},
       body: JSON.stringify({
         settings: buildSettingsExport(), route: buildRouteExport(), phone, quoteRequested,
+        raceDate: $('organizer-send-race-date').value,
+        publishDate: $('organizer-send-publish-date').value,
+        landscapeRequested: $('organizer-send-landscape').checked,
+        fourKRequested: $('organizer-send-4k').checked,
         message: $('organizer-send-message').value,
       }),
     });

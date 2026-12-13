@@ -281,7 +281,8 @@ class OrganizerAccountTests(unittest.TestCase):
             self.assertEqual(saved["contact"]["email"], self.email)
             self.assertEqual(saved["contact"]["phone"], phone)
             self.assertEqual(saved["event"]["raceName"], "Trail des Crêtes")
-            self.assertEqual(saved["order"], {"type": "standard", "priceEUR": 75})
+            self.assertEqual(saved["order"], {"type": "standard", "priceEUR": 75,
+                                             "landscapeRequested": False, "fourKRequested": False})
         self.client.cookies.clear()
         self.assertEqual(self.client.post(url, json=project, headers=headers).status_code, 401)
 
@@ -291,22 +292,46 @@ class OrganizerAccountTests(unittest.TestCase):
         page = self.client.get(PREVIEW).text
         self.assertIn(phone, page)
         self.assertNotIn('id="organizer-send-phone"', page)
+        for control in ("organizer-send-race-date", "organizer-send-publish-date",
+                        "organizer-send-landscape", "organizer-send-4k"):
+            self.assertIn(f'id="{control}"', page)
         csrf = re.search(r'data-csrf="([^"]+)"', page)[1]
         project = {"settings": {}, "route": {"segments": [{"points": [[45, 6, 1000, 0], [45.1, 6, 1100, 9]]}]},
-                   "phone": "01 23 45 67 89", "quoteRequested": True, "message": "Pour le logo et la voix off"}
+                   "phone": "01 23 45 67 89", "quoteRequested": True, "message": "Pour le logo et la voix off",
+                   "raceDate": "2027-06-03", "publishDate": "2027-05-20",
+                   "landscapeRequested": True, "fourKRequested": True}
         with tempfile.TemporaryDirectory() as folder, \
                 patch.object(main, "GPS_ORGANIZER_EXPORT_DIR", folder), \
                 patch.object(main, "_gps_organizer_admin_email", return_value="admin@example.test"), \
                 patch.object(main, "_send_email_with_attachments") as send:
-            response = self.client.post(f"{PREVIEW}/envoyer", json=project, headers={"X-CSRF-Token": csrf})
+            headers = {"X-CSRF-Token": csrf}
+            for invalid in ({**project, "raceDate": "2027-02-30"},
+                            {**project, "publishDate": "not-a-date"},
+                            {**project, "fourKRequested": "false"}):
+                self.assertEqual(self.client.post(f"{PREVIEW}/envoyer", json=invalid, headers=headers).status_code, 400)
+            send.assert_not_called()
+            response = self.client.post(f"{PREVIEW}/envoyer", json=project, headers=headers)
             self.assertEqual(response.status_code, 200, response.text)
             for call in send.call_args_list:
-                for text in ("Devis personnalisé", phone, "Pour le logo et la voix off"):
+                for text in ("Devis personnalisé", phone, "Pour le logo et la voix off", "03/06/2027", "20/05/2027",
+                             "Version 16:9 pour YouTube : oui", "Format 4K (salons, TV, partenaires) : oui"):
                     self.assertIn(text, call.kwargs["body"])
                 self.assertNotIn(project["phone"], call.kwargs["body"])
                 self.assertNotIn("75 €", call.kwargs["body"])
             settings_attachment = send.call_args_list[0].kwargs["attachments"][0]
-            self.assertEqual(json.loads(settings_attachment[1])["order"], {"type": "quote", "priceEUR": None})
+            saved = json.loads(settings_attachment[1])
+            self.assertEqual(saved["order"], {"type": "quote", "priceEUR": None,
+                                             "landscapeRequested": True, "fourKRequested": True})
+            self.assertEqual(saved["event"]["raceDate"], project["raceDate"])
+            self.assertEqual(saved["event"]["publishDate"], project["publishDate"])
+
+    def test_signup_marks_required_fields(self):
+        page = self.client.get(f"{ACCOUNT}/inscription").text
+        labels = re.findall(r'<label\b[^>]*>(.*?)</label>', page, re.S)
+        for label in labels:
+            if re.search(r'\brequired\b', label):
+                self.assertIn('class="organizer-required"', label)
+        self.assertIn("Champs obligatoires", page)
 
     def test_code_guessing_is_rate_limited(self):
         code = self.signup()

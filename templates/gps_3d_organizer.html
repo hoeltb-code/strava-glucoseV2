@@ -3,7 +3,7 @@
 {% block extra_head %}
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Russo+One&display=swap">
-<link rel="stylesheet" href="/static/css/gps-3d-organizer.css?v=67">
+<link rel="stylesheet" href="/static/css/gps-3d-organizer.css?v=68">
 {% if google_maps_api_key %}
 <script async src="https://maps.googleapis.com/maps/api/js?loading=async&key={{ google_maps_api_key|urlencode }}&v=beta&libraries=maps3d"></script>
 {% endif %}
@@ -160,7 +160,7 @@
         <article class="organizer-offer">
           <p class="organizer-landing-kicker">Formule simple</p>
           <h3>Créez votre parcours</h3>
-          <p class="organizer-offer-price">75 € <span>par course</span></p>
+          <p class="organizer-offer-price">{{ organizer_video_price_eur }} € <span>par course</span></p>
           <p>{% if organizer_can_render %}Personnalisez votre parcours dans l’atelier.{% else %}Présentez-nous le parcours de votre événement.{% endif %} Notre équipe réalise la vidéo, avec diffusion sur nos réseaux sociaux incluse.</p>
           {% if organizer_can_render %}
           <a class="organizer-landing-cta" href="#organizer-start">Essayer l’atelier</a>
@@ -413,13 +413,33 @@
 
       <section class="organizer-step" data-step="9">
         <button class="organizer-step-trigger" type="button" aria-expanded="false" disabled>
-          <span class="organizer-step-number">9</span><span class="organizer-step-title">{{ 'Visualiser mon parcours' if organizer_preview_only else 'Valider et envoyer le parcours' }}</span><span class="organizer-step-chevron" aria-hidden="true">⌄</span>
+          <span class="organizer-step-number">9</span><span class="organizer-step-title">{{ 'Visualiser et commander' if organizer_preview_only else 'Valider et envoyer le parcours' }}</span><span class="organizer-step-chevron" aria-hidden="true">⌄</span>
         </button>
         <div class="organizer-step-panel" hidden>
           <ul id="organizer-summary" class="organizer-summary"></ul>
           {% if organizer_preview_only %}
-          <p class="organizer-help">La simulation se fait dans votre navigateur. Votre GPX n’est transmis à notre équipe que si vous l’envoyez avec le formulaire sous la carte. Le rendu vidéo est réalisé par notre équipe.</p>
+          <p class="organizer-help">La simulation se fait dans votre navigateur. Votre GPX n’est transmis à notre équipe que si vous envoyez le formulaire ci-dessous.</p>
           <button id="organizer-preview-play" class="organizer-next" type="button">Lire mon parcours en 3D</button>
+          <form id="organizer-send-form" class="organizer-order-form" data-csrf="{{ csrf }}" aria-labelledby="organizer-order-title">
+            <h3 id="organizer-order-title" class="organizer-form-title">Commander cette vidéo</h3>
+            <p class="organizer-help">La vidéo standard est facturée <strong>{{ organizer_video_price_eur }} €</strong>. Notre équipe vous recontacte dans tous les cas pour confirmer les détails. Aucun paiement en ligne.</p>
+            <label class="organizer-order-option"><input id="organizer-send-quote" type="checkbox"><span><strong>Je souhaite un devis personnalisé</strong><small>Pour ajouter des points d’intérêt (POI), votre logo, de la musique ou une voix off.</small></span></label>
+            <dl class="organizer-send-account">
+              <div><dt>Organisateur</dt><dd>{{ organizer_account.name }}{% if organizer_account.organization %} · {{ organizer_account.organization }}{% endif %}</dd></div>
+              <div><dt>E-mail</dt><dd>{{ organizer_account.email }}</dd></div>
+              <div><dt>Course</dt><dd>{{ organizer_account.race or 'non renseignée' }}{% if organizer_account.race_date %} · {{ organizer_account.race_date.strftime('%d/%m/%Y') }}{% endif %}</dd></div>
+              {% if organizer_account.website %}<div><dt>Site</dt><dd>{{ organizer_account.website }}</dd></div>{% endif %}
+              {% if organizer_account.phone %}<div><dt>Téléphone</dt><dd>{{ organizer_account.phone }}</dd></div>{% endif %}
+            </dl>
+            <p class="organizer-help"><a href="{{ account_base }}/profil">Modifier ces informations dans mon compte</a></p>
+            {% if not organizer_account.phone %}
+            <label class="organizer-field">Numéro de téléphone (obligatoire)<input id="organizer-send-phone" type="tel" maxlength="30" autocomplete="tel" placeholder="06 12 34 56 78" required></label>
+            {% endif %}
+            <label class="organizer-field">Informations (facultatif)<textarea id="organizer-send-message" rows="3" maxlength="3000" placeholder="Format souhaité, date de diffusion, options à ajouter…"></textarea></label>
+            <p class="organizer-help">Votre parcours GPX et le paramétrage de la simulation sont joints automatiquement.</p>
+            <button id="organizer-send" class="organizer-next" type="submit" disabled>Commander cette vidéo</button>
+            <p id="organizer-send-status" class="organizer-submit-status" role="status" hidden></p>
+          </form>
           {% else %}
           <h3 class="organizer-form-title">Vos coordonnées</h3>
           <div class="organizer-field-row">
@@ -502,26 +522,6 @@
     </div>
   </section>
   {% endif %}
-  {% if organizer_preview_only %}
-  <section id="organizer-quote" class="organizer-landing-info organizer-send">
-    <p class="organizer-landing-kicker">Parlons de votre vidéo</p>
-    <h2>Envoyez-nous votre simulation</h2>
-    <p class="organizer-landing-description">Notre équipe reçoit votre parcours avec tous vos réglages et revient vers vous pour la réalisation de la vidéo.</p>
-    <dl class="organizer-send-account">
-      <div><dt>Organisateur</dt><dd>{{ organizer_account.name }}{% if organizer_account.organization %} · {{ organizer_account.organization }}{% endif %}</dd></div>
-      <div><dt>E-mail</dt><dd>{{ organizer_account.email }}</dd></div>
-      <div><dt>Course</dt><dd>{{ organizer_account.race or 'non renseignée' }}{% if organizer_account.race_date %} · {{ organizer_account.race_date.strftime('%d/%m/%Y') }}{% endif %}</dd></div>
-      {% if organizer_account.website %}<div><dt>Site</dt><dd>{{ organizer_account.website }}</dd></div>{% endif %}
-    </dl>
-    <p class="organizer-help"><a href="{{ account_base }}/profil">Modifier ces informations dans mon compte</a></p>
-    <form id="organizer-send-form" class="organizer-quote-form" data-csrf="{{ csrf }}">
-      <label class="organizer-field">Informations<textarea id="organizer-send-message" rows="5" maxlength="3000" placeholder="Format souhaité, date de diffusion, précisions sur le parcours, questions…"></textarea></label>
-      <p class="organizer-help">Votre parcours GPX et le paramétrage de la simulation sont joints automatiquement.</p>
-      <button id="organizer-send" class="organizer-next" type="submit" disabled>Envoyer ma simulation</button>
-      <p id="organizer-send-status" class="organizer-submit-status" role="status">Importez d’abord votre GPX dans la simulation ci-dessus.</p>
-    </form>
-  </section>
-  {% endif %}
 </main>
 {% endblock %}
 {% block extra_js %}
@@ -530,12 +530,12 @@
 {% if turnstile_site_key %}<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>{% endif %}
 {% endif %}
 {% if organizer_admin %}
-<script type="module" src="/ui/gps-3d-studio/organizer-assets/gps-3d-organizer-admin.js?v=9"></script>
+<script type="module" src="/ui/gps-3d-studio/organizer-assets/gps-3d-organizer-admin.js?v=11"></script>
 {% elif organizer_render_job_id %}
-<script type="module" src="/ui/gps-3d-studio/organizer-assets/gps-3d-organizer-record.js?v=2"></script>
+<script type="module" src="/ui/gps-3d-studio/organizer-assets/gps-3d-organizer-record.js?v=4"></script>
 {% elif organizer_can_render %}
-<script type="module" src="/ui/gps-3d-studio/organizer-assets/gps-3d-organizer.js?v=48"></script>
+<script type="module" src="/ui/gps-3d-studio/organizer-assets/gps-3d-organizer.js?v=50"></script>
 {% elif organizer_preview_only %}
-<script type="module" src="/ui/gps-3d-studio-organizer/atelier-assets/gps-3d-organizer.js?v=48"></script>
+<script type="module" src="/ui/gps-3d-studio-organizer/atelier-assets/gps-3d-organizer.js?v=50"></script>
 {% endif %}
 {% endblock %}

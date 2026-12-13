@@ -32,6 +32,7 @@ def _ensure_column(table_name: str, column_name: str, ddl: str):
 def _run_local_schema_fixes():
     is_sqlite = DATABASE_URL.startswith("sqlite")
     strava_lock_datetime_type = "DATETIME" if is_sqlite else "TIMESTAMP"
+    _ensure_column("organizer_accounts", "phone", "phone VARCHAR(30) NOT NULL DEFAULT ''")
     _ensure_column("activities", "analytics_summary", "analytics_summary JSON")
     _ensure_column("strava_tokens", "refresh_lock_owner", "refresh_lock_owner VARCHAR(64)")
     _ensure_column(

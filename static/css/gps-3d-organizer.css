@@ -322,12 +322,14 @@
 .organizer-account-error{color:#9c211b;background:#fff0ee}
 .organizer-account-delete{margin-top:24px;text-align:left}
 .organizer-account .organizer-form-title{margin:10px 0 0;font-size:1.05rem;font-weight:700;text-align:left}
-.organizer-send{text-align:center}
-.organizer-send .organizer-quote-form{margin:16px auto 0;text-align:left}
-.organizer-send-account{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;max-width:720px;margin:18px auto 6px;text-align:left}
-.organizer-send-account div{padding:10px 14px;border:1px solid var(--o-line);border-radius:12px;background:var(--o-surface-2)}
-.organizer-send-account dt{color:var(--o-soft);font-size:.74rem;font-weight:700;text-transform:uppercase;letter-spacing:.06em}
-.organizer-send-account dd{margin:2px 0 0;font-weight:600;overflow-wrap:anywhere}
+.organizer-order-form{margin-top:18px;border-top:1px solid var(--o-line)}
+.organizer-order-option{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border:1px solid var(--o-line);border-radius:12px;background:var(--o-surface-2);font-size:.88rem;cursor:pointer}
+.organizer-order-option input{flex:none;margin:.25em 0 0;accent-color:var(--o-primary)}
+.organizer-order-option small{display:block;margin-top:4px;color:var(--o-soft)}
+.organizer-send-account{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,135px),1fr));gap:8px;margin:14px 0 6px}
+.organizer-send-account div{padding:8px 10px;border:1px solid var(--o-line);border-radius:10px;background:var(--o-surface-2)}
+.organizer-send-account dt{color:var(--o-soft);font-size:.72rem;font-weight:700}
+.organizer-send-account dd{margin:2px 0 0;font-size:.86rem;font-weight:600;overflow-wrap:anywhere}
 .organizer-code-overlay{position:fixed;inset:0;z-index:1000;display:grid;place-items:center;padding:16px;background:rgba(15,23,42,.55)}
 .organizer-code-dialog{width:100%;max-width:440px;box-sizing:border-box;padding:28px;border-radius:18px;background:#fff;box-shadow:0 24px 60px rgba(15,23,42,.3);text-align:center}
 .organizer-code-dialog h2{margin:0 0 8px;font-size:1.4rem;font-weight:700}

@@ -571,6 +571,7 @@ class DataPagesTests(unittest.TestCase):
         isolated=create_engine('sqlite://')
         Base.metadata.create_all(isolated)
         with isolated.begin() as conn:
+            conn.execute(text('ALTER TABLE organizer_accounts DROP COLUMN phone'))
             conn.execute(text('ALTER TABLE activities DROP COLUMN analytics_summary'))
             conn.execute(text('ALTER TABLE user_settings DROP COLUMN desc_include_energy'))
             conn.execute(text('ALTER TABLE users DROP COLUMN runner_comparison_opt_in'))
@@ -580,6 +581,7 @@ class DataPagesTests(unittest.TestCase):
         with patch.object(database,'engine',isolated):
             database.init_db();database.init_db()
         inspector=inspect(isolated)
+        self.assertIn('phone',{c['name'] for c in inspector.get_columns('organizer_accounts')})
         self.assertIn('analytics_summary',{c['name'] for c in inspector.get_columns('activities')})
         self.assertIn('desc_include_energy',{c['name'] for c in inspector.get_columns('user_settings')})
         self.assertIn('runner_comparison_opt_in',{c['name'] for c in inspector.get_columns('users')})

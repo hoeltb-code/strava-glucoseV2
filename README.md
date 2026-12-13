@@ -55,7 +55,7 @@ dates et le statut de validation des e-mails, séparément des comptes coureurs.
 
 **Ma cartographie** reprend l’assistant GPX du Studio : sport, distance et D+,
 repères, durée, caméra, style, profil, titre et lecture 3D. Le GPX est lu
-dans le navigateur et n’est pas téléversé vers le site. L’assistant de
+dans le navigateur et n’est transmis qu’à l’envoi d’une demande. L’assistant de
 visualisation est chargé dans le navigateur après connexion. Utilisez
 `GOOGLE_MAPS_API_KEY` avec une clé limitée à Maps JavaScript API et aux
 origines autorisées, et configurez les quotas Google Maps. L’atelier
@@ -64,12 +64,17 @@ Le panneau de rendu vidéo, le script d’extraction et leurs routes restent
 réservés à l’administrateur Studio.
 L’espace connecté conserve l’en-tête du site avec **Mon compte**,
 **Ma cartographie** et **Se déconnecter**. L’inscription demande la course
-(et, en option, structure, lieu, date et site). Sous la simulation, un champ
-**Informations** envoie à l’administrateur les deux JSON habituels
+(et, en option, téléphone, structure, lieu, date et site). Dans l’étape 9,
+l’organisateur peut commander la vidéo standard à 75 € ou cocher **Je
+souhaite un devis personnalisé** (points d’intérêt, logo, musique, voix off).
+Le téléphone vient du profil ou est demandé dans le formulaire s’il manque.
+La demande, le téléphone et les éventuelles précisions sont envoyés à
+l’administrateur avec les deux JSON habituels
 (`parametrage-…json` et `parcours-…json`, rechargeables dans la page de rendu)
 via `POST /ui/gps-3d-studio-organizer/cartographie/envoyer` : session
-Organizer + jeton CSRF, coordonnées et course reprises du profil, 10 envois
-par heure, copie conservée comme pour l’envoi administrateur.
+Organizer + jeton CSRF, 10 envois par heure, copie conservée comme pour l’envoi
+administrateur. L’équipe recontacte l’organisateur dans les deux cas ; aucun
+paiement n’est effectué dans le Studio.
 Si l’ancienne URL `/static/js/` a été mise en cache par un CDN, purgez les
 anciennes versions après déploiement. Les modules cartographiques partagés
 avec d’autres pages restent publics. Le quota mensuel par compte et le

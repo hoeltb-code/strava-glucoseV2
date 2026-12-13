@@ -76,9 +76,9 @@ class OrganizerAccountTests(unittest.TestCase):
     def verify(self, code):
         return self.post("verification", email=self.email, code=code)
 
-    def signup(self):
+    def signup(self, phone=""):
         response = self.post("inscription", email=self.email.upper(), name="Camille",
-                             race="Trail des Crêtes", website="https://cretes.example",
+                             race="Trail des Crêtes", website="https://cretes.example", phone=phone,
                              password=self.password, confirmation=self.password, terms="true")
         self.assertEqual(response.status_code, 200)
         self.assertIn("organizer-code-dialog", response.text)
@@ -141,6 +141,7 @@ class OrganizerAccountTests(unittest.TestCase):
             owner_workshop = self.client.get(STUDIO)
         self.assertEqual(owner_workshop.status_code, 200)
         self.assertIn('id="organizer-submit"', owner_workshop.text)
+        self.assertNotIn('id="organizer-send-form"', owner_workshop.text)
         self.assertIn(f'href="{STUDIO}/render"', owner_workshop.text)
         with patch.multiple(settings, GOOGLE_MAPS_API_KEY="test-browser-key",
                             TURNSTILE_SITE_KEY="test-site-key", TURNSTILE_SECRET_KEY="test-secret"):
@@ -150,10 +151,12 @@ class OrganizerAccountTests(unittest.TestCase):
         self.assertIn('id="organizer-gpx"', preview.text)
         for step in range(1, 10):
             self.assertIn(f'data-step="{step}"', preview.text)
+        self.assertNotIn('data-step="10"', preview.text)
         for control in ("organizer-profile-enabled", "organizer-confirm-title", "organizer-play"):
             self.assertIn(f'id="{control}"', preview.text)
         self.assertEqual(preview.text.count('id="organizer-send-form"'), 1)
-        self.assertGreater(preview.text.index('id="organizer-send-form"'), preview.text.index('id="organizer-progress"'))
+        last_step = preview.text.split('data-step="9"', 1)[1].split('</aside>', 1)[0]
+        self.assertIn('id="organizer-send-form"', last_step.split('id="organizer-preview-play"', 1)[1])
         self.assertNotIn('id="organizer-quote-form"', preview.text)
         self.assertNotIn('challenges.cloudflare.com', preview.text)
         self.assertNotIn('id="organizer-submit"', preview.text)
@@ -189,10 +192,13 @@ class OrganizerAccountTests(unittest.TestCase):
         for script in ("gps-3d-organizer.js", "gps-3d-organizer-admin.js"):
             self.assertEqual(self.client.get(f"/ui/gps-3d-studio/organizer-assets/{script}").status_code, 403)
         self.assertEqual(self.post("profil", csrf="invalid", name="Camille").status_code, 403)
-        saved = self.post("profil", name="Camille", race="Trail du lac", website="https://example.test", race_date="2027-06-03")
+        self.assertEqual(self.post("profil", name="Camille", phone="123").status_code, 400)
+        saved = self.post("profil", name="Camille", race="Trail du lac", website="https://example.test",
+                          race_date="2027-06-03", phone="06 12 34 56 78")
         self.assertIn("Profil enregistré", saved.text)
         profile = self.client.get(f"{ACCOUNT}/profil").text
         self.assertIn("Trail du lac", profile)
+        self.assertIn('value="06 12 34 56 78"', profile)
         self.assertIn(f'href="{PREVIEW}">Ma cartographie', profile)
         self.assertIn(f'href="{ACCOUNT}/profil" aria-current="page">Mon compte', profile)
         self.assertIn("organizer-site-header", profile)
@@ -238,35 +244,69 @@ class OrganizerAccountTests(unittest.TestCase):
             self.assertEqual(self.client.get(f"{ACCOUNT}/inscription").status_code, 404)
             self.assertNotIn("Créer mon compte", self.client.get(STUDIO).text)
 
-    def test_simulation_is_sent_with_profile_and_json_files(self):
+    def test_video_order_requires_phone_and_emails_the_standard_price_and_json_files(self):
         self.assertEqual(self.verify(self.signup()).status_code, 303)
         page = self.client.get(PREVIEW).text
-        self.assertIn('id="organizer-send-form"', page)
-        self.assertNotIn('id="organizer-quote-form"', page)
+        self.assertIn('id="organizer-send-phone"', page)
+        self.assertIn('id="organizer-send-quote"', page)
+        self.assertIn('<strong>75 €</strong>', page)
         csrf = re.search(r'data-csrf="([^"]+)"', page)[1]
-        project = {"settings": {"schema": "gps-3d-organizer/settings", "contact": {"email": "spoof@example.test"}},
+        project = {"settings": {"schema": "gps-3d-organizer/settings", "contact": {"email": "spoof@example.test"},
+                                "order": {"type": "quote", "priceEUR": 5}},
                    "route": {"schema": "gps-3d-organizer/route", "segments": [{"points": [[45, 6, 1000, 0], [45.1, 6, 1100, 9]]}]},
-                   "message": "Format vertical"}
+                   "message": "Format vertical", "quoteRequested": False}
         url = f"{STUDIO}/cartographie/envoyer"
         self.assertEqual(self.client.post(url, json=project).status_code, 403)
+        headers = {"X-CSRF-Token": csrf}
+        phone = "06 12 34 56 78"
         with tempfile.TemporaryDirectory() as folder, \
                 patch.object(main, "GPS_ORGANIZER_EXPORT_DIR", folder), \
                 patch.object(main, "_gps_organizer_admin_email", return_value="admin@example.test"), \
                 patch.object(main, "_send_email_with_attachments") as send:
-            response = self.client.post(url, json=project, headers={"X-CSRF-Token": csrf})
+            for invalid in (project, {**project, "phone": "123"}, {**project, "phone": phone, "quoteRequested": "false"}):
+                self.assertEqual(self.client.post(url, json=invalid, headers=headers).status_code, 400)
+            send.assert_not_called()
+            response = self.client.post(url, json={**project, "phone": phone}, headers=headers)
             self.assertEqual(response.status_code, 200, response.text)
             self.assertTrue(response.json()["routeSent"])
             names = [call.kwargs["attachments"][0][0] for call in send.call_args_list]
             self.assertTrue(names[0].startswith("parametrage-trail-des-cretes") and names[1].startswith("parcours-"))
-            self.assertEqual(send.call_args.kwargs["reply_to"], self.email)
-            self.assertIn("https://cretes.example", send.call_args.kwargs["body"])
-            self.assertIn("Format vertical", send.call_args.kwargs["body"])
-            saved = json.load(open(next(os.path.join(root, f) for root, _, files in os.walk(folder)
-                                        for f in files if f.startswith("parametrage-"))))
+            for call in send.call_args_list:
+                self.assertEqual(call.kwargs["reply_to"], self.email)
+                for text in ("https://cretes.example", "Format vertical", phone, "Commande de la vidéo standard (75 €)"):
+                    self.assertIn(text, call.kwargs["body"])
+            with open(next(os.path.join(root, f) for root, _, files in os.walk(folder)
+                           for f in files if f.startswith("parametrage-")), encoding="utf-8") as handle:
+                saved = json.load(handle)
             self.assertEqual(saved["contact"]["email"], self.email)
+            self.assertEqual(saved["contact"]["phone"], phone)
             self.assertEqual(saved["event"]["raceName"], "Trail des Crêtes")
+            self.assertEqual(saved["order"], {"type": "standard", "priceEUR": 75})
         self.client.cookies.clear()
-        self.assertEqual(self.client.post(url, json=project, headers={"X-CSRF-Token": csrf}).status_code, 401)
+        self.assertEqual(self.client.post(url, json=project, headers=headers).status_code, 401)
+
+    def test_video_quote_uses_the_phone_from_the_account(self):
+        phone = "+33 6 12 34 56 78"
+        self.assertEqual(self.verify(self.signup(phone=phone)).status_code, 303)
+        page = self.client.get(PREVIEW).text
+        self.assertIn(phone, page)
+        self.assertNotIn('id="organizer-send-phone"', page)
+        csrf = re.search(r'data-csrf="([^"]+)"', page)[1]
+        project = {"settings": {}, "route": {"segments": [{"points": [[45, 6, 1000, 0], [45.1, 6, 1100, 9]]}]},
+                   "phone": "01 23 45 67 89", "quoteRequested": True, "message": "Pour le logo et la voix off"}
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(main, "GPS_ORGANIZER_EXPORT_DIR", folder), \
+                patch.object(main, "_gps_organizer_admin_email", return_value="admin@example.test"), \
+                patch.object(main, "_send_email_with_attachments") as send:
+            response = self.client.post(f"{PREVIEW}/envoyer", json=project, headers={"X-CSRF-Token": csrf})
+            self.assertEqual(response.status_code, 200, response.text)
+            for call in send.call_args_list:
+                for text in ("Devis personnalisé", phone, "Pour le logo et la voix off"):
+                    self.assertIn(text, call.kwargs["body"])
+                self.assertNotIn(project["phone"], call.kwargs["body"])
+                self.assertNotIn("75 €", call.kwargs["body"])
+            settings_attachment = send.call_args_list[0].kwargs["attachments"][0]
+            self.assertEqual(json.loads(settings_attachment[1])["order"], {"type": "quote", "priceEUR": None})
 
     def test_code_guessing_is_rate_limited(self):
         code = self.signup()

@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ title }} · Running Data Plan{% endblock %}
 {% block extra_head %}
-  <link rel="stylesheet" href="/static/css/gps-3d-organizer.css?v=67">
+  <link rel="stylesheet" href="/static/css/gps-3d-organizer.css?v=68">
   {% if action == 'reinitialisation' %}
   <script src="/static/js/organizer-account-link.js?v=1" defer></script>
   {% endif %}
@@ -24,6 +24,7 @@
       <input type="hidden" name="csrf" value="{{ csrf }}">
       {% if action in ['inscription', 'profil'] %}
       <label class="organizer-field">Nom et prénom<input name="name" autocomplete="name" maxlength="120" required value="{{ account.name if account else form.get('name', '') }}"></label>
+      <label class="organizer-field">Numéro de téléphone (facultatif)<input name="phone" type="tel" autocomplete="tel" maxlength="30" placeholder="06 12 34 56 78" value="{{ account.phone if account else form.get('phone', '') }}"></label>
       {% endif %}
       {% if action in ['inscription', 'connexion', 'renvoyer', 'oubli', 'verification'] %}
       <label class="organizer-field">E-mail<input type="email" name="email" autocomplete="email" maxlength="254" required value="{{ email }}"></label>

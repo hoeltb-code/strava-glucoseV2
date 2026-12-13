@@ -73,6 +73,10 @@ def code_digest(email: str, code: str) -> str:
     return hmac.new(settings.SECRET_KEY.encode(), f"organizer-code:{email}:{code}".encode(), hashlib.sha256).hexdigest()
 
 
+def is_valid_phone(phone: str) -> bool:
+    return re.fullmatch(r"\+?[0-9 .()-]+", phone) is not None and 10 <= len(re.sub(r"\D", "", phone)) <= 15
+
+
 def parse_event(website: str, race_date: str) -> tuple[str, date | None]:
     website = website.strip()
     url = urlsplit(website)
@@ -200,7 +204,7 @@ def make_router(templates: Jinja2Templates, base_url: Callable[[], str], send_em
     @router.post("/{action}", dependencies=[Depends(enabled)])
     def submit(
         request: Request, action: str, csrf: str = Form(max_length=43),
-        email: str = Form("", max_length=254), name: str = Form("", max_length=120),
+        email: str = Form("", max_length=254), name: str = Form("", max_length=120), phone: str = Form("", max_length=30),
         password: str = Form("", max_length=128), confirmation: str = Form("", max_length=128),
         token: str = Form("", max_length=43), code: str = Form("", max_length=12), terms: bool = Form(False),
         organization: str = Form("", max_length=120), race: str = Form("", max_length=160),
@@ -210,6 +214,7 @@ def make_router(templates: Jinja2Templates, base_url: Callable[[], str], send_em
     ):
         check_csrf(request, csrf)
         email = email.strip().lower()
+        phone = phone.strip()
         if action in {"inscription", "renvoyer", "oubli"}:
             if not EMAIL_PATTERN.fullmatch(email):
                 return page(request, action, error="Vérifiez votre adresse e-mail.", email=email, status_code=400)
@@ -219,7 +224,7 @@ def make_router(templates: Jinja2Templates, base_url: Callable[[], str], send_em
                 return page(request, action, error="L’envoi d’e-mails est temporairement indisponible.",
                             email=email, status_code=503)
             if action == "inscription":
-                form = {"name": name.strip(), "organization": organization.strip(), "race": race.strip(),
+                form = {"name": name.strip(), "phone": phone, "organization": organization.strip(), "race": race.strip(),
                         "location": location.strip(), "race_date": race_date, "website": website.strip()}
                 try:
                     website, event_date = parse_event(website, race_date)
@@ -230,8 +235,11 @@ def make_router(templates: Jinja2Templates, base_url: Callable[[], str], send_em
                         or password != confirmation or not terms):
                     return page(request, action, email=email, form=form, status_code=400,
                                 error="Indiquez votre nom et votre course, acceptez les conditions et confirmez un mot de passe de 12 à 128 caractères.")
+                if phone and not is_valid_phone(phone):
+                    return page(request, action, email=email, form=form, status_code=400,
+                                error="Indiquez un numéro de téléphone valide ou laissez le champ vide.")
                 if not db.query(OrganizerAccount.id).filter_by(email=email).first():
-                    account = OrganizerAccount(email=email, name=name.strip(), password_hash=password_hasher.hash(password),
+                    account = OrganizerAccount(email=email, name=name.strip(), phone=phone, password_hash=password_hasher.hash(password),
                                                organization=organization.strip(), race=race.strip(), location=location.strip(),
                                                website=website, race_date=event_date, accepted_at=now())
                     db.add(account)
@@ -307,7 +315,11 @@ def make_router(templates: Jinja2Templates, base_url: Callable[[], str], send_em
                             status_code=400)
             if not name.strip():
                 return page(request, action, account=account, error="Le nom est obligatoire.", status_code=400)
+            if phone and not is_valid_phone(phone):
+                return page(request, action, account=account, error="Indiquez un numéro de téléphone valide ou laissez le champ vide.",
+                            status_code=400)
             account.name, account.organization, account.race = name.strip(), organization.strip(), race.strip()
+            account.phone = phone
             account.sport, account.website, account.location, account.race_date = sport.strip(), website, location.strip(), event_date
             db.commit()
             return page(request, action, account=account, notice="Profil enregistré.")

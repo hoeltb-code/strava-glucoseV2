@@ -2570,6 +2570,7 @@ _ORGANIZER_WIZARD_SCRIPTS = frozenset({"gps-3d-organizer.js", "gps-3d-organizer-
 _ORGANIZER_PRIVATE_SCRIPTS = _ORGANIZER_WIZARD_SCRIPTS | {
     "gps-3d-organizer-admin.js", "gps-3d-organizer-record.js",
 }
+GPS_ORGANIZER_VIDEO_PRICE_EUR = 75
 
 
 class CachedStaticFiles(StaticFiles):
@@ -6728,6 +6729,7 @@ def gps_3d_studio_organizer(request: Request):
             "organizer_can_render": can_use_workshop,
             "organizer_accounts_enabled": settings.ORGANIZER_ACCOUNTS_ENABLED,
             "organizer_account_name": organizer_name,
+            "organizer_video_price_eur": GPS_ORGANIZER_VIDEO_PRICE_EUR,
             "turnstile_site_key": settings.TURNSTILE_SITE_KEY if settings.TURNSTILE_SECRET_KEY else "",
         },
     )
@@ -6752,6 +6754,7 @@ def gps_3d_studio_organizer_preview(request: Request, db: Session = Depends(get_
             "organizer_preview_only": True,
             "organizer_space": True,
             "organizer_account": account,
+            "organizer_video_price_eur": GPS_ORGANIZER_VIDEO_PRICE_EUR,
             "csrf": request.session.setdefault("organizer_csrf", secrets.token_urlsafe(32)),
             "google_maps_api_key": (settings.GOOGLE_MAPS_API_KEY or "").strip(),
         },
@@ -6875,8 +6878,7 @@ def _gps_organizer_contact_error(settings_payload: dict) -> str | None:
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", _gps_organizer_field(settings_payload, "contact", "email")):
         return "Indiquez une adresse e-mail de contact valide."
     phone = _gps_organizer_field(settings_payload, "contact", "phone")
-    digits = re.sub(r"\D", "", phone)
-    if not re.fullmatch(r"\+?[0-9 .()-]+", phone) or not 10 <= len(digits) <= 15:
+    if not organizer_accounts.is_valid_phone(phone):
         return "Indiquez un numéro de téléphone valide."
     return None
 
@@ -7010,6 +7012,12 @@ def _gps_organizer_summary(settings_payload: dict, submission_id: str, *, part: 
         lines.append(f"  Disciplines      : {field('event', 'sports')}")
     if field("event", "website"):
         lines.append(f"  Site             : {field('event', 'website')}")
+    order = settings_payload.get("order")
+    if isinstance(order, dict):
+        if order.get("type") == "quote":
+            lines += ["", "DEMANDE : Devis personnalisé"]
+        elif order.get("type") == "standard":
+            lines += ["", f"DEMANDE : Commande de la vidéo standard ({GPS_ORGANIZER_VIDEO_PRICE_EUR} €)"]
     lines += [
         "",
         "VIDÉO",
@@ -7155,7 +7163,7 @@ GPS_ORGANIZER_ACCOUNT_MAX_BODY_BYTES = 15 * 1024 * 1024
 
 @app.post("/ui/gps-3d-studio-organizer/cartographie/envoyer", response_class=JSONResponse)
 async def gps_3d_studio_organizer_account_submit(request: Request, db: Session = Depends(get_db)):
-    """Un organisateur connecté envoie sa simulation : son profil remplit les coordonnées."""
+    """Un organisateur connecté commande sa vidéo ou demande un devis à partir de sa simulation."""
     if not settings.ORGANIZER_ACCOUNTS_ENABLED:
         raise HTTPException(404)
     account = organizer_accounts.current_account(db, request)
@@ -7174,18 +7182,30 @@ async def gps_3d_studio_organizer_account_submit(request: Request, db: Session =
     if isinstance(parsed, JSONResponse):
         return parsed
     settings_payload, route_payload, payload = parsed
+    raw_phone = account.phone or payload.get("phone")
+    phone = raw_phone.strip() if isinstance(raw_phone, str) else ""
+    if len(phone) > 30 or not organizer_accounts.is_valid_phone(phone):
+        return JSONResponse({"detail": "Indiquez un numéro de téléphone valide."}, status_code=400)
+    quote_requested = payload.get("quoteRequested")
+    if not isinstance(quote_requested, bool):
+        return JSONResponse({"detail": "Précisez si vous souhaitez commander la vidéo standard ou demander un devis."},
+                            status_code=400)
     message = payload.get("message")
     message = message.strip()[:3000] if isinstance(message, str) else ""
     settings_payload = {
         **settings_payload,
         "contact": {
-            "name": account.name, "email": account.email, "phone": "",
+            "name": account.name, "email": account.email, "phone": phone,
             "organization": account.organization, "accountId": account.id, "message": message,
         },
         "event": {
             "raceName": account.race, "eventName": "", "startTime": "", "publishDate": "",
             "raceDate": account.race_date.isoformat() if account.race_date else "",
             "location": account.location, "sports": account.sport, "website": account.website,
+        },
+        "order": {
+            "type": "quote" if quote_requested else "standard",
+            "priceEUR": None if quote_requested else GPS_ORGANIZER_VIDEO_PRICE_EUR,
         },
     }
     return await _gps_organizer_deliver(settings_payload, route_payload, {"submittedByOrganizerId": account.id})

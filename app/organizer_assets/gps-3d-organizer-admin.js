@@ -1,4 +1,4 @@
-import {applyOrganizerProject, setOrganizerAspect} from './gps-3d-organizer.js?v=48';
+import {applyOrganizerProject, setOrganizerAspect} from './gps-3d-organizer.js?v=50';
 
 const $ = id => document.getElementById(id);
 const DIMENSIONS = {

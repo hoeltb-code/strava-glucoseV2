@@ -276,13 +276,13 @@ function escapeSvgText(value) {
 }
 
 function kilometerLabelTemplate(label, color) {
-  const width = Math.max(58, Math.round(22 + label.length * 9.6));
-  const height = 32;
+  const width = Math.max(54, Math.round(20 + label.length * 9.6));
+  const height = 30;
   const template = document.createElement('template');
   const scale = state.overlayScale;
   template.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="${width * scale}" height="${height * scale}" viewBox="0 0 ${width} ${height}">
-<rect x="1" y="1" width="${width - 2}" height="${height - 2}" rx="5" fill="${color}" fill-opacity="0.5" stroke="${color}" stroke-width="2"/>
-<text x="${width / 2}" y="${height / 2 + 6}" text-anchor="middle" font-family="Manrope,Arial,sans-serif" font-size="16" font-weight="700" fill="#ffffff" stroke="rgba(0,0,0,0.55)" stroke-width="2.5" paint-order="stroke">${escapeSvgText(label)}</text>
+<rect x="1" y="1" width="${width - 2}" height="${height - 2}" rx="4" fill="${color}" fill-opacity="0.5" stroke="${color}" stroke-width="2"/>
+<text x="${width / 2}" y="${height / 2 + 6}" text-anchor="middle" font-family="Manrope,Arial,sans-serif" font-size="16" font-weight="700" fill="#ffffff" style="text-shadow:0 1px 3px rgba(0,0,0,0.9)">${escapeSvgText(label)}</text>
 </svg>`;
   return template;
 }
@@ -1358,14 +1358,16 @@ function updateSendAvailability(ready = !!state.route) {
   const status = $('organizer-send-status');
   if (!status.classList.contains('is-sent')) {
     status.classList.remove('is-error');
-    status.textContent = ready ? '' : 'Importez d’abord votre GPX dans la simulation ci-dessus.';
+    status.textContent = ready ? '' : 'Importez d’abord votre GPX.';
     status.hidden = ready;
   }
 }
 
-async function sendOrganizerSimulation(event) {
+async function sendOrganizerOrder(event) {
   event.preventDefault();
   const button = $('organizer-send');
+  if (button.dataset.sending) return;
+  const form = event.currentTarget;
   const status = $('organizer-send-status');
   const show = (message, isError = false, sent = false) => {
     status.textContent = message;
@@ -1374,9 +1376,18 @@ async function sendOrganizerSimulation(event) {
     status.hidden = false;
   };
   if (!state.route) {
-    show('Importez d’abord votre GPX dans la simulation ci-dessus.', true);
+    show('Importez d’abord votre GPX.', true);
     return;
   }
+  const phoneInput = $('organizer-send-phone');
+  const phone = phoneInput?.value.trim();
+  if (phoneInput && !isValidPhone(phone)) {
+    show('Indiquez un numéro de téléphone valide.', true);
+    phoneInput.focus();
+    return;
+  }
+  const quoteRequested = $('organizer-send-quote').checked;
+  const requestLabel = quoteRequested ? 'Demande de devis' : 'Commande';
   button.disabled = true;
   button.dataset.sending = '1';
   show('Envoi en cours…');
@@ -1384,14 +1395,17 @@ async function sendOrganizerSimulation(event) {
     const response = await fetch('/ui/gps-3d-studio-organizer/cartographie/envoyer', {
       method: 'POST',
       credentials: 'same-origin',
-      headers: {'Content-Type': 'application/json', 'X-CSRF-Token': $('organizer-send-form').dataset.csrf},
-      body: JSON.stringify({settings: buildSettingsExport(), route: buildRouteExport(), message: $('organizer-send-message').value}),
+      headers: {'Content-Type': 'application/json', 'X-CSRF-Token': form.dataset.csrf},
+      body: JSON.stringify({
+        settings: buildSettingsExport(), route: buildRouteExport(), phone, quoteRequested,
+        message: $('organizer-send-message').value,
+      }),
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw Error(result.detail || 'L’envoi a échoué.');
     show(result.routeSent
-      ? `Simulation envoyée (référence ${result.submissionId}). Notre équipe revient vers vous rapidement.`
-      : `Paramétrage envoyé (référence ${result.submissionId}), mais le parcours GPX n’a pas pu partir : nous vous recontacterons.`,
+      ? `${requestLabel} envoyée (référence ${result.submissionId}). Notre équipe vous recontactera.`
+      : `${requestLabel} envoyée (référence ${result.submissionId}), mais le parcours GPX n’a pas pu être joint à l’e-mail. Notre équipe vous recontactera.`,
     false, true);
   } catch (error) {
     show(error instanceof Error ? error.message : 'L’envoi a échoué.', true);
@@ -1594,7 +1608,10 @@ if ($('organizer-submit')) {
   updateSubmitAvailability();
 }
 $('organizer-preview-play')?.addEventListener('click', startPlayback);
-$('organizer-send-form')?.addEventListener('submit', sendOrganizerSimulation);
+$('organizer-send-form')?.addEventListener('submit', sendOrganizerOrder);
+$('organizer-send-quote')?.addEventListener('change', event => {
+  $('organizer-send').textContent = event.target.checked ? 'Demander un devis' : 'Commander cette vidéo';
+});
 $('organizer-profile-enabled').addEventListener('change', renderProfileHud);
 for (const id of ['organizer-distance-override', 'organizer-gain-override', 'organizer-trace-color']) {
   $(id).addEventListener('input', renderProfileHud);

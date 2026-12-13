@@ -2,7 +2,7 @@ import {clamp} from '/static/js/gps-3d-core.js?v=23';
 import {
   applyOrganizerProject, fitOrganizerTitle, organizerMapReady, PREVIEW_SHORT_SIDE_PX,
   renderProgress, setOrganizerAspect, state, validDuration,
-} from './gps-3d-organizer.js?v=48';
+} from './gps-3d-organizer.js?v=50';
 
 function waitForSteadyScene(apply, settleMs, timeoutMs = 90000) {
   const map = state.map;

@@ -730,6 +730,7 @@ class OrganizerAccount(Base):
     email = Column(String(254), nullable=False, unique=True)
     password_hash = Column(String, nullable=False)
     name = Column(String(120), nullable=False)
+    phone = Column(String(30), nullable=False, default="", server_default="")
     organization = Column(String(120), nullable=False, default="")
     race = Column(String(160), nullable=False, default="")
     sport = Column(String(100), nullable=False, default="")

@@ -258,6 +258,7 @@
 .organizer-offer-price span{color:var(--o-soft);font-size:.85rem;font-weight:700}
 .organizer-offer .organizer-landing-secondary{margin-left:0}
 .organizer-quote-form{max-width:720px;margin-top:20px}
+.organizer-quote-sports{max-width:720px;margin:14px auto 20px}
 .organizer-quote-form .organizer-next{width:auto;padding:0 22px}
 .organizer-landing-social{display:flex;align-items:center;justify-content:space-between;gap:24px;background:linear-gradient(125deg,#f3f6ff,#f8f4ff)}
 .organizer-landing-social ul{display:flex;flex-wrap:wrap;gap:12px;margin:0;padding:0;list-style:none}

@@ -1,4 +1,10 @@
 <p class="organizer-landing-description">Décrivez-nous votre événement : nous vous recontacterons pour répondre à vos questions et établir un devis adapté.</p>
+<p class="organizer-tags-title">Tous les sports sont les bienvenus</p>
+<ul class="organizer-feature-tags organizer-quote-sports" aria-label="Exemples de sports, liste non exhaustive">
+  {% for sport in ['Trail', 'Course à pied', 'Randonnée', 'Cyclisme', 'VTT', 'Triathlon', 'Natation', 'Ski', 'Sports nautiques', 'Et tous les autres sports'] %}
+  <li>{{ sport }}</li>
+  {% endfor %}
+</ul>
 <form id="organizer-quote-form" class="organizer-quote-form" action="/ui/gps-3d-studio-organizer/quote" method="post">
   <div class="organizer-field-row">
     <label class="organizer-field">Nom et prénom *<input name="name" autocomplete="name" maxlength="120" required></label>

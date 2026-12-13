@@ -305,8 +305,8 @@ class DataPagesTests(unittest.TestCase):
         def labels(css_class):
             nav = re.search(r'<nav class="' + css_class + r'".*?</nav>', activity, re.S).group()
             return [unescape(re.sub(r'<[^>]+>', '', link)).strip() for link in re.findall(r'<a .*?</a>', nav, re.S)]
-        self.assertEqual(labels('primary-nav'), ['Accueil', 'Activités', 'Physiologie', 'Parcours', 'Compte'])
-        self.assertEqual(labels('mobile-bottom-nav'), ['Accueil', 'Sorties', 'Physio', 'Parcours', 'Compte'])
+        self.assertEqual(labels('primary-nav'), ['Accueil', 'Activités', 'Physiologie', 'Compte'])
+        self.assertEqual(labels('mobile-bottom-nav'), ['Accueil', 'Sorties', 'Physio', 'Compte'])
         self.assertNotIn('data-advanced', activity)
         self.assertNotIn('class="activity-tab-link', activity)
         sections = ['overview', 'climbs', 'vam', 'cardio', 'glycemia', 'splits', 'segments', 'cards']
@@ -339,6 +339,9 @@ class DataPagesTests(unittest.TestCase):
             self.assertNotIn('home-projection-form', page.text)
             benchmarks.assert_not_called()
         self.assertEqual(self.client.get('/ui/train-rando').status_code, 404)
+        self.assertNotIn('/ui/route-generator', page.text)
+        self.assertEqual(self.client.get('/ui/route-generator').status_code, 404)
+        self.assertEqual(self.client.post('/ui/route-generator/api/generate', json={}).status_code, 404)
         self.assertIn('Les crêtes', self.client.get('/ui/user/10/activities?sport=run').text)
         self.assertNotIn('Les crêtes', self.client.get('/ui/user/10/activities?sport=hike').text)
 

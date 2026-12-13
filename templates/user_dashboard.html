@@ -22,7 +22,6 @@
     {% if last_activities %}<a href="/ui/user/{{ user.id }}/activity/{{ last_activities[0].id }}">Analyser ma dernière sortie →</a>
     {% else %}<a href="/ui/user/{{ user.id }}/profile">Connecter Strava</a>{% endif %}
     <a href="/ui/user/{{ user.id }}/runner-profile">Ma physiologie</a>
-    <a href="/ui/route-generator">Créer un parcours</a>
     </div>
     {% if request.session.get("user_id") == 1 %}
     <a class="custom-simulator-back studio-owner-link" href="/ui/gps-3d-studio">GPS 3D Studio ↗</a>

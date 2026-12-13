@@ -45,7 +45,7 @@
   <link rel="stylesheet" href="/static/css/data-design.css?v=3">
   {% if not request.url.path.startswith('/ui/gps-3d-studio') %}
   <link rel="stylesheet" href="/static/css/site-refresh.css?v=3">
-  <link rel="stylesheet" href="/static/css/athlete.css?v=1">
+  <link rel="stylesheet" href="/static/css/athlete.css?v=2">
   {% endif %}
 </head>
 
@@ -58,7 +58,6 @@
     'profile':'M20 21v-2a7 7 0 0 0-14 0v2M17 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
     'data':'M4 20V10m8 10V4m8 16v-7',
     'admin':'M12 3 3 7v5c0 5 9 9 9 9s9-4 9-9V7Z',
-    'route':'M5 5h8a4 4 0 0 1 0 8H9a4 4 0 0 0 0 8h10M5 2v6m14 10v6'
   } %}
   <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="{{ paths[kind] }}"/></svg>
   {%- endmacro %}
@@ -66,7 +65,7 @@
   {% set current_path = request.url.path %}
   {% if current_path == '/ui/gps-3d-studio-organizer' or current_path in ['/', '/ui/login', '/ui/signup', '/ui/forgot-password', '/ui/reset-password', '/conditions-utilisation', '/aide', '/suivi-glycemie-sport', '/installer-application', '/capteurs/dexcom-one-plus', '/guides', '/courses', '/marathons', '/demo/utmb-3d', '/demo/parcours-3d'] or current_path.startswith(('/guides/', '/courses/', '/marathons/', '/aide/', '/en/help/')) %}
     {% set visibility_label = 'Page publique' %}
-  {% elif current_path == '/ui' or current_path == '/assistance' or current_path.startswith(('/ui/user/', '/ui/gps-3d-studio', '/ui/route-generator', '/admin/')) %}
+  {% elif current_path == '/ui' or current_path == '/assistance' or current_path.startswith(('/ui/user/', '/ui/gps-3d-studio', '/admin/')) %}
     {% set visibility_label = 'Page privée' %}
   {% else %}
     {% set visibility_label = 'Accès à vérifier' %}
@@ -92,9 +91,6 @@
         </a>
         <a class="nav-link {% if current_path.endswith('/runner-profile') %}is-active{% endif %}"{% if current_path.endswith('/runner-profile') %} aria-current="page"{% endif %} href="/ui/user/{{ session_user_id }}/runner-profile">
           {{ nav_icon("data") }}<span class="nav-label">Physiologie</span>
-        </a>
-        <a class="nav-link {% if current_path.startswith('/ui/route-generator') %}is-active{% endif %}"{% if current_path.startswith('/ui/route-generator') %} aria-current="page"{% endif %} href="/ui/route-generator">
-          {{ nav_icon("route") }}<span class="nav-label">Parcours</span>
         </a>
         <a class="nav-link {% if current_path.endswith('/profile') and not current_path.endswith('/runner-profile') %}is-active{% endif %}"{% if current_path.endswith('/profile') and not current_path.endswith('/runner-profile') %} aria-current="page"{% endif %} href="/ui/user/{{ session_user_id }}/profile">
           {{ nav_icon("profile") }}<span class="nav-label">Compte</span>
@@ -144,9 +140,6 @@
     </a>
     <a class="{% if current_path.endswith('/runner-profile') %}is-active{% endif %}"{% if current_path.endswith('/runner-profile') %} aria-current="page"{% endif %} href="/ui/user/{{ session_user_id }}/runner-profile">
       {{ nav_icon("data") }}<span class="label">Physio</span>
-    </a>
-    <a class="{% if current_path.startswith('/ui/route-generator') %}is-active{% endif %}"{% if current_path.startswith('/ui/route-generator') %} aria-current="page"{% endif %} href="/ui/route-generator">
-      {{ nav_icon("route") }}<span class="label">Parcours</span>
     </a>
     <a class="{% if current_path.endswith('/profile') and not current_path.endswith('/runner-profile') %}is-active{% endif %}"{% if current_path.endswith('/profile') and not current_path.endswith('/runner-profile') %} aria-current="page"{% endif %} href="/ui/user/{{ session_user_id }}/profile">
       {{ nav_icon("profile") }}<span class="label">Compte</span>

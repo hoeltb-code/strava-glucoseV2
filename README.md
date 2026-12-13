@@ -8,7 +8,7 @@ La page Physiologie distingue les données de la période choisie du bilan sur 2
 
 Le simulateur de plan de course et les nouvelles ventes sont fermés. Les archives,
 crédits et traitements des paiements antérieurs sont conservés. Les anciens liens
-du simulateur reviennent à l’accueil. Le générateur de parcours libres reste indépendant.
+du simulateur reviennent à l’accueil.
 
 ## Comptes 3D Studio Organizer
 
@@ -70,56 +70,6 @@ Si l’ancienne URL `/static/js/` a été mise en cache par un CDN, purgez les
 anciennes versions après déploiement. Les modules cartographiques partagés
 avec d’autres pages restent publics. Le quota mensuel par compte et le
 paiement Organizer ne sont pas implémentés.
-
-## Route Generator
-
-La page connectée `/ui/route-generator` génère des parcours pédestres réels :
-boucles et traversées pour la randonnée et le trail.
-Recherche de lieux, coordonnées, géolocalisation volontaire,
-passages imposés, variantes comparables, carte, profil altimétrique et exports
-GPX 1.1 / GeoJSON sont disponibles. Les points peuvent être déplacés, inversés,
-annulés et recalculés ; toute modification invalide l'export jusqu'au recalcul.
-
-Sources sans clé :
-- IGN Géoplateforme : géocodage, itinéraires `bdtopo-pgr` / `pedestrian` /
-  `shortest`, RGE ALTI. La géométrie du fournisseur est conservée, sans raccord
-  droit inventé. Les points heuristiques peuvent être déplacés sur le parcours
-  réel à moins de 1 km ; les passages imposés sont vérifiés à 150 m.
-- OpenStreetMap via Overpass Kumi : POI et indications d'accès disponibles.
-  Les centres d'aires (lac, falaise, etc.) sont uniquement informatifs, jamais
-  imposés automatiquement comme passages. Une recherche atteignant le plafond
-  de 200 éléments n'est pas utilisée : elle est signalée comme incomplète et
-  les composantes POI du score restent inconnues.
-- OpenFreeMap / MapLibre pour l'affichage.
-
-Les cibles de distance et D+ sont des préférences ; les bornes min/max du mode
-libre et les limites techniques sont strictes. Une génération peut donc ne
-retenir aucun parcours. Le budget est
-borné à 20 requêtes de routage, séquentielles et espacées d'au moins une seconde.
-Les erreurs HTTP 429 et 500 ne sont pas réessayées automatiquement ; les
-variantes déjà calculées restent consultables. L'altitude est échantillonnée
-tous les 50 m et lissée sur 50 m ; une altitude manquante empêche la validation.
-Le score expose ses composantes et leur couverture, avec dédoublonnage spatial.
-La durée est une estimation provisoire fondée sur les vitesses plat/descente,
-la vitesse ascensionnelle et les pauses configurées.
-
-La nature IGN des voies n'est **pas** leur revêtement. Bitume, surface naturelle,
-balisage et difficulté SAC restent inconnus sans source vérifiable : aucune
-valeur inconnue n'est présentée comme zéro bitume ou T1. Les exigences strictes
-sur ces données peuvent exclure tous les résultats. ORS, transfert direct vers
-Plan/3D Studio et optimisation fine du D+ ne sont pas encore intégrés. Un GPX
-de parcours sans timestamps ne convient pas à l'import d'activité chronométrée.
-
-Aucun parcours ni historique n'est sauvegardé par le générateur. Les exports
-sont créés dans le navigateur à la demande ; les API privées utilisent
-`Cache-Control: no-store`. Les recherches sont envoyées en POST au serveur,
-puis aux sources fixes, sans inscrire leurs coordonnées dans les journaux HTTP
-du client. Les services externes reçoivent nécessairement les coordonnées et
-leurs propres politiques de conservation s'appliquent.
-
-Paramètres optionnels : `ROUTE_GENERATOR_REQUEST_BUDGET`,
-`ROUTE_GENERATOR_REQUEST_INTERVAL`, `ROUTE_GENERATOR_SIMILARITY` et
-`ROUTE_GENERATOR_SIMILARITY_METERS` (voir `.env.example`).
 
 ## Administration
 

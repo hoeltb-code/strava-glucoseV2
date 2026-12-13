@@ -1171,7 +1171,7 @@ from app.cgm_service import (
 )
 from app.indicators.slope_cadence import build_slope_cadence_data
 from app.routers import auth_strava, auth_dexcom, webhooks
-from app.routers import organizer_accounts, route_generator as route_generator_router
+from app.routers import organizer_accounts
 
 from statistics import mean
 import math
@@ -2495,13 +2495,6 @@ async def enforce_same_origin_for_browser_mutations(request: Request, call_next)
     return await call_next(request)
 
 
-@app.middleware("http")
-async def no_store_route_generator(request: Request, call_next):
-    response = await call_next(request)
-    if request.url.path.startswith("/ui/route-generator"):
-        response.headers["Cache-Control"] = "no-store"
-    return response
-
 _raw_template_response = templates.TemplateResponse
 
 
@@ -2547,7 +2540,6 @@ app.include_router(auth.router)            # /auth/* (signup/login)
 app.include_router(auth_strava.router)     # /auth/strava/* (oauth strava)
 app.include_router(auth_dexcom.router)     # /auth/dexcom/* (oauth dexcom)
 app.include_router(webhooks.router)        # /webhooks/strava
-app.include_router(route_generator_router.router)
 
 
 # -----------------------------------------------------------------------------
@@ -6499,14 +6491,6 @@ def course_3d_demo(request: Request, course_id: str | None = Query(default=None)
             "maptiler_api_key": settings.MAPTILER_API_KEY or "",
         },
     )
-
-
-@app.get("/ui/route-generator", response_class=HTMLResponse)
-def route_generator_page(request: Request):
-    guard = _guard_user_route(request)
-    if guard:
-        return guard
-    return templates.TemplateResponse("route_generator.html", {"request": request})
 
 
 def _require_gps_studio_user(request: Request) -> None:

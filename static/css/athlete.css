@@ -6,16 +6,16 @@ body { background:#f2f6f7; color:var(--rd-ink); font-variant-numeric:tabular-num
 }
 :where(main,section,h2,details,[id^="runner-"],[id^="activity-"]) { scroll-margin-top:100px }
 .primary-nav .nav-link.is-active,.mobile-bottom-nav a.is-active { color:#005c49!important; background:#daf5ea!important; border-radius:12px }
-:is(.dashboard-home,.activities-page,.runner-page,.activity-page,.profile-page,.route-generator) { max-width:1160px; margin-inline:auto; min-width:0 }
-:is(.dashboard-home,.activities-page,.runner-page,.activity-page,.profile-page,.route-generator) h1 {
+:is(.dashboard-home,.activities-page,.runner-page,.activity-page,.profile-page) { max-width:1160px; margin-inline:auto; min-width:0 }
+:is(.dashboard-home,.activities-page,.runner-page,.activity-page,.profile-page) h1 {
   font-size:clamp(1.7rem,3vw,2.55rem)!important; line-height:1.13; font-weight:750!important; overflow-wrap:anywhere; margin:6px 0 12px;
 }
-:is(.dashboard-home.dashboard-page .dashboard-hero,.activities-page .activities-hero,.runner-page .runner-intro,.profile-page .profile-hero,.activity-page .activity-summary-hero,.route-generator .rg-hero) {
+:is(.dashboard-home.dashboard-page .dashboard-hero,.activities-page .activities-hero,.runner-page .runner-intro,.profile-page .profile-hero,.activity-page .activity-summary-hero) {
   background:#102941!important; color:white!important; border:0!important; padding:clamp(18px,3vw,32px)!important;
   border-radius:20px!important; margin:12px 0 20px; box-shadow:none!important;
 }
-:is(.dashboard-hero,.activities-hero,.runner-intro,.profile-hero,.activity-summary-hero,.rg-hero) :is(h1,p,a,label,small,.activity-story-meta) {color:white!important}
-:is(.dashboard-hero,.activities-hero,.runner-intro,.profile-hero,.activity-summary-hero,.rg-hero) :is(.dashboard-eyebrow,.activities-kicker,.runner-eyebrow,.profile-kicker,.activity-story-kicker,.rg-eyebrow) {
+:is(.dashboard-hero,.activities-hero,.runner-intro,.profile-hero,.activity-summary-hero) :is(h1,p,a,label,small,.activity-story-meta) {color:white!important}
+:is(.dashboard-hero,.activities-hero,.runner-intro,.profile-hero,.activity-summary-hero) :is(.dashboard-eyebrow,.activities-kicker,.runner-eyebrow,.profile-kicker,.activity-story-kicker) {
   color:#90f3cf!important;font-size:.8rem!important;letter-spacing:.1em;text-transform:uppercase;font-weight:700;
 }
 .rd-actions,.rd-row,.home-section-heading,.home-activity-windows { display:flex;flex-wrap:wrap;align-items:center;gap:10px }

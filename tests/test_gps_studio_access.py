@@ -302,6 +302,18 @@ class GpsStudioAccessTests(unittest.TestCase):
             self.assertIn('href="/ui/gps-3d-studio/visuels"',response.text)
         finally:client.close()
 
+    def test_studio_opens_in_portrait_without_elevation_profile(self):
+        with self.client_for(1) as client, patch.object(main,'_guard_user_route',return_value=None):
+            response=client.get('/ui/gps-3d-studio')
+            self.assertEqual(response.status_code,200)
+            stage=response.text.partition('<section class="studio-stage">')[2].partition('<gmp-map-3d')[0]
+            self.assertIn('class="map-frame ratio-9-16" id="map-frame"',stage)
+            self.assertIn('data-ratio="9:16" class="active" aria-pressed="true"',stage)
+            self.assertIn('data-ratio="16:9" aria-pressed="false"',stage)
+            profile=response.text.partition('data-card="hud-profile"')[2].partition('</details>')[0]
+            self.assertIn('id="elevation-profile-enabled" type="checkbox">',profile)
+            self.assertIn('id="elevation-profile-controls" hidden',profile)
+
     def test_owner_can_open_visual_studio(self):
         client = self.client_for(1)
         try:

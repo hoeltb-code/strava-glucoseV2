@@ -251,7 +251,13 @@ Le destinataire et le SMTP utilisent la configuration Organizer existante.
 
 La page `/ui/gps-3d-studio` permet d'importer une trace GPX, KML ou GeoJSON,
 de synchroniser sa progression et des POI sur une timeline, d'ajouter une voix
-off et de sauvegarder le projet en JSON.
+off et de sauvegarder le projet en JSON. Le format **9:16 (vertical)** est
+sélectionné à l'ouverture du Studio ; le **16:9 (horizontal)** reste disponible
+au-dessus de l'aperçu. Un projet JSON retrouve le format qui y est enregistré.
+
+Dans les réglages **Indicateurs physio**, le lissage réduit les variations
+des valeurs affichées. **Jauges à afficher** active chaque indicateur
+séparément ; les couleurs des jauges et des textes se règlent indépendamment.
 
 1. Copiez `.env.example` vers `.env` et renseignez les variables habituelles.
 2. Ajoutez `GOOGLE_MAPS_API_KEY`. Dans Google Cloud, activez **Maps JavaScript
@@ -263,9 +269,10 @@ Sans clé Google, l'éditeur reste utilisable avec son aperçu local 2D. Les
 fichiers GPS et audio restent dans le navigateur ; seul le nom de l'audio est
 sauvegardé dans le JSON et le fichier doit être resélectionné à la réouverture.
 
-En mode « Une trace GPX », **Habillage et HUD → Profil altimétrique →
-Distance et D+ uniquement** masque le graphique et conserve les compteurs
-cumulés pendant la lecture. Cette option est sauvegardée dans le projet JSON.
+En mode « Une trace GPX », le profil altimétrique est masqué par défaut. Il
+peut être activé dans **Habillage et HUD → Profil altimétrique**. L’option
+**Distance et D+ uniquement** masque le graphique et conserve les compteurs
+cumulés pendant la lecture. Ces réglages sont sauvegardés dans le projet JSON.
 
 Le format **Trail et train** enchaîne le GPX de trail puis celui du train retour,
 avec un train aller facultatif. Chaque trajet possède sa couleur, son sens et sa

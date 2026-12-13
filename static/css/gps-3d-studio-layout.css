@@ -54,6 +54,16 @@
 .gps-studio .tri-route-load,.gps-studio .comparison-route-load{border:1.5px dashed rgba(49,87,232,.4);background:rgba(49,87,232,.04);color:var(--primary)!important}
 .gps-studio .comparison-stats-settings article>strong{color:var(--ink)}
 .gps-studio .comparison-route-settings{border-top-color:var(--line)}
+.gps-studio .physio-settings{background:none;container-type:inline-size}
+.gps-studio .physio-settings :is(.physio-toggle-grid,.physio-color-grid){grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:0}
+.gps-studio .physio-settings :is(.physio-toggle-grid,.physio-color-grid) label{min-width:0;padding:7px 8px;border-color:var(--line-strong);border-radius:8px;background:var(--surface-2);color:var(--ink);overflow-wrap:anywhere;cursor:pointer}
+.gps-studio .physio-settings .physio-toggle-grid label:has(input:checked){border-color:var(--primary);background:#edf1ff}
+.gps-studio .physio-settings .physio-toggle-grid input{flex:none}
+.gps-studio .physio-settings .physio-color-grid label{grid-template-columns:minmax(0,1fr) 34px}
+.gps-studio .physio-settings .physio-color-grid input{cursor:pointer}
+@container (max-width:205px){
+  .gps-studio .physio-settings :is(.physio-toggle-grid,.physio-color-grid){grid-template-columns:minmax(0,1fr)}
+}
 .gps-studio .triathlon-time-total{color:#12a87a}
 .gps-studio .triathlon-time-total.invalid{color:#c42b3c}
 .gps-studio .poi-card{border:1px solid var(--line)!important;border-radius:10px;background:#fff!important;color:var(--ink)}

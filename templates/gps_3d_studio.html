@@ -6,7 +6,7 @@
 <link rel="stylesheet" href="/static/css/gps-3d-studio.css?v=101">
 <link rel="stylesheet" href="/static/css/gps-3d-design.css?v=5">
 <link rel="stylesheet" href="/static/css/gps-3d-checkpoints.css?v=12">
-<link rel="stylesheet" href="/static/css/gps-3d-studio-layout.css?v=8">
+<link rel="stylesheet" href="/static/css/gps-3d-studio-layout.css?v=9">
 {% if google_maps_api_key %}<script async src="https://maps.googleapis.com/maps/api/js?loading=async&key={{ google_maps_api_key|urlencode }}&v=beta&libraries=maps3d"></script>{% endif %}
 {% endblock %}
 {% block content %}
@@ -181,16 +181,23 @@
           <label>Taille des valeurs <span class="range-field"><input id="physio-value-font" type="range" min="50" max="250" value="193"><output>193 %</output></span></label>
           <label>Taille des unités <span class="range-field"><input id="physio-unit-font" type="range" min="50" max="250" value="200"><output>200 %</output></span></label>
           <p class="camera-subheading">Lissage des données</p>
+          <p class="panel-hint">Plus la durée est longue, moins les valeurs affichées fluctuent.</p>
           <label>Allure <span class="range-field"><input id="physio-pace-window" type="range" min="1" max="300" value="120"><output>120 s</output></span></label>
           <label>Vitesse ascensionnelle <span class="range-field"><input id="physio-vertical-window" type="range" min="1" max="300" value="120"><output>120 s</output></span></label>
           <label>Cardio / puissance <span class="range-field"><input id="physio-heart-window" type="range" min="1" max="300" value="120"><output>120 s</output></span></label>
           <label>Cadence <span class="range-field"><input id="physio-cadence-window" type="range" min="1" max="300" value="120"><output>120 s</output></span></label>
-          <div class="physio-toggle-grid"><label><input id="physio-show-pace" type="checkbox" checked> Allure</label><label><input id="physio-show-vertical" type="checkbox" checked> Verticale</label><label><input id="physio-show-heart" type="checkbox" checked> Cardio / watts</label><label><input id="physio-show-cadence" type="checkbox" checked> Cadence</label></div>
+          <p id="physio-visible-heading" class="camera-subheading">Jauges à afficher</p>
+          <div class="physio-toggle-grid" role="group" aria-labelledby="physio-visible-heading">
+            <label><input id="physio-show-pace" type="checkbox" checked><span>Allure</span></label>
+            <label><input id="physio-show-vertical" type="checkbox" checked><span>Vitesse ascensionnelle</span></label>
+            <label><input id="physio-show-heart" type="checkbox" checked><span>Cardio / puissance</span></label>
+            <label><input id="physio-show-cadence" type="checkbox" checked><span>Cadence</span></label>
+          </div>
           <p class="camera-subheading">Couleurs des jauges</p>
           <label>Jauge principale <span class="color-field"><input id="physio-primary" type="color" value="#28D7FF"><output>#28D7FF</output></span></label>
           <label>Jauge dénivelé <span class="color-field"><input id="physio-secondary" type="color" value="#9EFF67"><output>#9EFF67</output></span></label>
           <label>Jauge effort <span class="color-field"><input id="physio-alert" type="color" value="#FF4D8D"><output>#FF4D8D</output></span></label>
-          <p class="camera-subheading">Couleurs des textes</p>
+          <p class="camera-subheading">Couleurs des textes à l’écran</p>
           <div class="physio-color-grid">
             <label>Temps<input id="physio-time-color" type="color" value="#FFFFFF"></label><label>Distance<input id="physio-distance-color" type="color" value="#FFFFFF"></label><label>D+ cumulé<input id="physio-gain-color" type="color" value="#FFFFFF"></label><label>Allure<input id="physio-pace-color" type="color" value="#FFFFFF"></label><label>Verticale<input id="physio-vertical-color" type="color" value="#FFFFFF"></label><label>Cardio<input id="physio-heart-color" type="color" value="#FFFFFF"></label><label>Cadence<input id="physio-cadence-color" type="color" value="#FFFFFF"></label><label>Marche<input id="physio-walk-color" type="color" value="#FFFFFF"></label><label>Marche rapide<input id="physio-fast-walk-color" type="color" value="#F9D423"></label><label>Course<input id="physio-run-color" type="color" value="#9EFF67"></label><label>Arrêt<input id="physio-stop-color" type="color" value="#B8C0C5"></label>
           </div>
@@ -241,8 +248,8 @@
             <summary><span>Profil altimétrique</span><button type="button" class="studio-switch" data-switch-for="elevation-profile-enabled" role="switch" aria-checked="false" aria-label="Activer : Profil altimétrique"><i></i></button><span class="studio-card-chevron" aria-hidden="true"></span></summary>
             <div class="studio-subcard-body">
         <div id="elevation-profile-settings" class="comparison-route-settings elevation-profile-settings" hidden>
-          <label class="option-toggle"><input id="elevation-profile-enabled" type="checkbox" checked><span>Afficher le HUD altimétrique</span></label>
-          <div id="elevation-profile-controls">
+          <label class="option-toggle"><input id="elevation-profile-enabled" type="checkbox"><span>Afficher le HUD altimétrique</span></label>
+          <div id="elevation-profile-controls" hidden>
             <label class="option-toggle"><input id="elevation-profile-counters-only" type="checkbox"><span>Distance et D+ uniquement</span></label>
             <label>Position horizontale <span class="range-field"><input id="elevation-profile-x" type="range" min="5" max="95" value="50"><output>50 %</output></span></label>
             <label>Position verticale <span class="range-field"><input id="elevation-profile-y" type="range" min="5" max="95" value="71"><output>71 %</output></span></label>
@@ -335,10 +342,10 @@
         <span id="map-status"><i></i> Aperçu de démonstration</span>
         <div id="place-search" class="place-search" aria-label="Rechercher un lieu"><span>⌕</span><div id="place-search-field" class="place-search-field"></div></div>
         <button id="toggle-map-labels" type="button" class="map-label-toggle" aria-pressed="false" title="Afficher temporairement les villes et points d’intérêt">◎ Repères carte</button>
-        <div class="segmented"><button type="button" data-ratio="16:9" class="active">16:9</button><button type="button" data-ratio="9:16">9:16</button></div>
+        <div class="segmented"><button type="button" data-ratio="16:9" aria-pressed="false">16:9</button><button type="button" data-ratio="9:16" class="active" aria-pressed="true">9:16</button></div>
         <select id="camera-mode" aria-label="Mode caméra"><option value="follow">Caméra · Suivi</option><option value="overview">Vue aérienne</option><option value="free">Libre</option></select>
       </div>
-      <div class="map-frame ratio-16-9" id="map-frame">
+      <div class="map-frame ratio-9-16" id="map-frame">
         <div id="studio-scene-frame" class="studio-scene-frame" hidden aria-hidden="true"><i></i><i></i><i></i><i></i></div>
         <gmp-map-3d id="map-3d" mode="satellite" quality-mode="FIDELITY" max-memory-megabytes="2048" default-ui-hidden center="45.94,6.87,0" range="5000" tilt="65" heading="35" aria-label="Carte Google photoréaliste 3D sans libellés"></gmp-map-3d>
         <div id="map-fallback" class="map-fallback"><canvas id="fallback-canvas"></canvas><div class="fallback-grid"></div></div>
@@ -475,5 +482,5 @@
 </main>
 {% endblock %}
 {% block extra_js %}
-  <script type="module" src="/static/js/gps-3d-studio.js?v=310"></script>
+  <script type="module" src="/static/js/gps-3d-studio.js?v=312"></script>
 {% endblock %}

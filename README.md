@@ -56,7 +56,8 @@ dates et le statut de validation des e-mails, séparément des comptes coureurs.
 **Ma cartographie** reprend l’assistant GPX du Studio : sport, distance et D+,
 repères, durée, caméra, style, profil, titre et lecture 3D. Le GPX est lu
 dans le navigateur et n’est transmis qu’à l’envoi d’une demande. L’assistant de
-visualisation est chargé dans le navigateur après connexion. Utilisez
+visualisation est chargé dans le navigateur après connexion. Le lecteur
+conserve le format vertical (9:16) ou horizontal (16:9) dans l’espace disponible. Utilisez
 `GOOGLE_MAPS_API_KEY` avec une clé limitée à Maps JavaScript API et aux
 origines autorisées, et configurez les quotas Google Maps. L’atelier
 administrateur conserve la validation du projet et l’accès au rendu.

@@ -59,7 +59,7 @@
 .organizer-trace-color-field input[type=color]{width:64px;height:40px;padding:3px;border:1px solid var(--o-line-strong);border-radius:9px;background:#fff;cursor:pointer}
 .organizer-trace-color-field output{color:var(--o-text);font:600 .78rem "DM Mono",monospace}
 .organizer-preview-note{margin:14px 0 0;color:var(--o-soft);font-size:.76rem}
-.organizer-preview{position:sticky;top:12px;display:grid;justify-items:center;align-content:start;gap:12px;min-width:0;padding:14px 18px 20px;border:1px solid var(--o-line);border-radius:22px;background:radial-gradient(600px 380px at 50% 35%,rgba(49,87,232,.07),transparent 70%),#fff;box-shadow:0 18px 44px rgba(15,23,42,.08)}
+.organizer-preview{position:sticky;top:12px;display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;align-content:start;gap:12px;min-width:0;padding:14px 18px 20px;border:1px solid var(--o-line);border-radius:22px;background:radial-gradient(600px 380px at 50% 35%,rgba(49,87,232,.07),transparent 70%),#fff;box-shadow:0 18px 44px rgba(15,23,42,.08)}
 .organizer-stage-actions{display:inline-flex;align-items:center;gap:8px}
 .organizer-back{display:inline-flex;align-items:center;gap:6px;padding:6px 11px;border:1px solid var(--o-line-strong);border-radius:999px;background:#fff;color:var(--o-text);font-size:.74rem;font-weight:750;text-decoration:none;transition:border-color .15s,color .15s}
 .organizer-back:hover{border-color:var(--o-primary);color:var(--o-primary)}
@@ -69,11 +69,12 @@
 .organizer-lead{max-width:620px;margin:0;color:var(--o-soft);font-size:1rem;line-height:1.6}
 .organizer-intro-cta{margin:26px 0 0;color:var(--o-primary);font-size:.88rem;font-weight:800}
 .organizer-intro:not([hidden])~.organizer-player{position:absolute;left:-10000px;top:0;visibility:hidden}
-.organizer-player{display:grid;width:fit-content;max-width:100%;overflow:hidden;border-radius:18px;background:#0b1222;box-shadow:0 0 0 1px rgba(15,23,42,.08),0 26px 60px rgba(15,23,42,.28)}
-.organizer-map-frame{position:relative;container-type:size;width:auto;height:min(calc(100vh - 320px),680px);min-height:340px;max-width:100%;aspect-ratio:9/16;overflow:hidden;background:linear-gradient(145deg,#2a3b5e,#141e35 60%,#0b1222)}
-.organizer-transport{display:grid;gap:6px;width:0;min-width:100%;padding:8px 12px 12px;background:#0b1222;color:#fff}
-.organizer-transport #organizer-progress{order:-1;margin:2px 0 0;accent-color:#ffd84d}
-.organizer-transport-row{display:flex;align-items:center;gap:8px}
+/* Give the player a width independent of the size-contained map and its controls. */
+.organizer-player{--organizer-frame-height:clamp(340px,calc(100vh - 320px),680px);display:grid;grid-template-columns:minmax(0,1fr);width:calc(var(--organizer-frame-height) * .5625);max-width:100%;overflow:hidden;border-radius:18px;background:#0b1222;box-shadow:0 0 0 1px rgba(15,23,42,.08),0 26px 60px rgba(15,23,42,.28)}
+.organizer-map-frame{position:relative;container-type:size;width:100%;aspect-ratio:9/16;overflow:hidden;background:linear-gradient(145deg,#2a3b5e,#141e35 60%,#0b1222)}
+.organizer-transport{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;padding:8px 12px 12px;background:#0b1222;color:#fff}
+.organizer-transport #organizer-progress{order:-1;width:100%;min-width:0;margin:2px 0 0;accent-color:#ffd84d}
+.organizer-transport-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .organizer-transport-row button{min-height:34px;white-space:nowrap;padding:6px 12px;border:1px solid rgba(255,255,255,.22);border-radius:8px;background:rgba(255,255,255,.08);color:#fff;font:inherit;font-size:.78rem;font-weight:800;cursor:pointer;transition:background .15s}
 .organizer-transport-row button:first-child{border:0;background:linear-gradient(135deg,var(--o-primary),var(--o-primary-2))}
 .organizer-transport-row button:not(:disabled):hover{filter:brightness(1.12)}
@@ -94,8 +95,8 @@
 .organizer-title-overlay strong{font-size:var(--organizer-title-size);letter-spacing:-.035em}
 .organizer-title-overlay span{margin-top:.12em;font-size:calc(var(--organizer-title-size) * .5);letter-spacing:-.045em}
 @media(max-width:1100px){.organizer-layout{grid-template-columns:minmax(330px,400px) minmax(0,1fr);gap:20px}.organizer-benefits li{min-width:0}}
-@media(max-width:820px){.gps-organizer{margin:-12px -15px -30px;padding:22px 14px 40px}.organizer-layout{grid-template-columns:1fr}.organizer-preview{position:static;grid-row:1}.organizer-controls{grid-row:2;max-height:none;overflow:visible;padding:0}.organizer-map-frame{width:min(100vw - 60px,320px);height:auto;min-height:0}.organizer-intro{min-height:0}}
-@media(max-width:540px){.organizer-step-panel{padding:2px 14px 16px}.organizer-transport-row{flex-wrap:wrap}.organizer-benefits{display:grid}}
+@media(max-width:820px){.gps-organizer{margin:-12px -15px -30px;padding:22px 14px 40px}.organizer-layout{grid-template-columns:1fr}.organizer-preview{position:static;grid-row:1}.organizer-controls{grid-row:2;max-height:none;overflow:visible;padding:0}.organizer-player{width:320px}.organizer-intro{min-height:0}}
+@media(max-width:540px){.organizer-step-panel{padding:2px 14px 16px}.organizer-benefits{display:grid}}
 
 .organizer-profile-hud{--profile-color:#ffeb3b;--profile-background-opacity:.75;position:absolute;z-index:8;left:51%;top:75%;width:70%;height:18%;box-sizing:border-box;display:flex;flex-direction:column;padding:2.1cqw 2.4cqw 1.8cqw;color:#fff;transform:translate(-50%,-50%);pointer-events:none;overflow:visible}
 .organizer-profile-hud[hidden]{display:none}
@@ -200,7 +201,8 @@
 .organizer-directory{display:flex;gap:8px}
 .organizer-directory input{flex:1;min-width:0}
 #render-progress{width:100%;height:10px;accent-color:var(--o-primary)}
-.organizer-map-frame.is-landscape{width:min(100%,900px);height:auto;aspect-ratio:16/9}
+.organizer-player:has(>.organizer-map-frame.is-landscape){width:900px}
+.organizer-map-frame.is-landscape{aspect-ratio:16/9}
 .gps-organizer.is-recording{position:fixed;inset:0;z-index:99999;min-height:0;margin:0;padding:0;overflow:hidden;background:#000}
 .gps-organizer.is-recording,.gps-organizer.is-recording *{cursor:none!important}
 .gps-organizer.is-recording .organizer-stage-bar,.gps-organizer.is-recording .organizer-transport,.gps-organizer.is-recording .organizer-intro,.gps-organizer.is-recording .organizer-map-message{display:none!important}

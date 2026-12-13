@@ -51,6 +51,9 @@
   .admin-filter-row { display:flex; align-items:end; flex-wrap:wrap; gap:12px; margin:12px 0; }
   .admin-filter-row label { display:grid; gap:5px; }
   .admin-page .admin-table-wrap :is(th,td) { border-bottom:1px solid var(--admin-border); vertical-align:top; }
+  .admin-organizer-table { width:100%; border-collapse:collapse; text-align:left; }
+  .admin-organizer-table :is(th,td) { padding:10px; }
+  .admin-organizer-table time { white-space:nowrap; }
   .admin-page .admin-kpi {
     padding:11px;
     border:1px solid rgba(248,184,88,.34);
@@ -106,7 +109,7 @@
   <header class="admin-header">
     <h1>Administration</h1>
     <nav class="admin-nav" aria-label="Administration">
-      {% for key, label in [('overview','Vue d’ensemble'),('users','Utilisateurs'),('sync','Synchronisations'),('plans','Plans et produits'),('settings','Paramètres')] %}
+      {% for key, label in [('overview','Vue d’ensemble'),('users','Utilisateurs'),('organizers','Organisateurs'),('sync','Synchronisations'),('plans','Plans et produits'),('settings','Paramètres')] %}
       <a href="/ui?view={{ key }}&amp;days={{ admin_days }}" {% if admin_view == key %}aria-current="page"{% endif %}>{{ label }}</a>
       {% endfor %}
       <a href="/admin/glucose-dashboard">Tableau glycémie</a>
@@ -229,6 +232,54 @@
         <p style="margin:0; color:var(--text-muted); font-size:.8rem;">Aucun plan téléchargé sur cette période.</p>
       {% endif %}
     </section>
+  {% endif %}
+
+  {% if admin_view == 'organizers' %}
+  <section class="card admin-subcard">
+    <h2>Inscriptions Organizer</h2>
+    <div class="admin-overview-kpis">
+      <div class="admin-kpi"><strong>{{ organizer_total }}</strong>Comptes inscrits</div>
+      <div class="admin-kpi"><strong>{{ organizer_verified }}</strong>E-mails validés</div>
+      <div class="admin-kpi"><strong>{{ organizer_total - organizer_verified }}</strong>En attente de validation</div>
+    </div>
+    <form method="get" action="/ui" class="admin-filter-row">
+      <input type="hidden" name="view" value="organizers">
+      <label>Statut de l’e-mail
+        <select name="organizer_status">
+          {% for value, label in [('all','Tous'),('verified','Validés'),('pending','En attente')] %}
+          <option value="{{ value }}"{% if organizer_status == value %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <button type="submit">Filtrer</button>
+    </form>
+    {% if organizer_registrations %}
+    <div class="admin-table-wrap">
+      <table class="admin-organizer-table">
+        <caption>Inscriptions les plus récentes en premier · dates en UTC</caption>
+        <thead><tr><th scope="col">Organisateur</th><th scope="col">E-mail</th><th scope="col">Structure</th><th scope="col">Événement</th><th scope="col">Inscription</th><th scope="col">Validation de l’e-mail</th></tr></thead>
+        <tbody>
+        {% for row in organizer_registrations %}
+          <tr>
+            <th scope="row">{{ row.name }}</th><td>{{ row.email }}</td><td>{{ row.organization or '—' }}</td><td>{{ row.race or '—' }}</td>
+            <td><time datetime="{{ row.accepted_at.isoformat() }}Z">{{ row.accepted_at.strftime('%d/%m/%Y %H:%M') }}</time></td>
+            <td>{% if row.verified_at %}Validée le <time datetime="{{ row.verified_at.isoformat() }}Z">{{ row.verified_at.strftime('%d/%m/%Y %H:%M') }}</time>{% else %}En attente{% endif %}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if organizer_last_page > 1 %}
+    <nav class="admin-filter-row" aria-label="Pages des inscriptions Organizer">
+      {% if organizer_prev_url %}<a href="{{ organizer_prev_url }}">Précédente</a>{% endif %}
+      <span>Page {{ organizer_page }} sur {{ organizer_last_page }}</span>
+      {% if organizer_next_url %}<a href="{{ organizer_next_url }}">Suivante</a>{% endif %}
+    </nav>
+    {% endif %}
+    {% else %}
+    <p>Aucune inscription pour ce filtre.</p>
+    {% endif %}
+  </section>
   {% endif %}
 
   {% if admin_view == 'users' %}

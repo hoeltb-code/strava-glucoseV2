@@ -723,6 +723,37 @@ class SharedThrottleState(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
+class OrganizerAccount(Base):
+    __tablename__ = "organizer_accounts"
+
+    id = Column(Integer, primary_key=True)
+    email = Column(String(254), nullable=False, unique=True)
+    password_hash = Column(String, nullable=False)
+    name = Column(String(120), nullable=False)
+    organization = Column(String(120), nullable=False, default="")
+    race = Column(String(160), nullable=False, default="")
+    sport = Column(String(100), nullable=False, default="")
+    website = Column(String(300), nullable=False, default="")
+    location = Column(String(160), nullable=False, default="")
+    race_date = Column(Date, nullable=True)
+    accepted_at = Column(DateTime, nullable=False)
+    verified_at = Column(DateTime, nullable=True)
+    verification_hash = Column(String(64), unique=True, nullable=True)
+    verification_expires_at = Column(DateTime, nullable=True)
+    reset_hash = Column(String(64), unique=True, nullable=True)
+    reset_expires_at = Column(DateTime, nullable=True)
+    session_version = Column(Integer, nullable=False, default=0)
+
+
+class OrganizerSession(Base):
+    __tablename__ = "organizer_sessions"
+
+    token_hash = Column(String(64), primary_key=True)
+    account_id = Column(Integer, ForeignKey("organizer_accounts.id", ondelete="CASCADE"), nullable=False, index=True)
+    version = Column(Integer, nullable=False)
+    expires_at = Column(DateTime, nullable=False, index=True)
+
+
 class PasswordResetToken(Base):
     __tablename__ = "password_reset_tokens"
 

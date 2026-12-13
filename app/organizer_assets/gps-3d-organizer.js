@@ -1,5 +1,5 @@
-import {bearingDegrees, cameraPlanAt, clamp, haversine, normalizeRoute, positionAtDistance, shortestHeading, smoothCameraPose} from './gps-3d-core.js?v=23';
-import {createProgressiveLine} from './gps-3d-progressive-line.js?v=1';
+import {bearingDegrees, cameraPlanAt, clamp, haversine, normalizeRoute, positionAtDistance, shortestHeading, smoothCameraPose} from '/static/js/gps-3d-core.js?v=23';
+import {createProgressiveLine} from '/static/js/gps-3d-progressive-line.js?v=1';
 import {TRIATHLON_SEGMENTS, buildTimeline, combineSegments, displayedStatsAt, distanceAtTime, stageCameraRanges, timeAtDistance} from './gps-3d-organizer-tri.js?v=3';
 
 const $ = id => document.getElementById(id);
@@ -955,6 +955,7 @@ function applyRoutes({openNextStep = true} = {}) {
   const routes = isTriathlon() ? state.tri.map(segment => segment.route) : [state.singleRoute];
   const complete = routes.every(Boolean);
   for (const id of ['organizer-play', 'organizer-restart', 'organizer-progress']) $(id).disabled = !complete;
+  updateSendAvailability(complete);
   if (!complete) {
     state.route = null;
     state.layout = [];
@@ -977,8 +978,10 @@ function applyRoutes({openNextStep = true} = {}) {
   if (enteringEditor) {
     $('organizer-import-step').append($('organizer-import-controls'));
     landing.hidden = true;
-    $('organizer-showcase').hidden = true;
-    $('organizer-demo-video').src = 'about:blank';
+    const showcase = $('organizer-showcase');
+    const demo = $('organizer-demo-video');
+    if (showcase) showcase.hidden = true;
+    if (demo) demo.src = 'about:blank';
     document.querySelector('.gps-organizer').classList.remove('is-landing');
   }
   applyTriathlonCameraDefaults();
@@ -1162,6 +1165,8 @@ function segmentMeta(index) {
   return {sport: state.sport, label: SPORT_LABELS[state.sport] || 'Parcours', name: state.singleName, filename: state.filename};
 }
 
+const fieldValue = id => ($(id)?.value || '').trim();
+
 // Settings file: everything the admin recording needs except the GPS geometry.
 function buildSettingsExport() {
   const timeline = currentTimeline();
@@ -1208,19 +1213,20 @@ function buildSettingsExport() {
     title: {enabled: $('organizer-title-enabled').checked && !!(title || subtitle), text: title, subtitle},
     totals: (({distanceKm, gainM}) => ({distanceKm: round(distanceKm, 3), gainM: Math.round(gainM)}))(currentStats()),
     segments,
+    // Organizer accounts have no contact fields: the server fills them from the profile.
     contact: {
-      firstName: $('organizer-contact-firstname').value.trim(),
-      lastName: $('organizer-contact-lastname').value.trim(),
-      email: $('organizer-contact-email').value.trim(),
-      phone: $('organizer-contact-phone').value.trim(),
-      message: $('organizer-contact-message').value.trim(),
+      firstName: fieldValue('organizer-contact-firstname'),
+      lastName: fieldValue('organizer-contact-lastname'),
+      email: fieldValue('organizer-contact-email'),
+      phone: fieldValue('organizer-contact-phone'),
+      message: fieldValue('organizer-contact-message'),
     },
     event: {
-      raceName: $('organizer-event-race').value.trim(),
-      eventName: $('organizer-event-name').value.trim(),
-      raceDate: $('organizer-event-date').value,
-      startTime: $('organizer-event-start').value,
-      publishDate: $('organizer-event-publish').value,
+      raceName: fieldValue('organizer-event-race'),
+      eventName: fieldValue('organizer-event-name'),
+      raceDate: fieldValue('organizer-event-date'),
+      startTime: fieldValue('organizer-event-start'),
+      publishDate: fieldValue('organizer-event-publish'),
     },
     // Placeholder until the payment step exists.
     payment: {status: 'not_required'},
@@ -1265,11 +1271,13 @@ function renderSubmissionSummary() {
   });
   const extra = document.createElement('li');
   const title = $('organizer-title-enabled').checked ? $('organizer-title').value.trim() : '';
-  extra.textContent = `Film de ${validDuration() || 45} s${title ? ` · « ${title} »` : ''}${$('organizer-profile-enabled').checked ? ' · profil affiché' : ''}`;
-  list.replaceChildren(...items, extra);
   const race = $('organizer-event-race');
-  if (!race.value.trim() && !race.dataset.edited) race.value = $('organizer-title').value.trim();
-  updateSubmitAvailability();
+  extra.textContent = `${race ? 'Film' : 'Aperçu'} de ${validDuration() || 45} s${title ? ` · « ${title} »` : ''}${$('organizer-profile-enabled').checked ? ' · profil affiché' : ''}`;
+  list.replaceChildren(...items, extra);
+  if (race) {
+    if (!race.value.trim() && !race.dataset.edited) race.value = $('organizer-title').value.trim();
+    updateSubmitAvailability();
+  }
 }
 
 const REQUIRED_CONTACT_FIELDS = ['organizer-contact-firstname', 'organizer-contact-lastname', 'organizer-contact-email', 'organizer-contact-phone', 'organizer-event-race'];
@@ -1340,6 +1348,56 @@ async function submitOrganizerProject() {
     setSubmitStatus(error instanceof Error ? error.message : 'L’envoi a échoué.', true);
   } finally {
     updateSubmitAvailability();
+  }
+}
+
+function updateSendAvailability(ready = !!state.route) {
+  const button = $('organizer-send');
+  if (!button || button.dataset.sending) return;
+  button.disabled = !ready;
+  const status = $('organizer-send-status');
+  if (!status.classList.contains('is-sent')) {
+    status.classList.remove('is-error');
+    status.textContent = ready ? '' : 'Importez d’abord votre GPX dans la simulation ci-dessus.';
+    status.hidden = ready;
+  }
+}
+
+async function sendOrganizerSimulation(event) {
+  event.preventDefault();
+  const button = $('organizer-send');
+  const status = $('organizer-send-status');
+  const show = (message, isError = false, sent = false) => {
+    status.textContent = message;
+    status.classList.toggle('is-error', isError);
+    status.classList.toggle('is-sent', sent);
+    status.hidden = false;
+  };
+  if (!state.route) {
+    show('Importez d’abord votre GPX dans la simulation ci-dessus.', true);
+    return;
+  }
+  button.disabled = true;
+  button.dataset.sending = '1';
+  show('Envoi en cours…');
+  try {
+    const response = await fetch('/ui/gps-3d-studio-organizer/cartographie/envoyer', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {'Content-Type': 'application/json', 'X-CSRF-Token': $('organizer-send-form').dataset.csrf},
+      body: JSON.stringify({settings: buildSettingsExport(), route: buildRouteExport(), message: $('organizer-send-message').value}),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw Error(result.detail || 'L’envoi a échoué.');
+    show(result.routeSent
+      ? `Simulation envoyée (référence ${result.submissionId}). Notre équipe revient vers vous rapidement.`
+      : `Paramétrage envoyé (référence ${result.submissionId}), mais le parcours GPX n’a pas pu partir : nous vous recontacterons.`,
+    false, true);
+  } catch (error) {
+    show(error instanceof Error ? error.message : 'L’envoi a échoué.', true);
+  } finally {
+    delete button.dataset.sending;
+    button.disabled = !state.route;
   }
 }
 
@@ -1437,89 +1495,6 @@ export function applyOrganizerProject(settings, routeData) {
   };
 }
 
-function waitForSteadyScene(apply, settleMs, timeoutMs = 90000) {
-  const map = state.map;
-  if (!map) return Promise.reject(Error('La carte Google 3D n’est pas disponible.'));
-  return new Promise((resolve, reject) => {
-    let finished = false;
-    let sawUnsteady = false;
-    let applied = false;
-    let settleTimer = null;
-    let quietTimer = null;
-    const cleanup = () => {
-      clearTimeout(timeoutId);
-      clearTimeout(settleTimer);
-      clearTimeout(quietTimer);
-      map.removeEventListener('gmp-steadychange', onSteady);
-    };
-    const finish = error => {
-      if (finished) return;
-      finished = true;
-      cleanup();
-      if (error) reject(error);
-      else resolve();
-    };
-    const settle = () => {
-      clearTimeout(settleTimer);
-      settleTimer = setTimeout(() => finish(), settleMs);
-    };
-    const onSteady = event => {
-      if (event.isSteady === false) {
-        sawUnsteady = true;
-        clearTimeout(quietTimer);
-        clearTimeout(settleTimer);
-        return;
-      }
-      if (event.isSteady === true && applied) settle();
-    };
-    const timeoutId = setTimeout(() => finish(Error('Google Maps 3D n’a pas stabilisé l’image à temps.')), timeoutMs);
-    map.addEventListener('gmp-steadychange', onSteady);
-    requestAnimationFrame(() => {
-      applied = true;
-      apply();
-      quietTimer = setTimeout(() => { if (!sawUnsteady) settle(); }, 250);
-    });
-  });
-}
-
-const nextFrames = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-
-// Page opened by the GPS 3D Studio Chrome renderer (scripts/gps_3d_chrome_render.mjs).
-async function installRenderProject(jobId) {
-  const response = await fetch(`/ui/gps-3d-studio/organizer-render/${jobId}/project`);
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) throw Error(payload.detail || 'Projet de rendu organisateur indisponible.');
-  setOrganizerAspect(payload.aspect_ratio);
-  state.overlayScale = clamp(Math.min(Number(payload.width), Number(payload.height)) / PREVIEW_SHORT_SIDE_PX, 1, 12);
-  applyOrganizerProject(payload.settings, payload.route);
-  await Promise.race([document.fonts?.ready, new Promise(resolve => setTimeout(resolve, 3000))]);
-  fitOrganizerTitle();
-  const qualityMode = ['quality', 'medium', 'fast'].includes(payload.quality_mode) ? payload.quality_mode : 'quality';
-  const strictInterval = qualityMode === 'quality' ? 10 : qualityMode === 'medium' ? 30 : 60;
-  const fourK = Math.max(Number(payload.width), Number(payload.height)) >= 3000;
-  window.__gps3dRenderFrame = async (index, frameRate = 30) => {
-    const duration = validDuration() || 45;
-    const timeSec = Math.min(duration, index / frameRate);
-    if (index === 0) state.cameraPose = null;
-    state.renderStepSec = index === 0 ? null : 1 / frameRate;
-    const initialization = index < 5;
-    const strict = initialization || index % strictInterval === 0;
-    const apply = () => renderProgress(timeSec / duration);
-    if (strict) {
-      const settleMs = initialization
-        ? (fourK ? [6000, 5000, 4500, 4000, 3500] : [4500, 3800, 3200, 2600, 2200])[index]
-        : qualityMode === 'quality' ? 40 : qualityMode === 'medium' ? 20 : 10;
-      await waitForSteadyScene(apply, settleMs);
-      await nextFrames();
-    } else {
-      apply();
-      await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, qualityMode === 'quality' ? 24 : 0)));
-    }
-    return {index, timeSec, strict, heapBytes: performance.memory?.usedJSHeapSize || 0};
-  };
-  window.__gps3dRenderReady = true;
-}
-
 async function loadGpx(file) {
   if (!file || !file.name.toLowerCase().endsWith('.gpx')) {
     setStatus('Veuillez choisir un fichier .gpx.', true);
@@ -1564,8 +1539,6 @@ async function initializeMap() {
   };
   if (state.route) setupRouteMap();
   renderKilometerMarkers();
-  const renderJobId = document.querySelector('.gps-organizer').dataset.renderJob;
-  if (renderJobId) await installRenderProject(renderJobId);
 }
 
 $('organizer-gpx').addEventListener('change', event => {
@@ -1611,13 +1584,17 @@ $('organizer-confirm-camera').addEventListener('click', confirmCameraStep);
 $('organizer-confirm-style').addEventListener('click', confirmStyleStep);
 $('organizer-confirm-profile').addEventListener('click', confirmProfileStep);
 $('organizer-confirm-title').addEventListener('click', confirmTitleStep);
-$('organizer-submit').addEventListener('click', submitOrganizerProject);
-for (const id of REQUIRED_CONTACT_FIELDS) {
-  $(id).addEventListener('input', updateSubmitAvailability);
-  $(id).addEventListener('blur', () => { $(id).dataset.touched = '1'; updateSubmitAvailability(); });
+if ($('organizer-submit')) {
+  $('organizer-submit').addEventListener('click', submitOrganizerProject);
+  for (const id of REQUIRED_CONTACT_FIELDS) {
+    $(id).addEventListener('input', updateSubmitAvailability);
+    $(id).addEventListener('blur', () => { $(id).dataset.touched = '1'; updateSubmitAvailability(); });
+  }
+  $('organizer-event-race').addEventListener('input', () => { $('organizer-event-race').dataset.edited = '1'; });
+  updateSubmitAvailability();
 }
-$('organizer-event-race').addEventListener('input', () => { $('organizer-event-race').dataset.edited = '1'; });
-updateSubmitAvailability();
+$('organizer-preview-play')?.addEventListener('click', startPlayback);
+$('organizer-send-form')?.addEventListener('submit', sendOrganizerSimulation);
 $('organizer-profile-enabled').addEventListener('change', renderProfileHud);
 for (const id of ['organizer-distance-override', 'organizer-gain-override', 'organizer-trace-color']) {
   $(id).addEventListener('input', renderProfileHud);
@@ -1721,18 +1698,21 @@ window.gm_authFailure = () => {
   $('organizer-map-message').textContent = 'Google Maps a refusé la clé API. Vérifiez la configuration Maps 3D.';
   $('organizer-map-message').hidden = false;
 };
-initializeMap().catch(error => {
-  window.__gps3dRenderError = error instanceof Error ? error.message : String(error);
+export const organizerMapReady = initializeMap();
+organizerMapReady.catch(error => {
   $('organizer-map-message').textContent = error instanceof Error ? error.message : 'Carte 3D indisponible.';
   $('organizer-map-message').hidden = false;
 });
+export {fitOrganizerTitle, PREVIEW_SHORT_SIDE_PX, renderProgress, state, validDuration};
 
 if ($('organizer-landing')) {
   $('organizer-landing-import').append($('organizer-import-controls'));
   const demo = $('organizer-demo-video');
-  demo.src = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    ? demo.dataset.src.replace('autoplay=1', 'autoplay=0')
-    : demo.dataset.src;
+  if (demo?.dataset.src) {
+    demo.src = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      ? demo.dataset.src.replace('autoplay=1', 'autoplay=0')
+      : demo.dataset.src;
+  }
 }
 buildTriathlonControls();
 setSport('');

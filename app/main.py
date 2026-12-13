@@ -96,6 +96,7 @@ import time
 import tempfile
 import uuid
 import httpx
+from app.geography import haversine_m as _haversine_m, smooth_altitudes_by_distance as _smooth_altitudes_by_distance
 from datetime import datetime, timedelta
 from collections import Counter, defaultdict, deque
 import re
@@ -1282,6 +1283,7 @@ from app.auth_security import (
     clear_auth_email_buckets,
     clear_login_failures,
     login_rate_limit_retry_after,
+    organizer_rate_limited_attempt,
     password_reset_rate_limit_retry_after,
     record_login_failure,
     record_password_reset_attempt,
@@ -1296,6 +1298,7 @@ from app.cgm_service import (
 )
 from app.indicators.slope_cadence import build_slope_cadence_data
 from app.routers import auth_strava, auth_dexcom, webhooks, train_rando as train_rando_router
+from app.routers import organizer_accounts, route_generator as route_generator_router
 
 from statistics import mean
 import math
@@ -1692,43 +1695,6 @@ def _build_time_distance_alt_points(time_stream, distance_stream, altitude_strea
         last_time = t
         last_dist = d
     return points
-
-
-def _smooth_altitudes_by_distance(
-    points: list[tuple[float, float, float]],
-    *,
-    radius_m: float = 25.0,
-) -> list[float]:
-    if not points:
-        return []
-    if radius_m <= 0:
-        return [float(p[2]) for p in points]
-
-    distances = [float(p[1]) for p in points]
-    altitudes = [float(p[2]) for p in points]
-    prefix_alt = [0.0]
-    for altitude in altitudes:
-        prefix_alt.append(prefix_alt[-1] + altitude)
-
-    smoothed: list[float] = []
-    left = 0
-    right = -1
-    n = len(points)
-    for i in range(n):
-        center_distance = distances[i]
-        min_distance = center_distance - radius_m
-        max_distance = center_distance + radius_m
-        while left < n and distances[left] < min_distance:
-            left += 1
-        while right + 1 < n and distances[right + 1] <= max_distance:
-            right += 1
-        if right < left:
-            smoothed.append(altitudes[i])
-            continue
-        total_alt = prefix_alt[right + 1] - prefix_alt[left]
-        count = right - left + 1
-        smoothed.append(total_alt / count if count > 0 else altitudes[i])
-    return smoothed
 
 
 def _compute_local_min_indices(distances: list[float], values: list[float], window_m: float) -> list[int]:
@@ -2600,6 +2566,12 @@ ENRICHMENT_RETRYABLE_REASONS = {
 }
 PLAN_BUILDER_ENABLED = settings.PLAN_BUILDER_ENABLED
 
+_ORGANIZER_WIZARD_SCRIPTS = frozenset({"gps-3d-organizer.js", "gps-3d-organizer-tri.js"})
+_ORGANIZER_PRIVATE_SCRIPTS = _ORGANIZER_WIZARD_SCRIPTS | {
+    "gps-3d-organizer-admin.js", "gps-3d-organizer-record.js",
+}
+
+
 class CachedStaticFiles(StaticFiles):
     """Conserve les assets locaux dans le navigateur et le CDN pendant 24 h."""
 
@@ -2652,7 +2624,7 @@ async def enforce_same_origin_for_browser_mutations(request: Request, call_next)
 @app.middleware("http")
 async def no_store_train_rando(request: Request, call_next):
     response = await call_next(request)
-    if request.url.path.startswith("/ui/train-rando"):
+    if request.url.path.startswith(("/ui/train-rando", "/ui/route-generator")):
         response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -2702,6 +2674,7 @@ app.include_router(auth_strava.router)     # /auth/strava/* (oauth strava)
 app.include_router(auth_dexcom.router)     # /auth/dexcom/* (oauth dexcom)
 app.include_router(webhooks.router)        # /webhooks/strava
 app.include_router(train_rando_router.router)
+app.include_router(route_generator_router.router)
 
 
 # -----------------------------------------------------------------------------
@@ -4128,14 +4101,6 @@ async def enrich_activity(activity_id: int, user_id: int = 1):
 # -----------------------------------------------------------------------------
 # Outils pour lire un GPX et le transformer en act + streams façon Strava
 # -----------------------------------------------------------------------------
-def _haversine_m(lat1, lon1, lat2, lon2):
-    R = 6371000
-    dlat = math.radians(lat2 - lat1)
-    dlon = math.radians(lon2 - lon1)
-    a = math.sin(dlat/2)**2 + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlon/2)**2
-    return 2 * R * math.asin(math.sqrt(a))
-
-
 def parse_gpx_to_act_and_streams(filepath: str, user_id: int = 1) -> tuple[dict, dict]:
     tree = ET.parse(filepath)
     root = tree.getroot()
@@ -4835,11 +4800,44 @@ def ui_home(request: Request):
             view = "plans"
         elif "activity_page" in params:
             view = "sync"
-    if view not in {"overview", "users", "sync", "plans", "settings"}:
+    if view not in {"overview", "users", "organizers", "sync", "plans", "settings"}:
         view = "overview"
     days = _safe_positive_int(params.get("days"), 30)
     if days not in {7, 30, 90}:
         days = 30
+    if view == "organizers":
+        account = models.OrganizerAccount
+        status = params.get("organizer_status", "all")
+        if status not in {"all", "verified", "pending"}:
+            status = "all"
+        page = _safe_positive_int(params.get("organizer_page"), 1)
+        page_size = 25
+        with SessionLocal() as db:
+            total, verified = db.query(func.count(account.id), func.count(account.verified_at)).one()
+            rows = db.query(account.id, account.name, account.email, account.organization, account.race,
+                            account.accepted_at, account.verified_at)
+            if status == "verified":
+                rows = rows.filter(account.verified_at.is_not(None))
+            elif status == "pending":
+                rows = rows.filter(account.verified_at.is_(None))
+            filtered_total = {"all": total, "verified": verified, "pending": total - verified}[status]
+            last_page = max(1, (filtered_total + page_size - 1) // page_size)
+            page = min(page, last_page)
+            registrations = rows.order_by(account.accepted_at.desc(), account.id.desc()).offset(
+                (page - 1) * page_size
+            ).limit(page_size).all()
+        return templates.TemplateResponse(
+            "home.html",
+            {
+                "request": request, "admin_view": view, "admin_days": days,
+                "organizer_registrations": registrations, "organizer_total": total,
+                "organizer_verified": verified, "organizer_status": status,
+                "organizer_page": page, "organizer_last_page": last_page,
+                "organizer_prev_url": _build_url_with_query(request, organizer_page=page - 1) if page > 1 else None,
+                "organizer_next_url": _build_url_with_query(request, organizer_page=page + 1) if page < last_page else None,
+            },
+            headers={"Cache-Control": "private, no-store"},
+        )
     chart_metric = params.get("metric", "signup")
     if chart_metric not in {"signup", "login", "plans"}:
         chart_metric = "signup"
@@ -6639,10 +6637,39 @@ def train_rando_page(request: Request):
     return templates.TemplateResponse("train_rando.html", {"request": request})
 
 
+@app.get("/ui/route-generator", response_class=HTMLResponse)
+def route_generator_page(request: Request):
+    guard = _guard_user_route(request)
+    if guard:
+        return guard
+    return templates.TemplateResponse("route_generator.html", {"request": request})
+
+
 def _require_gps_studio_user(request: Request) -> None:
     """All Studio endpoints, including rendering helpers, belong to account 1."""
     if _get_session_user_id(request) != 1:
         raise HTTPException(status_code=403, detail="GPS 3D Studio est réservé à l’utilisateur 1.")
+
+
+def _organizer_script_response(filename: str) -> FileResponse:
+    return FileResponse(os.path.join(os.path.dirname(__file__), "organizer_assets", filename), media_type="text/javascript",
+                        headers={"Cache-Control": "private, no-store"})
+
+
+@app.get("/ui/gps-3d-studio/organizer-assets/{filename}", dependencies=[Depends(_require_gps_studio_user)])
+def gps_organizer_script(filename: str):
+    if filename not in _ORGANIZER_PRIVATE_SCRIPTS:
+        raise HTTPException(404)
+    return _organizer_script_response(filename)
+
+
+@app.get(f"{organizer_accounts.STUDIO}/atelier-assets/{{filename}}")
+def gps_organizer_wizard_script(filename: str, request: Request, db: Session = Depends(get_db)):
+    if filename not in _ORGANIZER_WIZARD_SCRIPTS or not settings.ORGANIZER_ACCOUNTS_ENABLED:
+        raise HTTPException(404)
+    if organizer_accounts.current_account(db, request) is None:
+        raise HTTPException(403)
+    return _organizer_script_response(filename)
 
 
 @app.get("/ui/gps-3d-studio", dependencies=[Depends(_require_gps_studio_user)], response_class=HTMLResponse)
@@ -6684,17 +6711,56 @@ def gps_3d_studio_organizer(request: Request):
     """Aperçu 3D simplifié d’un parcours destiné aux organisateurs."""
     can_use_workshop = _get_session_user_id(request) == 1
     local_google_key = str(dotenv_values(".env").get("GOOGLE_MAPS_API_KEY") or "").strip() if can_use_workshop else ""
+    organizer_name = None
+    if organizer_accounts.session_hash(request) and settings.ORGANIZER_ACCOUNTS_ENABLED:
+        with SessionLocal() as db:
+            account = organizer_accounts.current_account(db, request)
+            if account:
+                if not can_use_workshop:
+                    return RedirectResponse(organizer_accounts.PREVIEW, status_code=303,
+                                            headers=organizer_accounts.PRIVATE_HEADERS)
+                organizer_name = account.name
     response = templates.TemplateResponse(
         "gps_3d_organizer.html",
         {
             "request": request,
             "google_maps_api_key": (local_google_key or settings.GOOGLE_MAPS_API_KEY or "") if can_use_workshop else "",
             "organizer_can_render": can_use_workshop,
+            "organizer_accounts_enabled": settings.ORGANIZER_ACCOUNTS_ENABLED,
+            "organizer_account_name": organizer_name,
             "turnstile_site_key": settings.TURNSTILE_SITE_KEY if settings.TURNSTILE_SECRET_KEY else "",
         },
     )
     response.headers["Cache-Control"] = "private, no-store"
     return response
+
+
+@app.get(organizer_accounts.PREVIEW, response_class=HTMLResponse)
+def gps_3d_studio_organizer_preview(request: Request, db: Session = Depends(get_db)):
+    if not settings.ORGANIZER_ACCOUNTS_ENABLED:
+        raise HTTPException(404)
+    account = organizer_accounts.current_account(db, request)
+    if account is None:
+        return RedirectResponse(f"{organizer_accounts.ACCOUNT}/connexion", status_code=303,
+                                headers=organizer_accounts.PRIVATE_HEADERS)
+    return templates.TemplateResponse(
+        "gps_3d_organizer.html",
+        {
+            "request": request,
+            "account_base": organizer_accounts.ACCOUNT,
+            "preview_url": organizer_accounts.PREVIEW,
+            "organizer_preview_only": True,
+            "organizer_space": True,
+            "organizer_account": account,
+            "csrf": request.session.setdefault("organizer_csrf", secrets.token_urlsafe(32)),
+            "google_maps_api_key": (settings.GOOGLE_MAPS_API_KEY or "").strip(),
+        },
+        headers={
+            **organizer_accounts.PRIVATE_HEADERS,
+            "Referrer-Policy": "strict-origin-when-cross-origin",
+            "X-Frame-Options": "DENY",
+        },
+    )
 
 
 @app.get(
@@ -6925,12 +6991,26 @@ def _gps_organizer_summary(settings_payload: dict, submission_id: str, *, part: 
         f"  Nom              : {person}",
         f"  E-mail           : {field('contact', 'email') or '-'}",
         f"  Téléphone        : {field('contact', 'phone') or '-'}",
+    ]
+    if field("contact", "organization"):
+        lines.append(f"  Structure        : {field('contact', 'organization')}")
+    if field("contact", "accountId"):
+        lines.append(f"  Compte Organizer : n° {field('contact', 'accountId')}")
+    lines += [
         "",
         "COURSE",
         f"  Nom de la course : {field('event', 'raceName') or '-'}",
         f"  Événement        : {field('event', 'eventName') or '-'}",
         f"  Date et départ   : {when}",
         f"  Diffusion prévue : {_gps_organizer_french_date(field('event', 'publishDate')) or 'non précisée'}",
+    ]
+    if field("event", "location"):
+        lines.append(f"  Lieu             : {field('event', 'location')}")
+    if field("event", "sports"):
+        lines.append(f"  Disciplines      : {field('event', 'sports')}")
+    if field("event", "website"):
+        lines.append(f"  Site             : {field('event', 'website')}")
+    lines += [
         "",
         "VIDÉO",
         f"  Sport            : {settings_payload.get('sport') or 'non précisé'}",
@@ -6967,8 +7047,19 @@ async def gps_3d_studio_organizer_submit(request: Request):
     Deux e-mails distincts : si les traces sont trop lourdes pour la messagerie,
     le paramétrage arrive quand même. Une copie est conservée sur le serveur.
     """
+    parsed = await _gps_organizer_read_project(request, GPS_ORGANIZER_MAX_BODY_BYTES)
+    if isinstance(parsed, JSONResponse):
+        return parsed
+    settings_payload, route_payload, _ = parsed
+    contact_error = _gps_organizer_contact_error(settings_payload)
+    if contact_error:
+        return JSONResponse({"detail": contact_error}, status_code=400)
+    return await _gps_organizer_deliver(settings_payload, route_payload, {"submittedByUserId": _get_session_user_id(request)})
+
+
+async def _gps_organizer_read_project(request: Request, max_bytes: int):
     body = await request.body()
-    if len(body) > GPS_ORGANIZER_MAX_BODY_BYTES:
+    if len(body) > max_bytes:
         return JSONResponse({"detail": "Les traces envoyées sont trop volumineuses."}, status_code=413)
     try:
         payload = json.loads(body or b"{}")
@@ -6984,9 +7075,10 @@ async def gps_3d_studio_organizer_submit(request: Request):
         for segment in segments
     ):
         return JSONResponse({"detail": "Les traces GPX sont incomplètes."}, status_code=400)
-    contact_error = _gps_organizer_contact_error(settings_payload)
-    if contact_error:
-        return JSONResponse({"detail": contact_error}, status_code=400)
+    return settings_payload, route_payload, payload
+
+
+async def _gps_organizer_deliver(settings_payload: dict, route_payload: dict, origin: dict) -> JSONResponse:
     contact_email = _gps_organizer_field(settings_payload, "contact", "email")
     admin_email = _gps_organizer_admin_email()
     if not admin_email:
@@ -6997,7 +7089,7 @@ async def gps_3d_studio_organizer_submit(request: Request):
     meta = {
         "submissionId": submission_id,
         "submittedAt": datetime.utcnow().replace(microsecond=0).isoformat() + "Z",
-        "submittedByUserId": _get_session_user_id(request),
+        **origin,
     }
     settings_payload = {**settings_payload, **meta}
     route_payload = {**route_payload, **meta}
@@ -7056,6 +7148,47 @@ async def gps_3d_studio_organizer_submit(request: Request):
         route_sent = False
         logger.exception("[GPS ORGANIZER] envoi des traces impossible pour %s", submission_id)
     return JSONResponse({"submissionId": submission_id, "routeSent": route_sent})
+
+
+GPS_ORGANIZER_ACCOUNT_MAX_BODY_BYTES = 15 * 1024 * 1024
+
+
+@app.post("/ui/gps-3d-studio-organizer/cartographie/envoyer", response_class=JSONResponse)
+async def gps_3d_studio_organizer_account_submit(request: Request, db: Session = Depends(get_db)):
+    """Un organisateur connecté envoie sa simulation : son profil remplit les coordonnées."""
+    if not settings.ORGANIZER_ACCOUNTS_ENABLED:
+        raise HTTPException(404)
+    account = organizer_accounts.current_account(db, request)
+    if account is None:
+        return JSONResponse({"detail": "Session expirée. Reconnectez-vous."}, status_code=401,
+                            headers=organizer_accounts.PRIVATE_HEADERS)
+    expected = request.session.get("organizer_csrf") or ""
+    provided = request.headers.get("x-csrf-token") or ""
+    if not expected or not secrets.compare_digest(provided.encode(), expected.encode()):
+        return JSONResponse({"detail": "Page expirée. Rechargez la page."}, status_code=403)
+    retry = organizer_rate_limited_attempt(db, request, account.email, action="submit", email_limit=11, ip_limit=30)
+    if retry:
+        return JSONResponse({"detail": "Trop d’envois. Réessayez plus tard."}, status_code=429,
+                            headers={"Retry-After": str(retry)})
+    parsed = await _gps_organizer_read_project(request, GPS_ORGANIZER_ACCOUNT_MAX_BODY_BYTES)
+    if isinstance(parsed, JSONResponse):
+        return parsed
+    settings_payload, route_payload, payload = parsed
+    message = payload.get("message")
+    message = message.strip()[:3000] if isinstance(message, str) else ""
+    settings_payload = {
+        **settings_payload,
+        "contact": {
+            "name": account.name, "email": account.email, "phone": "",
+            "organization": account.organization, "accountId": account.id, "message": message,
+        },
+        "event": {
+            "raceName": account.race, "eventName": "", "startTime": "", "publishDate": "",
+            "raceDate": account.race_date.isoformat() if account.race_date else "",
+            "location": account.location, "sports": account.sport, "website": account.website,
+        },
+    }
+    return await _gps_organizer_deliver(settings_payload, route_payload, {"submittedByOrganizerId": account.id})
 
 
 GPS_ORGANIZER_SUBMISSION_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")
@@ -10317,6 +10450,9 @@ def _get_app_base_url() -> str:
 def _get_login_url() -> str:
     base_url = _get_app_base_url()
     return f"{base_url}/ui/login"
+
+
+app.include_router(organizer_accounts.make_router(templates, _get_app_base_url, _send_email_with_attachments))
 
 
 def _append_login_link_footer(body: str) -> str:

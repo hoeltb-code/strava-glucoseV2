@@ -67,7 +67,7 @@ class Settings(BaseSettings):
     # La clé est limitée par domaine dans le tableau de bord MapTiler.
     MAPTILER_API_KEY: str | None = Field(default=None)
     # Clé navigateur Google Maps, à restreindre par domaine et à l'API
-    # Maps JavaScript. Elle est exposée uniquement à la page GPS 3D Studio.
+    # Maps JavaScript. Elle est utilisée par les vues 3D dans le navigateur.
     GOOGLE_MAPS_API_KEY: str | None = Field(default=None)
 
     # === PAIEMENTS STRIPE (désactivés par défaut) ===
@@ -82,6 +82,11 @@ class Settings(BaseSettings):
     GPS_ORGANIZER_ADMIN_EMAIL: str | None = Field(default=None)
     TURNSTILE_SITE_KEY: str | None = Field(default=None)
     TURNSTILE_SECRET_KEY: str | None = Field(default=None)
+    ORGANIZER_ACCOUNTS_ENABLED: bool = Field(default=False)
+    ROUTE_GENERATOR_REQUEST_BUDGET: int = Field(default=20, ge=1, le=20)
+    ROUTE_GENERATOR_REQUEST_INTERVAL: float = Field(default=1.0, ge=1, le=60)
+    ROUTE_GENERATOR_SIMILARITY: float = Field(default=0.85, gt=0, le=1)
+    ROUTE_GENERATOR_SIMILARITY_METERS: float = Field(default=25, ge=5, le=100)
     STRIPE_PRICE_FIRST_PLAN_ID: str | None = Field(default=None)
     STRIPE_PRICE_ONE_PLAN_ID: str | None = Field(default=None)
     STRIPE_PRICE_THREE_PLANS_ID: str | None = Field(default=None)

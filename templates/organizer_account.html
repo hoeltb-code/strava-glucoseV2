@@ -1,0 +1,125 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} · Running Data Plan{% endblock %}
+{% block extra_head %}
+  <link rel="stylesheet" href="/static/css/gps-3d-organizer.css?v=67">
+  {% if action == 'reinitialisation' %}
+  <script src="/static/js/organizer-account-link.js?v=1" defer></script>
+  {% endif %}
+{% endblock %}
+{% block content %}
+<main class="gps-organizer organizer-account">
+  {% if action != 'profil' %}
+  <div class="organizer-account-band">
+    <p class="organizer-account-band-title"><a href="{{ studio }}">Studio Organizer</a></p>
+    <p>Espace organisateurs</p>
+  </div>
+  {% endif %}
+  <section class="organizer-landing-info">
+    {% if action == 'profil' %}<p class="organizer-landing-kicker">Espace organisateurs</p>{% endif %}
+    <h1>{{ title }}</h1>
+    {% if error and not code_popup %}<p class="organizer-account-error" role="alert">{{ error }}</p>{% endif %}
+    {% if notice %}<p class="organizer-account-notice" role="status">{{ notice }}</p>{% endif %}
+
+    <form class="organizer-quote-form" method="post" action="{{ account_base }}/{{ action }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      {% if action in ['inscription', 'profil'] %}
+      <label class="organizer-field">Nom et prénom<input name="name" autocomplete="name" maxlength="120" required value="{{ account.name if account else form.get('name', '') }}"></label>
+      {% endif %}
+      {% if action in ['inscription', 'connexion', 'renvoyer', 'oubli', 'verification'] %}
+      <label class="organizer-field">E-mail<input type="email" name="email" autocomplete="email" maxlength="254" required value="{{ email }}"></label>
+      {% endif %}
+      {% if action == 'verification' %}
+      <label class="organizer-field">Code à 6 chiffres<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>
+      {% endif %}
+      {% if action == 'reinitialisation' %}
+      <p class="organizer-help">Utilisez le lien reçu par e-mail. Si le code n’est pas rempli, copiez la partie après le signe # dans le lien.</p>
+      <label class="organizer-field">Code du lien<input id="organizer-link-token" type="password" name="token" autocomplete="off" maxlength="43" required value="{{ token }}"></label>
+      {% endif %}
+      {% if action in ['inscription', 'connexion', 'reinitialisation'] %}
+      {% set new_password = action in ['inscription', 'reinitialisation'] %}
+      <label class="organizer-field">{{ 'Nouveau mot de passe (12 caractères minimum)' if new_password else 'Mot de passe' }}
+        <input type="password" name="password" autocomplete="{{ 'new-password' if new_password else 'current-password' }}" {% if new_password %}minlength="12"{% endif %} maxlength="128" required>
+      </label>
+      {% if new_password %}
+      <label class="organizer-field">Confirmer le mot de passe<input type="password" name="confirmation" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+      {% endif %}
+      {% endif %}
+      {% if action == 'inscription' %}
+      <h2 class="organizer-form-title">Votre course</h2>
+      <label class="organizer-field">Course ou événement<input name="race" maxlength="160" required placeholder="Trail des Crêtes 42 km" value="{{ form.get('race', '') }}"></label>
+      <label class="organizer-field">Structure organisatrice (facultatif)<input name="organization" autocomplete="organization" maxlength="120" value="{{ form.get('organization', '') }}"></label>
+      <div class="organizer-field-row">
+        <label class="organizer-field">Lieu (facultatif)<input name="location" maxlength="160" value="{{ form.get('location', '') }}"></label>
+        <label class="organizer-field">Date (facultatif)<input type="date" name="race_date" value="{{ form.get('race_date', '') }}"></label>
+      </div>
+      <label class="organizer-field">Site de la course (facultatif)<input type="url" name="website" maxlength="300" placeholder="https://…" value="{{ form.get('website', '') }}"></label>
+      <p class="organizer-help">Ce compte donne accès à l’espace Organizer, pas aux fonctions coureur. Aucun compte Strava n’est nécessaire.</p>
+      <label class="organizer-account-check"><input type="checkbox" name="terms" value="true" required><span>J’accepte les <a href="/conditions-utilisation">conditions d’utilisation</a>.</span></label>
+      {% endif %}
+      {% if action == 'profil' and account %}
+      <p class="organizer-help">Adresse validée : {{ account.email }}</p>
+      <label class="organizer-field">Structure organisatrice<input name="organization" autocomplete="organization" maxlength="120" value="{{ account.organization }}"></label>
+      <label class="organizer-field">Course ou événement<input name="race" maxlength="160" value="{{ account.race }}"></label>
+      <label class="organizer-field">Sports ou disciplines<input name="sport" maxlength="100" value="{{ account.sport }}"></label>
+      <div class="organizer-field-row">
+        <label class="organizer-field">Lieu<input name="location" maxlength="160" value="{{ account.location }}"></label>
+        <label class="organizer-field">Date<input type="date" name="race_date" value="{{ account.race_date or '' }}"></label>
+      </div>
+      <label class="organizer-field">Site de la course<input type="url" name="website" maxlength="300" placeholder="https://…" value="{{ account.website }}"></label>
+      {% endif %}
+      <button type="submit" class="organizer-next">{{ {
+        'inscription': 'Créer mon compte',
+        'connexion': 'Se connecter',
+        'verification': 'Valider mon e-mail',
+        'renvoyer': 'Recevoir un nouveau code',
+        'oubli': 'Envoyer le lien de réinitialisation',
+        'reinitialisation': 'Enregistrer le nouveau mot de passe',
+        'profil': 'Enregistrer mon profil'
+      }[action] }}</button>
+    </form>
+
+    {% if action == 'profil' %}
+    <details class="organizer-account-delete">
+      <summary>Supprimer mon compte Organizer</summary>
+      <form class="organizer-quote-form" method="post" action="{{ account_base }}/suppression">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <p class="organizer-help">Cette action efface votre profil Organizer et ferme toutes ses sessions. Elle ne touche pas à votre éventuel compte coureur.</p>
+        <label class="organizer-field">Mot de passe<input type="password" name="password" autocomplete="current-password" maxlength="128" required></label>
+        <label class="organizer-account-check"><input type="checkbox" name="terms" value="true" required>Je confirme la suppression définitive.</label>
+        <button type="submit" class="organizer-next">Supprimer définitivement</button>
+      </form>
+    </details>
+    {% endif %}
+    <nav class="organizer-account-links" aria-label="Aide sur le compte">
+      {% if action != 'connexion' and action != 'profil' %}<a href="{{ account_base }}/connexion">Se connecter</a>{% endif %}
+      {% if action == 'connexion' %}<a href="{{ account_base }}/inscription">Créer un compte organisateur</a>{% endif %}
+      {% if action in ['connexion', 'profil', 'reinitialisation'] %}<a href="{{ account_base }}/oubli">{{ 'Changer mon mot de passe' if action == 'profil' else 'Mot de passe oublié' }}</a>{% endif %}
+      {% if action == 'connexion' %}<a href="{{ account_base }}/verification">J’ai reçu un code de validation</a>{% endif %}
+      {% if action in ['connexion', 'verification'] %}<a href="{{ account_base }}/renvoyer">Recevoir un nouveau code</a>{% endif %}
+    </nav>
+  </section>
+  {% if code_popup %}
+  <div class="organizer-code-overlay">
+    <section class="organizer-code-dialog" role="dialog" aria-modal="true" aria-labelledby="organizer-code-title">
+      <h2 id="organizer-code-title">Saisissez votre code</h2>
+      <p class="organizer-help">Si l’adresse <strong>{{ email }}</strong> peut recevoir un code, nous venons de vous envoyer un code à 6 chiffres. Il est valable 24 heures. Pensez à vérifier les courriers indésirables.</p>
+      {% if error %}<p class="organizer-account-error" role="alert">{{ error }}</p>{% endif %}
+      <form class="organizer-quote-form" method="post" action="{{ account_base }}/verification">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="email" value="{{ email }}">
+        <label class="organizer-field">Code à 6 chiffres
+          <input class="organizer-code-input" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="000000" required autofocus>
+        </label>
+        <button type="submit" class="organizer-next">Valider et accéder à la simulation</button>
+      </form>
+      <form class="organizer-code-resend" method="post" action="{{ account_base }}/renvoyer">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="email" value="{{ email }}">
+        <button type="submit">Recevoir un nouveau code</button>
+        <a href="{{ account_base }}/inscription">Modifier mon adresse</a>
+      </form>
+    </section>
+  </div>
+  {% endif %}
+</main>
+{% endblock %}

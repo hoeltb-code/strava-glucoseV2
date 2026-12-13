@@ -30,9 +30,16 @@ class GpsStudioAccessTests(unittest.TestCase):
             client=self.client_for(user_id)
             try:
                 for route in routes:
-                    if route.path in ('/ui/gps-3d-studio-organizer', '/ui/gps-3d-studio-organizer/quote'):
+                    if route.path in (
+                        '/ui/gps-3d-studio-organizer',
+                        '/ui/gps-3d-studio-organizer/cartographie',  # Dedicated Organizer session.
+                        '/ui/gps-3d-studio-organizer/cartographie/envoyer',  # Dedicated Organizer session.
+                        '/ui/gps-3d-studio-organizer/atelier-assets/{filename}',  # Dedicated Organizer session.
+                        '/ui/gps-3d-studio-organizer/quote',
+                        '/ui/gps-3d-studio-organizer/compte/{action}',  # Dedicated account journey.
+                    ):
                         continue
-                    url=route.path.replace('{job_id}','known-job')
+                    url=route.path.replace('{job_id}','known-job').replace('{filename}', 'gps-3d-organizer.js')
                     for method in route.methods:
                         if method=='HEAD':continue
                         with self.subTest(user_id=user_id,url=url,method=method):
@@ -50,14 +57,14 @@ class GpsStudioAccessTests(unittest.TestCase):
                     self.assertEqual(response.headers['cache-control'],'private, no-store')
                     self.assertIn('Page publique',response.text)
                     self.assertIn('id="organizer-demo-video" src=',response.text)
-                    self.assertIn('atelier est pour le moment réservé',response.text)
+                    self.assertIn('Aucun compte nécessaire',response.text)
                     self.assertNotIn('id="organizer-import-controls"',response.text)
                     self.assertIn('id="organizer-quote-form"',response.text)
                     start=response.text.split('id="organizer-start"',1)[1].split('</section>',1)[0]
                     self.assertIn('id="organizer-quote-form"',start)
                     self.assertEqual(response.text.count('id="organizer-quote-form"'),1)
                     self.assertIn('gps-3d-organizer-quote.js',response.text)
-                    self.assertNotIn('/static/js/gps-3d-organizer.js',response.text)
+                    self.assertNotIn('/organizer-assets/gps-3d-organizer.js',response.text)
                     self.assertNotIn('maps.googleapis.com/maps/api/js',response.text)
                     self.assertNotIn('href="/ui/gps-3d-studio"',response.text)
                 finally:client.close()
@@ -86,8 +93,9 @@ class GpsStudioAccessTests(unittest.TestCase):
             self.assertIn('name="organizer-sport" value="vtt"',response.text)
             self.assertIn('id="organizer-landing"',response.text)
             self.assertIn('id="organizer-landing-import"',response.text)
+            self.assertIn('Visualiser mon parcours',response.text)
             self.assertIn('id="organizer-demo-video"',response.text)
-            self.assertIn('/static/js/gps-3d-organizer.js',response.text)
+            self.assertIn('/ui/gps-3d-studio/organizer-assets/gps-3d-organizer.js',response.text)
             self.assertIn('default-ui-hidden',response.text)
             for step in range(1,10):
                 self.assertIn(f'data-step="{step}"',response.text)
@@ -272,6 +280,10 @@ class GpsStudioAccessTests(unittest.TestCase):
                 render_page=client.get(f"/ui/gps-3d-studio/organizer-render/{job['job_id']}")
                 self.assertIn(f'data-render-job="{job["job_id"]}"',render_page.text)
                 self.assertIn('is-recording',render_page.text)
+                self.assertIn('/organizer-assets/gps-3d-organizer-record.js',render_page.text)
+                recorder=client.get('/ui/gps-3d-studio/organizer-assets/gps-3d-organizer-record.js')
+                self.assertEqual(recorder.status_code,200)
+                self.assertIn('__gps3dRenderFrame',recorder.text)
                 self.assertNotIn('id="organizer-landing"',render_page.text)
                 project=client.get(f"/ui/gps-3d-studio/organizer-render/{job['job_id']}/project").json()
                 self.assertEqual((project['aspect_ratio'],project['settings']['submissionId']),('16:9',submission))

@@ -1,0 +1,8 @@
+<nav class="primary-nav organizer-space-nav" aria-label="Espace organisateurs">
+  <a class="nav-link{% if action == 'profil' %} is-active{% endif %}" href="{{ account_base }}/profil"{% if action == 'profil' %} aria-current="page"{% endif %}>Mon compte</a>
+  <a class="nav-link{% if request.url.path == preview_url %} is-active{% endif %}" href="{{ preview_url }}"{% if request.url.path == preview_url %} aria-current="page"{% endif %}>Ma cartographie</a>
+  <form method="post" action="{{ account_base }}/deconnexion" class="organizer-header-logout">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button type="submit" class="nav-link header-logout">Se déconnecter</button>
+  </form>
+</nav>

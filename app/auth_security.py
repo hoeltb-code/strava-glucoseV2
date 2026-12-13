@@ -228,6 +228,19 @@ def clear_login_failures(db: Session, request: Request, email: str) -> None:
     db.commit()
 
 
+def organizer_rate_limited_attempt(
+    db: Session, request: Request, identity: str, *, action: str, email_limit: int, ip_limit: int,
+) -> int | None:
+    now = _utcnow_naive()
+    window = timedelta(hours=1)
+    buckets = _rate_limit_bucket_keys(
+        request, identity, action=f"organizer-{action}", email_limit=email_limit, ip_limit=ip_limit,
+    )
+    # Record before deciding, so parallel requests cannot all pass a stale read.
+    retry_after = _record_rate_limited_attempt(db, buckets, window, now=now)
+    return retry_after
+
+
 def clear_auth_email_buckets(db: Session, email: str) -> None:
     db.query(AuthRateLimitBucket).filter(
         AuthRateLimitBucket.key.in_([

@@ -25,6 +25,56 @@ indiquent les passages en temps écoulé et reprennent les barrières officielle
 sans supposer si elles s’appliquent à l’arrivée ou au départ du ravito.
 Le modèle d’intensité adapté à la durée est hors de ce lot.
 
+## Comptes 3D Studio Organizer
+
+Les comptes Organizer sont indépendants des comptes coureurs, même avec la
+même adresse e-mail. Depuis `/ui/gps-3d-studio-organizer`, ils donnent accès à
+**Ma cartographie** et **Mon compte**, jamais aux activités, à Strava ni à
+l’atelier administrateur. Le profil permet d’indiquer la structure,
+l’événement, le sport, le lieu, la date et le site officiel.
+
+Pour ouvrir les inscriptions en production, configurez `APP_BASE_URL` sur
+l’origine publique HTTPS et configurez la messagerie SMTP existante
+(`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, et éventuellement
+`SMTP_FROM_EMAIL`). Activez ensuite `ORGANIZER_ACCOUNTS_ENABLED=true` et
+redémarrez le service. Les tables dédiées sont créées au démarrage.
+La page publique propose **Présenter mon projet**, qui mène au formulaire
+sans compte, et **Créer un compte organisateur** lorsque les inscriptions
+sont activées.
+L’adresse est vérifiée par un code à 6 chiffres envoyé par e-mail (usage
+unique, 24 h, 5 essais par heure, stocké en HMAC avec `SECRET_KEY`), saisi dans
+une fenêtre après l’inscription ; un code correct ouvre directement la
+simulation. La réinitialisation du mot de passe utilise un lien à usage unique
+valable 1 h. Une réinitialisation invalide les
+anciennes sessions Organizer ; la suppression efface le profil et ses sessions
+sans toucher aux comptes coureurs. La validation Turnstile du formulaire
+public de contact reste indépendante.
+
+L’onglet **Administration → Organisateurs** affiche les inscriptions, les
+dates et le statut de validation des e-mails, séparément des comptes coureurs.
+
+**Ma cartographie** reprend l’assistant GPX du Studio : sport, distance et D+,
+repères, durée, caméra, style, profil, titre et lecture 3D. Le GPX est lu
+dans le navigateur et n’est pas téléversé vers le site. L’assistant de
+visualisation est chargé dans le navigateur après connexion. Utilisez
+`GOOGLE_MAPS_API_KEY` avec une clé limitée à Maps JavaScript API et aux
+origines autorisées, et configurez les quotas Google Maps. L’atelier
+administrateur conserve la validation du projet et l’accès au rendu.
+Le panneau de rendu vidéo, le script d’extraction et leurs routes restent
+réservés à l’administrateur Studio.
+L’espace connecté conserve l’en-tête du site avec **Mon compte**,
+**Ma cartographie** et **Se déconnecter**. L’inscription demande la course
+(et, en option, structure, lieu, date et site). Sous la simulation, un champ
+**Informations** envoie à l’administrateur les deux JSON habituels
+(`parametrage-…json` et `parcours-…json`, rechargeables dans la page de rendu)
+via `POST /ui/gps-3d-studio-organizer/cartographie/envoyer` : session
+Organizer + jeton CSRF, coordonnées et course reprises du profil, 10 envois
+par heure, copie conservée comme pour l’envoi administrateur.
+Si l’ancienne URL `/static/js/` a été mise en cache par un CDN, purgez les
+anciennes versions après déploiement. Les modules cartographiques partagés
+avec d’autres pages restent publics. Le quota mensuel par compte et le
+paiement Organizer ne sont pas implémentés.
+
 ## Train & Rando
 
 La page connectée `/ui/train-rando` recherche les gares dans le référentiel
@@ -40,7 +90,113 @@ Les alertes sont rapprochées par numéro de train et période de validité.
 Aucun horaire ni historique n'est stocké par cette fonctionnalité. Les demandes
 et réponses ne sont pas mises en cache ; les coordonnées sont transmises à
 l'API des gares uniquement après accord de géolocalisation. L'import GPX et
-l'exploration cartographique restent à venir.
+l'exploration cartographique restent à venir. L'onglet Rando & Train mène au
+générateur de parcours pédestres décrit ci-dessous.
+
+## Route Generator
+
+La page connectée `/ui/route-generator` génère des parcours pédestres réels :
+boucles, traversées et marche de gare à gare.
+Recherche de lieux et de gares, coordonnées, géolocalisation volontaire,
+passages imposés, variantes comparables, carte, profil altimétrique et exports
+GPX 1.1 / GeoJSON sont disponibles. Les points peuvent être déplacés, inversés,
+annulés et recalculés ; toute modification invalide l'export jusqu'au recalcul.
+
+Le parcours guidé par défaut propose une question à la fois :
+gare d'origine, date et heure de départ en France, durée maximale du trajet en train (plusieurs choix rapides),
+train direct ou une correspondance, gare atteignable, type de randonnée,
+distance souhaitée, D+ approximatif et récapitulatif. Le train va de la gare
+d'origine à la gare choisie ; la marche revient à la gare d'origine ou forme
+une boucle depuis la gare atteinte. Une seule des neuf questions est ouverte.
+Le choix « chemin de retour », disponible uniquement pour le retour à pied,
+ignore les objectifs distance/D+ et calcule un seul itinéraire piéton court.
+Les autres objectifs sont des préférences, sans bornes min/max à saisir ;
+les limites techniques du moteur restent applicables (100 km de parcours,
+10 000 m de dénivelé). Le D+ peut être laissé sans préférence.
+
+La recherche de la gare d'origine démarre après deux lettres et peut aussi
+être lancée avec Entrée ou « Rechercher ». Les propositions et les erreurs
+apparaissent près du champ ; choisissez une gare proposée pour continuer.
+
+Le guide utilise les [horaires prévisionnels SNCF GTFS](https://www.data.gouv.fr/datasets/horaires-sncf),
+sans clé API : demain et les autres dates sont possibles selon le calendrier
+publié. Les départs sont recherchés sur la date choisie, dans les deux heures
+suivant l'heure demandée. Les calendriers hebdomadaires, exceptions et heures
+GTFS après minuit sont pris en compte ; les durées incluent la correspondance.
+Les cars de substitution et les arrêts sans embarquement/débarquement libre
+ne sont pas proposés. Une correspondance nécessite la même gare UIC et
+5 à 60 minutes d'attente ; elle n'est pas garantie sur le terrain. La recherche
+des gares est limitée à 20 gares et aux 100 premiers points de correspondance.
+Les coordonnées des destinations proviennent du GTFS SNCF.
+
+Le référentiel GTFS public est conservé en mémoire au maximum une heure,
+jamais les recherches ou parcours des utilisateurs. Une date non couverte,
+une recherche vide ou une source indisponible est signalée explicitement :
+aucun repli sur les trains du jour. Ces horaires sont prévisionnels, pas des
+retards ni une confirmation de circulation ; vérifier les billets, travaux
+et perturbations avant de partir. L'onglet Temps réel de Train & Rando garde
+son flux SIRI et son horizon des prochaines minutes.
+
+La carte reste épinglée pendant la consultation des questions et des variantes,
+sur mobile comme sur ordinateur. Les variantes sont repliées sous la carte :
+une seule s'ouvre à la fois, avec son profil et ses exports. Le bouton
+« Parcours libre » conserve l'accès aux réglages détaillés et aux autres modes.
+
+Sous les variantes, un résumé affiche les trains de toute la date choisie
+entre la gare d'origine et la gare atteinte, selon les critères ferroviaires.
+Il n'est pas limité à la fenêtre de deux heures utilisée pour découvrir les
+gares. Chaque ligne présente le départ du train, le début de randonnée à
+l'arrivée du train et sa fin estimée à partir de la durée du parcours sélectionné,
+pauses comprises. La sélection d'une autre variante met ces estimations à jour ;
+toute modification non recalculée masque le résumé. Les passages à minuit et
+changements d'heure sont calculés en temps écoulé ; l'affichage reste en heure
+de France. Les horaires passés sont signalés sans prétendre que le train est
+parti. Aucune marge de préparation ni train de retour n'est calculé, y compris
+pour la boucle.
+
+Sources sans clé :
+- IGN Géoplateforme : géocodage, itinéraires `bdtopo-pgr` / `pedestrian` /
+  `shortest`, RGE ALTI. La géométrie du fournisseur est conservée, sans raccord
+  droit inventé. Les points heuristiques peuvent être déplacés sur le parcours
+  réel à moins de 1 km ; les passages imposés sont vérifiés à 150 m.
+- OpenStreetMap via Overpass Kumi : POI et indications d'accès disponibles.
+  Les centres d'aires (lac, falaise, etc.) sont uniquement informatifs, jamais
+  imposés automatiquement comme passages. Une recherche atteignant le plafond
+  de 200 éléments n'est pas utilisée : elle est signalée comme incomplète et
+  les composantes POI du score restent inconnues.
+- Référentiel SNCF Gares de voyageurs pour les extrémités du mode gare à gare :
+  confirmation par code UIC et position, sans dépendre du libellé du GTFS.
+  Horaires GTFS pour le parcours guidé et flux SIRI pour le temps réel.
+- OpenFreeMap / MapLibre pour l'affichage.
+
+Les cibles de distance et D+ sont des préférences ; les bornes min/max du mode
+libre et les limites techniques sont strictes. Une génération peut donc ne
+retenir aucun parcours. Le budget est
+borné à 20 requêtes de routage, séquentielles et espacées d'au moins une seconde.
+Les erreurs HTTP 429 et 500 ne sont pas réessayées automatiquement ; les
+variantes déjà calculées restent consultables. L'altitude est échantillonnée
+tous les 50 m et lissée sur 50 m ; une altitude manquante empêche la validation.
+Le score expose ses composantes et leur couverture, avec dédoublonnage spatial.
+La durée est une estimation provisoire fondée sur les vitesses plat/descente,
+la vitesse ascensionnelle et les pauses configurées.
+
+La nature IGN des voies n'est **pas** leur revêtement. Bitume, surface naturelle,
+balisage et difficulté SAC restent inconnus sans source vérifiable : aucune
+valeur inconnue n'est présentée comme zéro bitume ou T1. Les exigences strictes
+sur ces données peuvent exclure tous les résultats. ORS, transfert direct vers
+Plan/3D Studio et optimisation fine du D+ ne sont pas encore intégrés. Un GPX
+de parcours sans timestamps ne convient pas à l'import d'activité chronométrée.
+
+Aucun parcours ni historique n'est sauvegardé par le générateur. Les exports
+sont créés dans le navigateur à la demande ; les API privées utilisent
+`Cache-Control: no-store`. Les recherches sont envoyées en POST au serveur,
+puis aux sources fixes, sans inscrire leurs coordonnées dans les journaux HTTP
+du client. Les services externes reçoivent nécessairement les coordonnées et
+leurs propres politiques de conservation s'appliquent.
+
+Paramètres optionnels : `ROUTE_GENERATOR_REQUEST_BUDGET`,
+`ROUTE_GENERATOR_REQUEST_INTERVAL`, `ROUTE_GENERATOR_SIMILARITY` et
+`ROUTE_GENERATOR_SIMILARITY_METERS` (voir `.env.example`).
 
 ## Administration
 

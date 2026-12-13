@@ -7,7 +7,7 @@ import {
   distanceAtTime,
   stageCameraRanges,
   timeAtDistance,
-} from '../static/js/gps-3d-organizer-tri.js';
+} from '../app/organizer_assets/gps-3d-organizer-tri.js';
 
 const route = (lengthM, gainM = 0) => ({
   points: [{lat: 0, lng: 0, distanceM: 0}, {lat: 0, lng: 1, distanceM: lengthM}],

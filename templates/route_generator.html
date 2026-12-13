@@ -1,0 +1,183 @@
+{% extends "base.html" %}
+{% block title %}Route Generator · Running Data Plan{% endblock %}
+{% block extra_head %}
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css">
+<script defer src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
+<link rel="stylesheet" href="/static/css/route-generator.css?v=7">
+{% endblock %}
+{% block content %}
+<main class="route-generator is-guided" id="route-generator">
+  <header class="rg-hero">
+    <div><p class="rg-eyebrow">TRAIN · RANDONNÉE · RETOUR</p><h1>Votre prochaine escapade</h1><p>Partez en train, choisissez votre randonnée. Une question à la fois.</p></div>
+    <div class="rg-actions"><button type="button" id="rg-mode-switch">Parcours libre</button><a href="/ui/train-rando">Trains en temps réel</a></div>
+  </header>
+  <p class="rg-notice">Le train vous emmène dans une autre gare : revenez à pied à votre gare d’origine ou faites une boucle depuis la gare atteinte. Parcours calculés, non reconnus sur le terrain : vérifiez les accès, la météo et vos billets.</p>
+  <div class="rg-layout">
+    <aside id="rg-configuration" class="rg-panel">
+      <form id="rg-form">
+        <div id="rg-wizard">
+          <div class="rg-heading"><h2>Votre sortie</h2><output id="rg-step-progress">Étape 1 sur 9</output></div>
+          <p class="rg-help">Une question à la fois. Vos choix restent modifiables.</p>
+          <details class="rg-step" name="rg-panels" data-step="1" open>
+            <summary><span class="rg-step-number" aria-hidden="true">01</span> <span class="rg-step-copy"><strong>Votre gare de départ</strong> <small id="rg-step-summary-1">D’où partez-vous ?</small></span></summary>
+            <div class="rg-step-body">
+              <div class="rg-place" data-role="origin">
+                <div class="rg-station-search"><label>Gare d’origine<input id="rg-origin-search" type="search" class="rg-search" placeholder="Ex. Annecy, Grenoble…" maxlength="80" autocomplete="off" aria-describedby="rg-origin-status"></label><button type="button" class="rg-search-submit">Rechercher</button></div>
+                <p id="rg-origin-status" class="rg-search-status" role="status" aria-live="polite">Chargement de la recherche de gares…</p>
+                <div class="rg-suggestions" role="group" aria-label="Gares proposées" hidden></div>
+              </div>
+              <p class="rg-help">Vous choisirez ensuite un retour à pied ou une boucle depuis la gare atteinte.</p>
+              <button type="button" class="rg-next rg-primary" data-next="2" disabled>Continuer</button>
+            </div>
+          </details>
+          <details class="rg-step" name="rg-panels" data-step="2">
+            <summary><span class="rg-step-number" aria-hidden="true">02</span> <span class="rg-step-copy"><strong>Quand souhaitez-vous partir ?</strong> <small id="rg-step-summary-2">Demain ou une autre date</small></span></summary>
+            <div class="rg-step-body">
+              <div class="rg-choices"><button type="button" data-departure-day="0">Aujourd’hui</button><button type="button" data-departure-day="1">Demain</button></div>
+              <div class="rg-row"><label>Date de départ<input id="rg-departure-date" type="date" required></label><label>À partir de<input id="rg-departure-hour" type="time" value="08:00" step="60" required></label></div>
+              <p class="rg-help">Heure de France. Nous cherchons les trains prévus dans les deux heures suivantes, sur cette date. Les retards ne sont pas encore connus.</p>
+              <p id="rg-departure-status" class="rg-search-status" role="status" aria-live="polite"></p>
+              <button type="button" class="rg-next rg-primary" data-next="3">Continuer</button>
+            </div>
+          </details>
+          <details class="rg-step" name="rg-panels" data-step="3">
+            <summary><span class="rg-step-number" aria-hidden="true">03</span> <span class="rg-step-copy"><strong>Combien de temps en train ?</strong> <small id="rg-step-summary-3">Choisissez une durée</small></span></summary>
+            <div class="rg-step-body">
+              <p>Jusqu’à combien de minutes souhaitez-vous voyager ?</p>
+              <div class="rg-choices">{% for n in [15,30,45,60,90] %}<button type="button" data-train-minutes="{{ n }}">{{ n }} min</button>{% endfor %}</div>
+              <label>Autre durée (minutes)<input id="rg-train-minutes" type="number" min="5" max="180" value="30" step="1"></label>
+              <button type="button" class="rg-next rg-primary" data-next="4">Continuer</button>
+            </div>
+          </details>
+          <details class="rg-step" name="rg-panels" data-step="4">
+            <summary><span class="rg-step-number" aria-hidden="true">04</span> <span class="rg-step-copy"><strong>Un train direct uniquement ?</strong> <small id="rg-step-summary-4">Direct ou une correspondance</small></span></summary>
+            <div class="rg-step-body">
+              <div class="rg-choices"><button type="button" data-direct="true">Oui, sans changement</button><button type="button" data-direct="false">Une correspondance possible</button></div>
+              <p class="rg-help">Un train direct peut faire plusieurs arrêts. Une correspondance n’est proposée que si ses deux trains figurent dans les horaires de cette date.</p>
+            </div>
+          </details>
+          <details class="rg-step" name="rg-panels" data-step="5">
+            <summary><span class="rg-step-number" aria-hidden="true">05</span> <span class="rg-step-copy"><strong>Où commencer la randonnée ?</strong> <small id="rg-step-summary-5">Les gares atteignables en train</small></span></summary>
+            <div class="rg-step-body">
+              <p id="rg-train-status" role="status" aria-live="polite">Les propositions apparaîtront après vos choix.</p>
+              <div id="rg-train-proposals"></div>
+              <button type="button" id="rg-train-retry">Actualiser les propositions</button>
+              <p class="rg-help" id="rg-train-notice">Horaires prévisionnels SNCF : vérifiez les billets et perturbations avant de partir.</p>
+              <button type="button" class="rg-next rg-primary" data-next="6">Continuer</button>
+            </div>
+          </details>
+          <details class="rg-step" name="rg-panels" data-step="6">
+            <summary><span class="rg-step-number" aria-hidden="true">06</span> <span class="rg-step-copy"><strong>Quel type de randonnée ?</strong> <small id="rg-step-summary-6">Retour à pied ou boucle</small></span></summary>
+            <div class="rg-step-body">
+              <div class="rg-choices"><button type="button" data-walk-mode="return">Revenir à pied à ma gare d’origine</button><button type="button" data-walk-mode="loop">Faire une boucle depuis la gare atteinte</button></div>
+              <p class="rg-help">En boucle, la randonnée commence et se termine à la gare où le train vous dépose. Le train de retour n’est pas calculé.</p>
+            </div>
+          </details>
+          <details class="rg-step" name="rg-panels" data-step="7">
+            <summary><span class="rg-step-number" aria-hidden="true">07</span> <span class="rg-step-copy"><strong>Quelle longueur de randonnée ?</strong> <small id="rg-step-summary-7">Une envie, pas une limite</small></span></summary>
+            <div class="rg-step-body">
+              <div class="rg-choices">{% for n in [5,10,15,20,30] %}<button type="button" data-walk-distance="{{ n }}">{{ n }} km</button>{% endfor %}</div>
+              <label>Distance souhaitée (km)<input id="rg-walk-distance" type="number" min="1" max="80" step="0.5" value="15"></label>
+              <p class="rg-help">Sans minimum ni maximum imposé. Les chemins entre les gares peuvent nécessiter une randonnée plus longue.</p>
+              <button type="button" class="rg-next rg-primary" data-next="8">Continuer</button>
+              <button type="button" id="rg-return-only">Proposez-moi simplement le chemin de retour</button>
+            </div>
+          </details>
+          <details class="rg-step" name="rg-panels" data-step="8">
+            <summary><span class="rg-step-number" aria-hidden="true">08</span> <span class="rg-step-copy"><strong>Quel dénivelé environ ?</strong> <small id="rg-step-summary-8">Un D+ approximatif</small></span></summary>
+            <div class="rg-step-body">
+              <div class="rg-choices">{% for n in [0,300,600,1000,1500] %}<button type="button" data-walk-gain="{{ n }}">{{ n }} m</button>{% endfor %}</div>
+              <label>D+ souhaité (m)<input id="rg-walk-gain" type="number" min="0" max="10000" step="50" value="600"></label>
+              <p class="rg-help">Nous cherchons à nous en approcher, sans exclure un parcours pour son D+.</p>
+              <button type="button" class="rg-next rg-primary" data-next="9">Continuer</button>
+              <button type="button" id="rg-any-gain">Pas de préférence</button>
+            </div>
+          </details>
+          <details class="rg-step" name="rg-panels" data-step="9">
+            <summary><span class="rg-step-number" aria-hidden="true">09</span> <span class="rg-step-copy"><strong>Découvrez vos parcours</strong> <small id="rg-step-summary-9">Votre sortie en un coup d’œil</small></span></summary>
+            <div class="rg-step-body"><p id="rg-trip-summary"></p><p class="rg-help">Les variantes apparaissent sous la carte. Ouvrez-en une pour voir son profil et l’exporter, sans perdre la carte de vue.</p><button type="submit" id="rg-guided-generate" class="rg-primary">Trouver ma randonnée</button></div>
+          </details>
+        </div>
+        <details id="rg-advanced" name="rg-panels" hidden><summary>Parcours libre et réglages avancés</summary>
+        <div class="rg-row">
+          <label>Mode<select name="mode"><option value="loop">Boucle</option><option value="crossing">Traversée</option><option value="stations">Gare à gare</option></select></label>
+          <label>Activité<select name="activity"><option value="hike">Randonnée</option><option value="trail">Trail</option></select></label>
+        </div>
+        <fieldset><legend>Départ et arrivée</legend>
+          <div class="rg-place" data-role="start"><label>Départ<input type="search" class="rg-search" placeholder="Ville, adresse ou gare" maxlength="80" autocomplete="off"></label><div class="rg-suggestions" hidden></div><p class="rg-point">Choisissez un lieu ou cliquez sur la carte.</p><button type="button" class="rg-pick">Choisir sur la carte</button></div>
+          <div class="rg-place" data-role="end"><label>Arrivée<input type="search" class="rg-search" placeholder="Lieu d’arrivée" maxlength="80" autocomplete="off"></label><div class="rg-suggestions" hidden></div><p class="rg-point">Identique au départ en mode boucle.</p><button type="button" class="rg-pick">Choisir sur la carte</button></div>
+          <div class="rg-row"><button type="button" id="rg-location">⌖ Ma position</button><button type="button" id="rg-invert">Inverser le sens</button></div>
+          <details><summary>Saisir des coordonnées</summary><div class="rg-row"><label>Latitude<input id="rg-lat" type="number" min="-85" max="85" step="any"></label><label>Longitude<input id="rg-lon" type="number" min="-180" max="180" step="any"></label></div><select id="rg-coordinate-role" aria-label="Destination des coordonnées"><option value="start">Départ</option><option value="end">Arrivée</option><option value="via">Passage</option></select><button type="button" id="rg-coordinate-add">Utiliser ces coordonnées</button></details>
+        </fieldset>
+        <fieldset><legend>Passages obligatoires</legend><p class="rg-help">Jusqu’à 15 points, dans cet ordre. Déplacez les marqueurs pour ajuster un passage.</p><ol id="rg-vias"></ol><button type="button" id="rg-add-via">Ajouter un passage sur la carte</button></fieldset>
+        <fieldset><legend>Objectifs et bornes obligatoires</legend>
+          {% macro slider(name, label, value, min, max, step=1) %}
+          <label class="rg-slider">{{ label }}<span><input type="range" data-sync="{{ name }}" min="{{ min }}" max="{{ max }}" step="{{ step }}" value="{{ value }}" aria-label="{{ label }}"><input name="{{ name }}" type="number" min="{{ min }}" max="{{ max }}" step="{{ step }}" value="{{ value }}" required aria-label="{{ label }} numérique"></span></label>
+          {% endmacro %}
+          {{ slider("distance_km", "Distance cible (km)", 15, 1, 80, 0.5) }}
+          <div class="rg-row"><label>Minimum (km)<input name="distance_min" type="number" value="0" min="0" max="100" step="0.5" required></label><label>Maximum (km)<input name="distance_max" type="number" value="18" min="1" max="100" step="0.5" required></label></div>
+          <label>Tolérance distance (%)<input id="rg-tolerance" type="number" min="0" max="100" value="20"></label><button type="button" id="rg-apply-tolerance">Appliquer aux bornes</button>
+          {{ slider("gain_target", "D+ cible (m)", 600, 0, 5000, 50) }}
+          <div class="rg-row"><label>D+ min (m)<input name="gain_min" type="number" value="0" min="0" max="10000"></label><label>D+ max (m)<input name="gain_max" type="number" value="10000" min="0" max="10000"></label></div>
+          <div class="rg-row"><label>D− max (m)<input name="loss_max" type="number" value="10000" min="0" max="10000"></label><label>Altitude max (m)<input name="altitude_max" type="number" value="9000" min="0" max="9000"></label></div>
+        </fieldset>
+        <details><summary>Terrain et difficulté</summary>
+          {{ slider("paths_min", "Chemins minimum (%)", 0, 0, 100) }}
+          {{ slider("asphalt_max", "Bitume maximum (%)", 100, 0, 100) }}
+          {{ slider("repetition_max", "Portions répétées maximum (%)", 100, 0, 100) }}
+          {{ slider("slope_max", "Pente maximale sur 100 m (%)", 200, 0, 200) }}
+          <label>Difficulté maximale<select name="difficulty_max">{% for n in range(1,7) %}<option value="{{ n }}"{% if n == 6 %} selected{% endif %}>T{{ n }}</option>{% endfor %}</select></label>
+          <label class="rg-check"><input name="require_known_difficulty" type="checkbox">Exiger une difficulté documentée</label>
+          <p class="rg-help">IGN ne fournit pas le revêtement ni la difficulté SAC. Une limite stricte sur une donnée inconnue exclut le parcours ; l’absence de classification ne signifie pas T1.</p>
+        </details>
+        <details><summary>Préférences et points d’intérêt</summary>
+          <p class="rg-help">Préférences, pas garanties. Les centres de lacs, falaises et autres zones sans accès confirmé ne sont jamais imposés au routage.</p>
+          <div class="rg-checks">{% for value,label in [('peak','Sommets'),('viewpoint','Panoramas'),('lake','Lacs'),('waterfall','Cascades'),('saddle','Cols'),('pass','Passages'),('hut','Refuges'),('shelter','Abris'),('castle','Châteaux'),('ruins','Ruines'),('cliff','Falaises'),('cave','Grottes'),('spring','Sources'),('water','Eau'),('drinking_water','Points d’eau potable')] %}
+          <label class="rg-check"><input name="categories" type="checkbox" value="{{ value }}"{% if value in ['peak','viewpoint','hut'] %} checked{% endif %}>{{ label }}</label>{% endfor %}</div>
+          <label class="rg-check"><input name="avoid_major_roads" type="checkbox" checked>Éviter les axes importants</label>
+          <label class="rg-check"><input name="avoid_urban" type="checkbox">Favoriser les parcours hors zones urbaines</label>
+          <label class="rg-check"><input name="prefer_marked" type="checkbox">Favoriser les chemins balisés (si documentés)</label>
+        </details>
+        <details><summary>Durée estimée</summary>
+          <p class="rg-help">Estimation provisoire par tronçon : le temps en montée est le maximum du temps horizontal et du temps ascensionnel, sans double pénalité. Pas de correction de terrain inventée.</p>
+          <div class="rg-row"><label>Vitesse plat (km/h)<input name="flat_kmh" type="number" value="4.5" min="1" max="20" step="0.5"></label><label>VAM (m/h)<input name="ascent_mph" type="number" value="400" min="100" max="2500" step="50"></label></div>
+          <div class="rg-row"><label>Vitesse descente (km/h)<input name="descent_kmh" type="number" value="4.5" min="1" max="25" step="0.5"></label><label>Pauses (min)<input name="pause_minutes" type="number" value="0" min="0" max="1440"></label></div>
+          <div class="rg-row"><label>Durée cible (min)<input name="duration_target" type="number" min="1" max="5000"></label><label>Durée max (min)<input name="duration_max" type="number" min="1" max="5000"></label></div>
+          <label>Départ (heure locale)<input name="departure_time" type="datetime-local"></label>
+        </details>
+        <label>Nombre de propositions<select name="count"><option>1</option><option>3</option><option selected>5</option><option>10</option></select></label>
+        </details>
+        <div class="rg-actions"><button class="rg-primary" id="rg-generate" type="submit">Générer les parcours</button><button id="rg-cancel" type="button" disabled>Annuler</button><button type="reset">Réinitialiser</button></div>
+      </form>
+    </aside>
+    <div class="rg-panel rg-map-panel"><div class="rg-toolbar"><button type="button" id="rg-toggle" aria-expanded="true">Masquer les étapes</button><button type="button" id="rg-center">Recentrer</button><button type="button" id="rg-fullscreen">Plein écran</button></div><div id="rg-map" role="region" aria-label="Carte interactive des parcours"></div><p id="rg-map-status" class="rg-help">Chargement de la carte…</p><p id="rg-status" role="status" aria-live="polite">Commencez par votre gare d’origine.</p><p id="rg-progress" class="rg-help"></p></div>
+    <section class="rg-workspace">
+      <div id="rg-profile-home" hidden><div id="rg-profile-panel"><div class="rg-heading"><h2>Profil altimétrique</h2><output id="rg-profile-value">Sélectionnez un parcours.</output></div><svg id="rg-profile" viewBox="0 0 800 200" role="img" aria-label="Profil altimétrique du parcours sélectionné"></svg><div class="rg-actions"><button id="rg-export-gpx" disabled>Exporter GPX</button><button id="rg-export-json" disabled>Exporter GeoJSON</button><button id="rg-recalculate" disabled>Recalculer les passages</button><button id="rg-undo" disabled>Annuler la modification</button><button id="rg-restore" disabled>Restaurer l’original</button></div></div></div>
+      <div class="rg-panel"><div class="rg-heading"><h2>Parcours comparés</h2><label>Trier<select id="rg-sort"><option value="score">Score</option><option value="distance_km">Distance</option><option value="gain_m">D+</option><option value="duration_minutes">Durée</option><option value="paths_percent">Chemins</option><option value="asphalt_percent">Bitume</option><option value="target">Proximité des objectifs</option></select></label></div><div id="rg-results"><p class="rg-help">Les parcours vérifiés apparaîtront progressivement ici.</p></div></div>
+      <section id="rg-day-summary" class="rg-panel" hidden aria-labelledby="rg-day-heading">
+        <h2 id="rg-day-heading">Votre journée, selon le train choisi</h2>
+        <p id="rg-day-description" class="rg-help"></p>
+        <p id="rg-day-status" role="status" aria-live="polite"></p>
+        <button id="rg-day-retry" type="button" hidden>Réessayer les horaires de la journée</button>
+        <div id="rg-day-table-wrap" class="rg-day-table-wrap" hidden>
+          <table class="rg-day-table"><caption>Départs de toute la date choisie, selon vos critères ferroviaires. Heures de France.</caption><thead><tr><th scope="col">Train(s)</th><th scope="col">Départ en train</th><th scope="col">Début randonnée</th><th scope="col">Fin randonnée estimée</th><th scope="col">Repère</th></tr></thead><tbody id="rg-day-rows"></tbody></table>
+        </div>
+        <p class="rg-help">Début à l’arrivée du train, sans temps de préparation ajouté. La durée comprend les déplacements et pauses du parcours sélectionné. Horaires prévisionnels : les retards et le train de retour ne sont pas calculés.</p>
+      </section>
+      <details class="rg-panel" name="rg-panels"><summary>Journal et motifs d’exclusion</summary><ul id="rg-log"></ul></details>
+      <details class="rg-panel" name="rg-panels"><summary>Points d’intérêt détectés</summary><div id="rg-pois"></div></details>
+      <p class="rg-help">Sources : <a href="https://www.data.gouv.fr/datasets/horaires-sncf">Horaires SNCF</a>, <a href="https://geoservices.ign.fr/services-geoplateforme-itineraire">IGN BD TOPO</a> et RGE ALTI (Licence Ouverte 2.0), <a href="https://www.openstreetmap.org/copyright">© contributeurs OpenStreetMap</a> (ODbL). Fond OpenFreeMap, moteur MapLibre. Aucun parcours ni recherche conservé après fermeture de la page.</p>
+    </section>
+  </div>
+</main>
+{% endblock %}
+{% block extra_js %}
+<script type="module">
+import('/static/js/route-generator.js?v=7').catch(error => {
+  const feedback = document.getElementById('rg-origin-status');
+  feedback.textContent = 'La recherche de gares n’a pas pu se charger. Actualisez la page pour réessayer.';
+  feedback.dataset.phase = 'error';
+  console.error('Chargement de Route Generator impossible.', error);
+});
+</script>
+{% endblock %}

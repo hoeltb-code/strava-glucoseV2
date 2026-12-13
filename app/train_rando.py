@@ -70,6 +70,12 @@ def station_records(data):
     return stations
 
 
+async def stations_by_codes(codes):
+    return station_records(await fetch_bytes(STATIONS_URL, {
+        "where": " OR ".join(f"search(codes_uic,{json.dumps(code)})" for code in codes), "limit": 100,
+    }))
+
+
 async def search_stations(query=None, lat=None, lon=None):
     if query is not None:
         where = f"search(nom,{json.dumps(query, ensure_ascii=False)})"
@@ -142,6 +148,14 @@ def stop_call(element):
     }
 
 
+def travel_times(departure, arrival):
+    estimated_start = instant(departure["expected_departure"])
+    estimated_end = instant(arrival["expected_arrival"])
+    if estimated_start and estimated_end and not departure["inaccurate"] and not arrival["inaccurate"]:
+        return estimated_start, estimated_end, "estimated"
+    return instant(departure["aimed_departure"]), instant(arrival["aimed_arrival"]), "scheduled"
+
+
 def parse_timetable(data, origins, destinations, now=None):
     root = xml_root(data)
     delivery = root.find(".//s:EstimatedTimetableDelivery", NS)
@@ -176,12 +190,7 @@ def parse_timetable(data, origins, destinations, now=None):
             category = next((label for key, label in (("regionalRail", "Régional"), ("highSpeedRail", "Grande vitesse"), ("longDistance", "Longue distance"), ("interregionalRail", "Interrégional")) if f"::{key}::" in category_ref), None)
             duration, duration_basis = None, None
             if arrival:
-                expected_arrival = instant(arrival["expected_arrival"])
-                aimed_arrival = instant(arrival["aimed_arrival"])
-                if estimated and expected_arrival and not departure["inaccurate"] and not arrival["inaccurate"]:
-                    duration_start, duration_end, duration_basis = estimated, expected_arrival, "estimated"
-                else:
-                    duration_start, duration_end, duration_basis = aimed, aimed_arrival, "scheduled"
+                duration_start, duration_end, duration_basis = travel_times(departure, arrival)
                 if duration_start and duration_end and duration_end >= duration_start:
                     duration = round((duration_end - duration_start).total_seconds() / 60)
                 else:
@@ -204,6 +213,99 @@ def parse_timetable(data, origins, destinations, now=None):
     return {"trains": trains, "source_time": text(delivery, "s:ResponseTimestamp"),
             "coverage_start": min(departures).isoformat() if departures else None,
             "coverage_end": max(departures).isoformat() if departures else None}
+
+
+def reachable_journeys(data, origins, max_minutes, direct_only=True, now=None):
+    now = now or datetime.now(timezone.utc)
+    board = parse_timetable(data, origins, set(), now)
+
+    def legs(trains):
+        for train in trains:
+            if train["status"] == "cancelled":
+                continue
+            departure = train["departure"]
+            for arrival in train["calls"][train["departure_index"] + 1:]:
+                if not arrival["code"] or arrival["code"] in origins or arrival["cancelled"]:
+                    continue
+                start, end, basis = travel_times(departure, arrival)
+                if start is None or end is None or start < now or not 0 < (end - start).total_seconds() <= max_minutes * 60:
+                    continue
+                yield {"start": start, "end": end, "basis": basis, "train": train, "arrival": arrival}
+
+    def onward_legs(codes):
+        onward = parse_timetable(data, codes, set(), now)
+        return legs(onward["trains"])
+
+    return combine_reachable_legs(list(legs(board["trains"])), onward_legs, max_minutes, direct_only, board["source_time"])
+
+
+def combine_reachable_legs(first_legs, onward_legs, max_minutes, direct_only, source_time,
+                           *, all_departures=False, destination_codes=None):
+    """Combine des tronçons documentés, au plus une correspondance dans la même gare."""
+    trips = []
+
+    def add(first, last, transfers=0):
+        if destination_codes is not None and last["arrival"]["code"] not in destination_codes:
+            return
+        trips.append({
+            "destination_code": last["arrival"]["code"], "destination_name": last["arrival"]["name"],
+            "departure": first["start"].isoformat(), "arrival": last["end"].isoformat(),
+            "duration_minutes": (last["end"] - first["start"]).total_seconds() / 60,
+            "duration_basis": first["basis"], "transfers": transfers,
+            "transfer_name": first["arrival"]["name"] if transfers else None,
+            "trains": [leg["train"]["number"] for leg in ([first, last] if transfers else [first])],
+        })
+
+    for leg in first_legs:
+        add(leg, leg)
+    if not direct_only:
+        # Discovery is bounded; a selected station's day summary must include later departures.
+        candidates = first_legs if all_departures else first_legs[:100]
+        transfers = {leg["arrival"]["code"] for leg in candidates}
+        indexed = {}
+        for leg in onward_legs(transfers) if transfers else []:
+            indexed.setdefault(leg["train"]["departure"]["code"], []).append(leg)
+        for first in candidates:
+            for last in indexed.get(first["arrival"]["code"], []):
+                if first["train"]["calls"] == last["train"]["calls"] or (
+                    first["train"]["number"] and first["train"]["number"] == last["train"]["number"]
+                ):
+                    continue
+                wait = (last["start"] - first["end"]).total_seconds()
+                if first["basis"] != last["basis"] or not 5 * 60 <= wait <= 60 * 60:
+                    continue
+                if (last["end"] - first["start"]).total_seconds() <= max_minutes * 60:
+                    add(first, last, 1)
+    if all_departures:
+        trips.sort(key=lambda trip: (trip["departure"], trip["transfers"], trip["arrival"]))
+    else:
+        trips.sort(key=lambda trip: (trip["transfers"], -trip["duration_minutes"], trip["departure"]))
+    unique = {}
+    for trip in trips:
+        key = (trip["destination_code"], trip["departure"], trip["arrival"], tuple(trip["trains"])) if all_departures else trip["destination_code"]
+        unique.setdefault(key, trip)
+    journeys = list(unique.values())
+    return {"journeys": journeys if all_departures else journeys[:20], "source_time": source_time}
+
+
+async def find_reachable_stations(origins, max_minutes, direct_only=True):
+    data = await fetch_bytes(TIMETABLE_URL)
+    result = await asyncio.to_thread(reachable_journeys, data, origins, max_minutes, direct_only)
+    journeys = result["journeys"]
+    if journeys:
+        codes = [trip["destination_code"] for trip in journeys]
+        records = await stations_by_codes(codes)
+        located = {code: station for station in records for code in station["codes"]}
+        result["journeys"] = [
+            {**trip, "station": {**located[trip["destination_code"]], "kind": "station"}}
+            for trip in journeys if trip["destination_code"] in located
+        ]
+    result["unlocated_count"] = len(journeys) - len(result["journeys"])
+    result["notice"] = (
+        "Flux temps réel partiel : départs généralement dans les 60 prochaines minutes, pas un horaire futur exhaustif. "
+        "Une correspondance éventuelle est vérifiée dans le même flux, avec au moins 5 minutes, sans garantie de faisabilité."
+    )
+    return result
 
 
 def french_text(element, name):

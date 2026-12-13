@@ -102,7 +102,6 @@ from collections import Counter, defaultdict, deque
 import re
 from urllib.parse import quote_plus, urlencode, urlsplit
 from bisect import bisect_left
-from functools import lru_cache
 from sqlalchemy import desc, func, and_
 from sqlalchemy.orm import Session, selectinload
 
@@ -114,6 +113,8 @@ except ImportError:  # pragma: no cover - couvert par les dépendances de produc
 from dotenv import load_dotenv, dotenv_values
 load_dotenv()
 
+from functools import lru_cache
+from itertools import groupby
 from fastapi import (
     FastAPI,
     Request,
@@ -944,140 +945,6 @@ def _reference_pace_payload(db, profile, user_id, sport="run"):
     return reference
 
 
-def _dashboard_runner_identity(profile: dict | None, cohort: dict | None, user: User, recent: list[Activity]) -> dict:
-    """Synthèse lisible du profil, sans transformer un indice en mesure physiologique."""
-    zones = (profile or {}).get("zones") or {}
-    cohort_zones = (cohort or {}).get("zones") or {}
-    terrain_specs = (
-        ("flat", "À plat", ("S0_5",), "Vitesse de référence"),
-        ("climb", "En montée", ("S10_15", "S15_20", "S5_10"), "VAM de référence"),
-        ("descent", "En descente", ("Sneg10_15", "Sneg5_10", "Sneg15_20"), "Vitesse de référence"),
-    )
-
-    def documented_cell(slope_ids):
-        for zone_name in ("Zone 2", "Zone 3", "Zone 1", "Zone 4", "Zone 5"):
-            zone_cells = zones.get(zone_name) or {}
-            for slope_id in slope_ids:
-                cell = zone_cells.get(slope_id) or {}
-                pace = cell.get("avg_pace_s_per_km")
-                if pace and pace > 0:
-                    return zone_name, slope_id, cell
-        return None, None, {}
-
-    def cohort_score(zone_name, slope_id, pace):
-        benchmark = ((cohort_zones.get(zone_name) or {}).get(slope_id) or {})
-        if benchmark.get("count", 0) < 8 or not pace:
-            return None, None
-        p10, p50, p90 = benchmark.get("p10"), benchmark.get("p50"), benchmark.get("p90")
-        if not all(isinstance(value, (int, float)) and value > 0 for value in (p10, p50, p90)):
-            return None, None
-        if pace <= p10:
-            score = 90
-        elif pace <= p50:
-            score = 90 - 40 * (pace - p10) / max(1, p50 - p10)
-        elif pace <= p90:
-            score = 50 - 40 * (pace - p50) / max(1, p90 - p50)
-        else:
-            score = 10
-        score = int(round(max(5, min(95, score))))
-        faster_than = score
-        return score, f"Plus rapide que {faster_than} % du groupe de référence"
-
-    terrain = []
-    for key, label, slope_ids, metric_label in terrain_specs:
-        zone_name, slope_id, cell = documented_cell(slope_ids)
-        pace = cell.get("avg_pace_s_per_km")
-        speed = 3600.0 / pace if pace and pace > 0 else None
-        vam = cell.get("avg_vam_m_per_h")
-        score, comparison = cohort_score(zone_name, slope_id, pace)
-        if key == "climb" and vam is not None:
-            value, unit = int(round(vam)), "m/h"
-        elif speed is not None:
-            value, unit = round(speed, 1), "km/h"
-        else:
-            value, unit = None, ""
-        terrain.append({
-            "key": key,
-            "label": label,
-            "metric_label": metric_label,
-            "value": value,
-            "unit": unit,
-            "score": score,
-            "comparison": comparison or "Référence collective en construction",
-            "zone": zone_name,
-            "slope_id": slope_id,
-        })
-
-    valid_scores = [item["score"] for item in terrain if item["score"] is not None]
-    global_score = int(round(sum(valid_scores) / len(valid_scores))) if valid_scores else None
-    if global_score is None:
-        level_label = "Profil en construction"
-    elif global_score >= 80:
-        level_label = "Moteur très performant"
-    elif global_score >= 65:
-        level_label = "Moteur performant"
-    elif global_score >= 45:
-        level_label = "Moteur équilibré"
-    else:
-        level_label = "Base en progression"
-
-    heart_values = [float(activity.average_heartrate) for activity in recent if activity.average_heartrate]
-    average_hr = int(round(sum(heart_values) / len(heart_values))) if heart_values else None
-    max_hr = compute_user_fc_max(user)
-    heart_load = int(round(average_hr / max_hr * 100)) if average_hr and max_hr else None
-    chart_zone = next((z for z in ("Zone 2", "Zone 3", "Zone 1", "Zone 4", "Zone 5") if zones.get(z)), "Zone 2")
-    slope_rows = sorted((s, float(c)) for s, c in SLOPE_BAND_CENTER.items())
-    slope_rows.sort(key=lambda row: row[1])
-    series = []
-    for source, field in ((zones, "avg_pace_s_per_km"), (cohort_zones, "p50")):
-        series.append([(slope, (source.get(chart_zone, {}).get(sid) or {}).get(field)) for sid, slope in slope_rows if -30 <= slope <= 30])
-    values = [float(p) for rows in series for _, p in rows if p and p > 0]
-    ceiling = max(values, default=600) * 1.1
-    chart_series = []
-    for rows in series:
-        points, paths, current = [], [], []
-        for slope, pace in rows:
-            if not pace or pace <= 0:
-                if current: paths.append(" ".join(current))
-                current = []
-                continue
-            x, y = 58 + (slope + 30) / 60 * 660, 32 + float(pace) / ceiling * 210
-            current.append(f"{'L' if current else 'M'}{x:.1f},{y:.1f}")
-            points.append({"x": x, "y": y, "label": f"{slope:g} % · {int(pace)//60}:{int(pace)%60:02d} /km"})
-        if current: paths.append(" ".join(current))
-        chart_series.append({"paths": paths, "points": points})
-    chart_ticks = [{"y": 32 + i / 4 * 210, "label": f"{int(ceiling*i/4)//60}:{int(ceiling*i/4)%60:02d}"} for i in range(5)]
-    recent_runs = [a for a in recent if (a.sport or a.activity_type or '').lower() in ('run', 'trailrun', 'trail run')]
-    vam_records = [{"label": f"{minutes} min", "value": round(max((getattr(a, f'max_vam_{minutes}m', None) or 0 for a in recent_runs), default=0))} for minutes in (5, 15, 30)]
-    terrain_scores = {item["key"]: item["score"] for item in terrain}
-    radar_axes = (
-        ("climb", (140.0, 22.0)),
-        ("flat", (242.0, 178.0)),
-        ("descent", (38.0, 178.0)),
-    )
-    radar_points = []
-    for key, (target_x, target_y) in radar_axes:
-        ratio = float(terrain_scores.get(key) or 0) / 100.0
-        radar_points.append(f"{140.0 + (target_x - 140.0) * ratio:.1f},{126.0 + (target_y - 126.0) * ratio:.1f}")
-    return {
-        "silhouette": "female" if user.sex == "female" else "male" if user.sex == "male" else "neutral",
-        "global_score": global_score,
-        "level_label": level_label,
-        "terrain": terrain,
-        "average_hr": average_hr,
-        "max_hr": int(round(max_hr)) if max_hr else None,
-        "heart_load": heart_load,
-        "activities_sample": len(recent),
-        "comparison_available": bool(valid_scores),
-        "pace_chart": {"zone": chart_zone, "series": chart_series, "ticks": chart_ticks, "has_data": bool(values)},
-        "recent_distance": round(sum(a.distance or 0 for a in recent_runs) / 1000, 1),
-        "recent_gain": round(sum(a.total_elevation_gain or 0 for a in recent_runs)),
-        "vam_records": vam_records,
-        "radar_points": " ".join(radar_points),
-        "radar_has_data": bool(valid_scores),
-    }
-
-
 def _percentile_from_sorted(values: list[float], quantile: float) -> float | None:
     """Percentile interpolé, sans dépendance externe."""
     if not values:
@@ -1087,6 +954,12 @@ def _percentile_from_sorted(values: list[float], quantile: float) -> float | Non
     upper = min(lower + 1, len(values) - 1)
     weight = index - lower
     return values[lower] + (values[upper] - values[lower]) * weight
+
+
+@lru_cache(maxsize=256)
+def _smooth_collective_curve(cells):
+    """Reuse only aggregate percentiles. Consent and eligibility are queried on every request."""
+    return tuple(_smooth_slope_pace_values(dict(cells)).items())
 
 
 def _build_anonymized_pace_benchmarks(
@@ -1161,12 +1034,12 @@ def _build_anonymized_pace_benchmarks(
     # une comparaison cohérente sans mélanger les coureurs entre eux.
     for zone_cells in zones.values():
         for percentile in ("p10", "p20", "p50", "p80", "p90"):
-            modeled_percentile = _smooth_slope_pace_values({
-                slope_id: cell.get(percentile)
+            cells = tuple(
+                (slope_id, cell.get(percentile))
                 for slope_id, cell in zone_cells.items()
                 if isinstance(cell, dict)
-            })
-            for slope_id, pace in modeled_percentile.items():
+            )
+            for slope_id, pace in _smooth_collective_curve(cells):
                 zone_cells[slope_id][percentile] = pace
 
     return {
@@ -2564,7 +2437,7 @@ ENRICHMENT_RETRYABLE_REASONS = {
     "strava_update_error",
     "activity_busy",
 }
-PLAN_BUILDER_ENABLED = settings.PLAN_BUILDER_ENABLED
+PLAN_BUILDER_ENABLED = False  # Retired. Preserve historical purchases and payment callbacks.
 
 _ORGANIZER_WIZARD_SCRIPTS = frozenset({"gps-3d-organizer.js", "gps-3d-organizer-tri.js"})
 _ORGANIZER_PRIVATE_SCRIPTS = _ORGANIZER_WIZARD_SCRIPTS | {
@@ -6079,8 +5952,7 @@ def installed_app_entry(request: Request):
 def _seo_cta_url(request: Request, course_id: str | None = None) -> str:
     user_id = request.session.get("user_id")
     if user_id:
-        suffix = "#simulation" if course_id else ""
-        return f"/ui/user/{user_id}{suffix}"
+        return f"/ui/user/{user_id}/runner-profile"
     return "/ui/signup"
 
 
@@ -6253,7 +6125,7 @@ def _seo_page_context(request: Request, *, title: str, description: str, path: s
 def _marathon_cta_urls(request: Request) -> tuple[str, str]:
     user_id = request.session.get("user_id")
     if user_id:
-        return f"/ui/user/{user_id}/activities", f"/ui/user/{user_id}#simulation"
+        return f"/ui/user/{user_id}/activities", f"/ui/user/{user_id}/runner-profile"
     return "/ui/signup", "/ui/signup"
 
 
@@ -9682,14 +9554,18 @@ def ui_runner_profile(
         .all()
     )
     cardiac_drift_rows = []
-    for drift_activity in drift_activities:
-        drift_points = (
-            db.query(models.ActivityStreamPoint)
-            .filter(models.ActivityStreamPoint.activity_id == drift_activity.id)
-            .order_by(models.ActivityStreamPoint.idx.asc())
-            .all()
-        )
-        drift_metric = compute_terrain_adjusted_cardiac_drift(drift_points)
+    # Stream one ordered query and retain only one activity's points at a time.
+    drift_by_id = {activity.id: activity for activity in drift_activities}
+    point = models.ActivityStreamPoint
+    stream = (
+        db.query(point)
+        .filter(point.activity_id.in_(list(drift_by_id)))
+        .order_by(point.activity_id, point.idx)
+        .yield_per(1000)
+    ) if drift_by_id else ()
+    for activity_id, points in groupby(stream, key=lambda row: row.activity_id):
+        drift_activity = drift_by_id[activity_id]
+        drift_metric = compute_terrain_adjusted_cardiac_drift(list(points))
         if drift_metric.get("available"):
             cardiac_drift_rows.append({
                 "activity_id": drift_activity.id,
@@ -11596,8 +11472,8 @@ def _render_login_page(request: Request):
         "login.html",
         {
             "request": request,
-            "seo_title": "Running Data Plan : plan de course trail, pacing et glycémie",
-            "seo_description": "Créez un plan de course trail personnalisé à partir de vos données Strava : pacing, allures selon la pente, ravitaillements et suivi de glycémie en option.",
+            "seo_title": "Running Data Plan · Analyse sportive et physiologie",
+            "seo_description": "Analyse tes sorties Strava, ton allure selon la pente, tes zones cardiaques et ta glycémie si tu utilises un capteur.",
             "canonical_url": f"{_get_app_base_url()}/",
             "seo_image_url": f"{_get_app_base_url()}/static/images/running-data-plan-logo.png",
             "seo_image_width": 500,
@@ -11964,76 +11840,25 @@ def _activity_elevation_windows(points):
 
 @app.get("/ui/user/{user_id}", response_class=HTMLResponse)
 def ui_user_dashboard(user_id: int, request: Request):
-    """
-    Dashboard pour un utilisateur donné :
-    - liste les activités enregistrées
-    - affiche la glycémie des 24 dernières heures (si tu as ajouté ce bloc)
-    - montre les 2 (ici 5) dernières activités avec stats clés + mini-carte
-    - + records VAM et tableau VAM par bandes de pente (option hr_zone=?)
-    """
+    """Cinq dernières activités et glycémie du jour, sans projection ni comparaison collective."""
     guard = _guard_user_route(request, user_id)
     if guard:
         return guard
     dashboard_started_at = time.perf_counter()
 
-    plan_builder_enabled = PLAN_BUILDER_ENABLED and (
-        request.query_params.get("view") == "plan"
-        or request.query_params.get("mode") == "custom"
-        or bool(request.query_params.get("plan"))
-        or bool(request.query_params.get("payment_plan"))
-    )
-    custom_course_mode = plan_builder_enabled and request.query_params.get("mode") == "custom"
-
     db = SessionLocal()
 
     # ✅ variables par défaut (sécurité en cas d'erreur intermédiaire)
     user = None
-    activities = []
     last_activities = []
-    gly_labels_js = "[]"
-    gly_values_js = "[]"
-    user_prs = []
-    vam_by_slope = []
-    hr_zone_filter = "all"
-    fc_info = None
-    volume_summary = None
-    sport_distribution = []
-    vam_highlights = []
-    dash_distance_projections = []
-    runner_profile_overview = {"zones": {}}
-    dashboard_cohort_curves = {"zones": {}, "minimum_runners": MIN_COHORT_RUNNERS}
-    dashboard_pace_reference = {}
-    dashboard_pace_lookup = {}
-    dashboard_modeled_pace_lookup = {}
-    dashboard_hr_zones = [name for (name, _, _) in HR_ZONES]
-    official_courses = _load_official_course_catalog() if plan_builder_enabled else []
     daily_glucose_chart = []
-    daily_activity_windows = []
     daily_glucose_window_label = None
     daily_glucose_day_start = None
     daily_glucose_day_end = None
     show_daily_glucose = False
     dashboard_warning = None
-    debug_js = "{}"
-    plan_credits = 0
-    has_purchased_plan = False
-    plan_download_count = 0
-    saved_course_plans = []
-    resume_course_plan = None
     recent_stream_points_count = 0
-    runner_identity = {
-        "silhouette": "neutral",
-        "global_score": None,
-        "level_label": "Profil en construction",
-        "terrain": [],
-        "average_hr": None,
-        "max_hr": None,
-        "heart_load": None,
-        "activities_sample": 0,
-        "comparison_available": False,
-        "radar_points": "140,126 140,126 140,126",
-        "radar_has_data": False,
-    }
+    archive_stale = False
 
     try:
         user = db.query(User).get(user_id)
@@ -12051,23 +11876,8 @@ def ui_user_dashboard(user_id: int, request: Request):
                 """,
                 status_code=404,
             )
-        if plan_builder_enabled and _payment_pilot_allowed(user_id):
-            plan_credits = _get_plan_credit_wallet(db, user_id).credits
-            has_purchased_plan = _has_purchased_individual_plan(db, user_id)
-        if plan_builder_enabled:
-            _backfill_legacy_course_plans(db, user_id)
-            plan_download_count = db.query(CoursePlanDownload.id).filter(CoursePlanDownload.user_id == user_id).count()
-            course_plan_rows = (
-                db.query(CoursePlan)
-                .filter(CoursePlan.user_id == user_id, CoursePlan.status != "archived")
-                .order_by(CoursePlan.updated_at.desc(), CoursePlan.created_at.desc())
-                .all()
-            )
-            saved_course_plans = [_serialize_course_plan(item) for item in course_plan_rows]
-            resume_plan_id = str(request.query_params.get("plan") or "").strip()
-            if resume_plan_id:
-                resume_course_plan = next((item for item in saved_course_plans if item["id"] == resume_plan_id), None)
-
+        archive_stale = db.query(models.RunnerProfileArchiveMonth.id).filter_by(user_id=user_id, stale=True).first() is not None
+        _maybe_refresh_glucose_for_page_view(db, user, page_name="dashboard")
         _maybe_refresh_glucose_for_page_view(db, user, page_name="dashboard")
 
         # ---------------------------
@@ -12081,17 +11891,6 @@ def ui_user_dashboard(user_id: int, request: Request):
             .all()
         )
 
-        activities = []
-        for a in activities_db:
-            date_str = a.start_date.strftime("%Y-%m-%d %H:%M") if a.start_date else "n/a"
-            dist_km = (a.distance or 0) / 1000 if a.distance else 0
-            name = a.name or f"Activité {a.strava_activity_id}"
-            label = f"{date_str} · {dist_km:.1f} km · {name}"
-            activities.append({"id": a.id, "label": label})
-
-        # ---------------------------
-        # 🆕 dernières activités avec stats + carte
-        # ---------------------------
         recent = activities_db[:5]
 
         # Un seul chargement groupé des flux récents remplace les requêtes GPS,
@@ -12108,8 +11907,6 @@ def ui_user_dashboard(user_id: int, request: Request):
                     ActivityStreamPoint.glucose_mgdl,
                     ActivityStreamPoint.hr_zone,
                     ActivityStreamPoint.heartrate,
-                    ActivityStreamPoint.lat,
-                    ActivityStreamPoint.lon,
                 )
                 .filter(ActivityStreamPoint.activity_id.in_(recent_activity_ids))
                 .order_by(ActivityStreamPoint.activity_id.asc(), ActivityStreamPoint.idx.asc())
@@ -12118,27 +11915,6 @@ def ui_user_dashboard(user_id: int, request: Request):
             recent_stream_points_count = len(recent_stream_rows)
             for stream_point in recent_stream_rows:
                 recent_streams_by_activity[int(stream_point.activity_id)].append(stream_point)
-
-        def _dashboard_sparkline(values, width=320, height=72):
-            clean = [float(value) for value in values if value is not None]
-            if len(clean) < 2:
-                return None
-            low, high = min(clean), max(clean)
-            span = max(high - low, 1.0)
-            pad = 4.0
-            coordinates = [
-                (
-                    pad + index * (width - 2 * pad) / max(1, len(clean) - 1),
-                    pad + (high - value) * (height - 2 * pad) / span,
-                )
-                for index, value in enumerate(clean)
-            ]
-            line = " ".join(
-                f"{'M' if index == 0 else 'L'}{x:.1f},{y:.1f}"
-                for index, (x, y) in enumerate(coordinates)
-            )
-            area = f"{line} L{coordinates[-1][0]:.1f},{height:.1f} L{coordinates[0][0]:.1f},{height:.1f} Z"
-            return {"line": line, "area": area, "width": width, "height": height}
 
         def _dashboard_segmented_profile(points, metric, width=320, height=72):
             usable = [point for point in points if point.altitude is not None]
@@ -12222,64 +11998,7 @@ def ui_user_dashboard(user_id: int, request: Request):
         last_activities = []
         for a in recent[:5]:
             stream_rows = recent_streams_by_activity.get(a.id, [])
-            # TIR (calc fallback)
-            tir = a.time_in_range_percent
-            if tir is None:
-                vals = [point.glucose_mgdl for point in stream_rows if point.glucose_mgdl is not None]
-                if vals:
-                    in_range = sum(1 for v in vals if 70 <= v <= 180)
-                    tir = (in_range / len(vals)) * 100.0
-
-            # Build GPS list (downsample to ~200 points)
-            gps = [
-                [float(point.lat), float(point.lon)]
-                for point in stream_rows
-                if point.lat is not None and point.lon is not None
-            ]
-            if len(gps) > 200:
-                step = max(1, len(gps) // 200)
-                gps = gps[::step]
             total_loss_calc, dplus_windows, _ = _activity_elevation_windows(stream_rows)
-
-            # 🎯 couleur par niveau
-            level = a.level
-            level_color = None
-            if level == 1:
-                level_color = "#22c55e"   # vert
-            elif level == 2:
-                level_color = "#3b82f6"   # bleu
-            elif level == 3:
-                level_color = "#ef4444"   # rouge
-            elif level == 4:
-                level_color = "#020617"   # noir
-            elif level == 5:
-                level_color = "#eab308"   # or
-
-            summary_block = normalize_summary_block_layout(a.glucose_summary_block or "")
-
-            def _strip_signature(block: str) -> str:
-                if not block:
-                    return ""
-                lines = block.splitlines()
-                signature_tokens = [
-                    "join us",
-                    "voir l'analyse complète",
-                    "made with ❤️",
-                    "made with love",
-                    "/ui/user/",
-                ]
-                while lines:
-                    last = lines[-1].strip().lower()
-                    if not last:
-                        lines.pop()
-                        continue
-                    if any(token in last for token in signature_tokens):
-                        lines.pop()
-                        continue
-                    break
-                return "\n".join(lines).strip()
-
-            clean_block = _strip_signature(summary_block)
 
             last_activities.append({
                 "id": a.id,
@@ -12289,19 +12008,10 @@ def ui_user_dashboard(user_id: int, request: Request):
                 "dplus": int(a.total_elevation_gain or 0),
                 "dminus": int(round(total_loss_calc)),
                 "duration_sec": int(a.elapsed_time or 0),
-                "tir_percent": tir,
-                "gps": gps,  # JSON-serializable
-                "level": level,
-                "level_color": level_color,
                 "sport": a.sport or (a.activity_type or "").lower(),
-                "summary_block": summary_block,
-                "summary_block_clean": clean_block,
                 "cardio_profile": _dashboard_segmented_profile(stream_rows, "hr_zone"),
                 "glucose_profile": _dashboard_segmented_profile(stream_rows, "glucose"),
                 "dplus_windows": dplus_windows,
-                "vam_5": float(a.max_vam_5m) if a.max_vam_5m is not None else None,
-                "vam_15": float(a.max_vam_15m) if a.max_vam_15m is not None else None,
-                "vam_30": float(a.max_vam_30m) if a.max_vam_30m is not None else None,
             })
 
         libre_connected = (
@@ -12349,351 +12059,6 @@ def ui_user_dashboard(user_id: int, request: Request):
                 if point.ts is not None and point.mgdl is not None
             ]
 
-            sport_windows_today = (
-                db.query(Activity)
-                .filter(Activity.user_id == user_id)
-                .filter(Activity.start_date.isnot(None))
-                .filter(Activity.start_date >= day_start_utc_naive - dt.timedelta(days=1))
-                .filter(Activity.start_date < day_end_utc_naive)
-                .order_by(Activity.start_date.asc())
-                .all()
-            )
-
-            sport_style_map = {
-                "run": {"label": "Course", "color": "rgba(239, 68, 68, 0.18)", "stroke": "rgba(239, 68, 68, 0.8)"},
-                "trailrun": {"label": "Trail", "color": "rgba(249, 115, 22, 0.18)", "stroke": "rgba(249, 115, 22, 0.85)"},
-                "ride": {"label": "Vélo", "color": "rgba(77, 226, 255, 0.18)", "stroke": "rgba(77, 226, 255, 0.85)"},
-                "virtualride": {"label": "Home trainer", "color": "rgba(59, 130, 246, 0.18)", "stroke": "rgba(59, 130, 246, 0.85)"},
-                "hike": {"label": "Rando", "color": "rgba(184, 255, 69, 0.18)", "stroke": "rgba(184, 255, 69, 0.85)"},
-                "walk": {"label": "Marche", "color": "rgba(148, 163, 184, 0.2)", "stroke": "rgba(148, 163, 184, 0.85)"},
-                "ski_rando": {"label": "Ski rando", "color": "rgba(168, 85, 247, 0.18)", "stroke": "rgba(168, 85, 247, 0.85)"},
-                "ski_alpine": {"label": "Ski", "color": "rgba(14, 165, 233, 0.18)", "stroke": "rgba(14, 165, 233, 0.85)"},
-            }
-
-            for activity in sport_windows_today:
-                if not activity.start_date:
-                    continue
-                start_aware = _safe_dt(activity.start_date)
-                elapsed_sec = int(activity.elapsed_time or 0)
-                if elapsed_sec <= 0:
-                    continue
-                end_aware = start_aware + dt.timedelta(seconds=elapsed_sec)
-                day_start_aware_utc = day_start_local.astimezone(dt.timezone.utc)
-                day_end_aware_utc = day_end_local.astimezone(dt.timezone.utc)
-                if end_aware <= day_start_aware_utc or start_aware >= day_end_aware_utc:
-                    continue
-
-                clipped_start = max(start_aware, day_start_aware_utc)
-                clipped_end = min(end_aware, day_end_aware_utc)
-                sport_key = normalize_activity_type(activity.sport or activity.activity_type or "") or (activity.sport or "").lower()
-                style = sport_style_map.get(sport_key, {"label": "Sport", "color": "rgba(255,255,255,0.1)", "stroke": "rgba(255,255,255,0.55)"})
-
-                daily_activity_windows.append(
-                    {
-                        "start_ts": clipped_start.isoformat(),
-                        "end_ts": clipped_end.isoformat(),
-                        "label": style["label"],
-                        "activity_name": activity.name or style["label"],
-                        "color": style["color"],
-                        "stroke": style["stroke"],
-                    }
-                )
-
-        # ---------------------------
-        # ❤️ FC max + zones cardio (profil rapide)
-        # ---------------------------
-        if user:
-            fc_max_value = compute_user_fc_max(user)
-            if fc_max_value:
-                if user.max_heartrate:
-                    fc_source = "Saisie dans le profil"
-                elif user.birthdate:
-                    fc_source = "Estimation (208 - 0,7 × âge)"
-                else:
-                    fc_source = "Valeur par défaut"
-                zones_preview = []
-                for idx, (zone_name, lo_ratio, hi_ratio) in enumerate(HR_ZONES, start=1):
-                    bpm_min = int(round(lo_ratio * fc_max_value))
-                    bpm_max = int(round(hi_ratio * fc_max_value))
-                    zones_preview.append(
-                        {
-                            "label": zone_name,
-                            "bpm_min": bpm_min,
-                            "bpm_max": bpm_max,
-                            "percent_label": f"{int(lo_ratio * 100)}–{int(hi_ratio * 100)} %",
-                        }
-                    )
-                fc_info = {
-                    "fc_max": int(round(fc_max_value)),
-                    "source": fc_source,
-                    "needs_update": user.max_heartrate is None,
-                    "zones": zones_preview,
-                }
-
-                # Temps passé par zone sur 28 derniers jours
-                recent_hr_cutoff = datetime.utcnow() - timedelta(days=28)
-                hr_rows = (
-                    db.query(
-                        models.RunnerProfileActivityContribution.hr_zone,
-                        func.sum(models.RunnerProfileActivityContribution.total_duration_sec).label("duration_sec"),
-                    )
-                    .filter(models.RunnerProfileActivityContribution.user_id == user_id)
-                    .filter(models.RunnerProfileActivityContribution.metric_scope == "slope_zone")
-                    .filter(sport_activity_included(models.RunnerProfileActivityContribution.user_id, models.RunnerProfileActivityContribution.strava_activity_id))
-                    .filter(models.RunnerProfileActivityContribution.activity_start_date.isnot(None))
-                    .filter(models.RunnerProfileActivityContribution.activity_start_date >= recent_hr_cutoff)
-                    .group_by(models.RunnerProfileActivityContribution.hr_zone)
-                    .all()
-                )
-                if hr_rows:
-                    duration_map = {row.hr_zone: float(row.duration_sec or 0.0) for row in hr_rows if row.hr_zone}
-                    total_recent = sum(duration_map.values())
-                    usage = []
-                    for zone_name, _, _ in HR_ZONES:
-                        secs = duration_map.get(zone_name, 0.0)
-                        percent = (secs / total_recent * 100.0) if total_recent else 0.0
-                        usage.append(
-                            {
-                                "label": zone_name,
-                                "duration_str": _format_duration(secs) if secs else "00:00",
-                                "percent": percent,
-                            }
-                        )
-                    fc_info["recent_usage"] = {
-                        "window_days": 28,
-                        "total_seconds": total_recent,
-                        "zones": usage,
-                    }
-
-        # ---------------------------
-        # 📦 Volume hebdo moyen + SL
-        # ---------------------------
-        volume_summary = (
-            get_cached_volume_weekly_summary(db, user_id=user_id, sport="run")
-            if plan_builder_enabled else None
-        )
-
-        # Le dashboard est désormais le point d'entrée de la projection :
-        # on réutilise le profil archive (et le même fallback que la page
-        # Profil coureur) pour calculer une simulation GPX directement ici.
-        runner_profile_overview = get_cached_runner_profile(
-            db,
-            user_id=user_id,
-            sport="run",
-        )
-        if not runner_profile_overview or not runner_profile_overview.get("zones"):
-            runner_profile_overview = build_runner_profile(db, user_id=user_id, sport="run")
-        dashboard_cohort_curves = _build_anonymized_pace_benchmarks(
-            db,
-            sport="run",
-            excluded_user_id=user_id,
-        )
-        runner_identity = _dashboard_runner_identity(
-            runner_profile_overview,
-            dashboard_cohort_curves,
-            user,
-            recent,
-        )
-        if plan_builder_enabled:
-            dashboard_pace_lookup = _build_pace_lookup_from_profile(
-                runner_profile_overview,
-                dashboard_hr_zones,
-            )
-            dashboard_pace_reference = _reference_pace_payload(db, runner_profile_overview, user_id, "run")
-            dashboard_modeled_pace_lookup = dashboard_pace_reference["lookup"]
-
-        # ---------------------------
-        # 🧗‍♂️ Meilleurs D+ / VAM et projections chrono
-        # ---------------------------
-        dplus_windows = (
-            get_cached_dplus_windows(db, user_id=user_id, sport="run")
-            if plan_builder_enabled else []
-        )
-        if dplus_windows:
-            lookup_windows = {item["window_id"]: item for item in dplus_windows if item.get("window_id")}
-            highlight_ids = ["5m", "15m", "30m", "1h"]
-            for win_id in highlight_ids:
-                row = lookup_windows.get(win_id)
-                if not row:
-                    continue
-                vam_highlights.append(
-                    {
-                        "label": row.get("label") or win_id,
-                        "gain_m": row.get("gain_m") or 0.0,
-                        "vam": row.get("gain_per_hour"),
-                        "activity_name": row.get("activity_name"),
-                        "activity_date": row.get("activity_date"),
-                    }
-                )
-
-        if plan_builder_enabled:
-            series_matrix = get_series_splits_matrix(
-                db,
-                user_id=user_id,
-                sport="run",
-            )
-            dash_distance_efforts = get_cached_distance_efforts(
-                db,
-                user_id=user_id,
-                sport="run",
-            )
-            dash_distance_projections = (
-                compute_distance_projections(series_matrix, dash_distance_efforts) if series_matrix else []
-            )
-
-        # ---------------------------
-        # 🧭 Répartition des sports (28 derniers jours)
-        # ---------------------------
-        mix_since = datetime.utcnow() - timedelta(days=28)
-        recent_activities = (
-            db.query(
-                models.RunnerProfileActivityContribution.sport,
-                models.RunnerProfileActivityContribution.total_distance_m,
-                models.RunnerProfileActivityContribution.total_duration_sec,
-                models.RunnerProfileActivityContribution.total_elevation_gain_m,
-                models.RunnerProfileActivityContribution.activity_name,
-                models.RunnerProfileActivityContribution.extra,
-            )
-            .filter(models.RunnerProfileActivityContribution.user_id == user_id)
-            .filter(models.RunnerProfileActivityContribution.metric_scope == "activity_meta")
-            .filter(sport_activity_included(models.RunnerProfileActivityContribution.user_id, models.RunnerProfileActivityContribution.strava_activity_id))
-            .filter(models.RunnerProfileActivityContribution.activity_start_date.isnot(None))
-            .filter(models.RunnerProfileActivityContribution.activity_start_date >= mix_since)
-            .all()
-        ) if plan_builder_enabled else []
-
-        agg = defaultdict(lambda: {"count": 0, "distance_m": 0.0, "duration_s": 0.0, "dplus_m": 0.0})
-        for row in recent_activities:
-            sport_raw = (row.sport or "").lower()
-            extra = row.extra if isinstance(row.extra, dict) else {}
-            name_lower = (row.activity_name or extra.get("name") or "").lower()
-
-            sport_norm = normalize_activity_type(sport_raw) if sport_raw else None
-            if sport_norm == "ski_alpine":
-                ski_tokens = ["rando", "skimo", "backcountry", "ski tour", "ski de rando", "ski touring", "mountain", "alpinism"]
-                if any(k in name_lower for k in ski_tokens):
-                    sport_norm = "ski_rando"
-
-            key = sport_norm or sport_raw or "other"
-            agg[key]["count"] += 1
-            agg[key]["distance_m"] += float(row.total_distance_m or 0.0)
-            agg[key]["duration_s"] += float(row.total_duration_sec or 0.0)
-            agg[key]["dplus_m"] += float(row.total_elevation_gain_m or 0.0)
-
-        total_duration = sum(val["duration_s"] for val in agg.values())
-        sport_label_map = {
-            "run": ("Course à pied", "🏃"),
-            "trailrun": ("Trail", "⛰️"),
-            "trail run": ("Trail", "⛰️"),
-            "ride": ("Vélo", "🚴"),
-            "virtualride": ("Home trainer", "🚴‍♂️"),
-            "ebikeride": ("Vélo électrique", "🚴‍♀️"),
-            "ski_alpine": ("Ski alpin", "⛷️"),
-            "alpineski": ("Ski alpin", "⛷️"),  # alias
-            "ski": ("Ski de rando", "🎿"),  # compat
-            "ski_rando": ("Ski de rando", "🎿"),
-            "backcountryski": ("Ski de rando", "🎿"),  # alias direct
-            "skitouring": ("Ski de rando", "🎿"),
-            "skimo": ("Ski de rando", "🎿"),
-            "ski_nordic": ("Ski nordique", "⛷️"),
-            "nordicski": ("Ski nordique", "⛷️"),  # alias
-            "rollerski": ("Ski roue", "🎿"),
-            "hike": ("Randonnée", "🥾"),
-            "walk": ("Marche", "🚶"),
-        }
-        for key, vals in agg.items():
-            key_norm = normalize_activity_type(key) if key else None
-            lookup_key = key_norm or key
-            label, emoji = sport_label_map.get(lookup_key, ("Autre", "⚪"))
-            duration_s = float(vals["duration_s"] or 0.0)
-            percent_time = (duration_s / total_duration * 100.0) if total_duration else 0.0
-            dist_km = (vals["distance_m"] / 1000.0) if vals["distance_m"] else 0.0
-            sport_distribution.append(
-                {
-                    "label": label,
-                    "emoji": emoji,
-                    "percent_time": percent_time,
-                    "distance_km": dist_km,
-                    "duration_str": _format_duration(duration_s) if duration_s else "–",
-                    "dplus_m": float(vals["dplus_m"] or 0.0),
-                }
-            )
-
-        # ---------------------------
-        # 🏆 Records VAM user (5/15/30) par sport + date formatée JJ-MM-AAAA
-        # ---------------------------
-        user_prs_rows = (
-            db.query(
-                models.UserVamPR.window_min,
-                models.UserVamPR.vam_m_per_h,
-                models.UserVamPR.sport,
-                models.UserVamPR.activity_id,
-                models.Activity.start_date,
-            )
-            .join(models.Activity, models.Activity.id == models.UserVamPR.activity_id, isouter=True)
-            .filter(models.UserVamPR.user_id == user_id)
-            .filter(sport_activity_included(models.UserVamPR.user_id, models.UserVamPR.source_strava_activity_id))
-            .order_by(models.UserVamPR.sport.asc(), models.UserVamPR.window_min.asc())
-            .all()
-        ) if plan_builder_enabled else []
-
-        # ---------------------------
-        # (supprimé) Tableau VAM par bandes de pente — on ne charge plus cette section
-        # ---------------------------
-        hr_zone_filter = request.query_params.get("hr_zone", "all")
-
-        q = (
-            db.query(
-                models.ActivityZoneSlopeAgg.slope_band.label("slope_band"),
-                func.min(models.ActivityZoneSlopeAgg.avg_vam_m_per_h).label("vam_min"),
-                func.avg(models.ActivityZoneSlopeAgg.avg_vam_m_per_h).label("vam_avg"),
-                func.max(models.ActivityZoneSlopeAgg.avg_vam_m_per_h).label("vam_max"),
-                func.sum(models.ActivityZoneSlopeAgg.duration_sec).label("duration_sec"),
-                func.sum(models.ActivityZoneSlopeAgg.num_points).label("num_points"),
-            )
-            .join(models.Activity, models.Activity.id == models.ActivityZoneSlopeAgg.activity_id)
-            .filter(models.Activity.user_id == user_id)
-            .filter(sport_activity_included(models.Activity.user_id, models.Activity.strava_activity_id))
-        )
-
-        if hr_zone_filter and hr_zone_filter.lower() != "all":
-            q = q.filter(models.ActivityZoneSlopeAgg.hr_zone == hr_zone_filter)
-
-        vam_by_slope_rows = (
-            q.add_columns(models.ActivityZoneSlopeAgg.sport.label("sport"))
-             .group_by(models.ActivityZoneSlopeAgg.slope_band, models.ActivityZoneSlopeAgg.sport)
-             .order_by(models.ActivityZoneSlopeAgg.slope_band.asc())
-             .all()
-        ) if plan_builder_enabled else []
-
-        vam_by_slope = []
-        for row in vam_by_slope_rows:
-            band = row.slope_band
-            vmin = float(row.vam_min) if row.vam_min is not None else None
-            vavg = float(row.vam_avg) if row.vam_avg is not None else None
-            vmax = float(row.vam_max) if row.vam_max is not None else None
-            vam_by_slope.append({
-                "slope_band": band,
-                "vam_min": vmin,
-                "vam_avg": vavg,
-                "vam_max": vmax,
-                "duration_sec": int(row.duration_sec or 0),
-                "num_points": int(row.num_points or 0),
-                "sport": row.sport or "run",
-            })
-        debug_js = json.dumps(
-            {
-                "user_id": user_id,
-                "activities_count": len(activities),
-                "last_activities_count": len(last_activities),
-                "show_daily_glucose": show_daily_glucose,
-                "daily_glucose_points": len(daily_glucose_chart),
-                "sport_distribution_count": len(sport_distribution),
-                "vam_highlights_count": len(vam_highlights),
-                "distance_projections_count": len(dash_distance_projections),
-            },
-            ensure_ascii=False,
-        )
     except Exception as exc:
         logger.exception("Erreur pendant le rendu du dashboard user=%s", user_id)
         if user is None:
@@ -12710,16 +12075,6 @@ def ui_user_dashboard(user_id: int, request: Request):
             "Certaines statistiques du dashboard n'ont pas pu être chargées. "
             "Le contenu principal reste disponible."
         )
-        debug_js = json.dumps(
-            {
-                "user_id": user_id,
-                "error": str(exc),
-                "activities_count": len(activities),
-                "last_activities_count": len(last_activities),
-            },
-            ensure_ascii=False,
-        )
-
     finally:
         db.close()
 
@@ -12737,57 +12092,20 @@ def ui_user_dashboard(user_id: int, request: Request):
         {
             "request": request,
             "user": user,
-            "activities": activities,
-            "last_activities": last_activities,  # mini-cartes + stats + vam_5/15/30
-            "gly_labels_js": gly_labels_js,
-            "gly_values_js": gly_values_js,
-            "tir_low": 70,
-            "tir_high": 180,
-            "user_prs": user_prs,          # records 5/15/30
-            "vam_by_slope": vam_by_slope,  # tableau bandes de pente
-            "hr_zone_filter": hr_zone_filter,
-            "fc_info": fc_info,
-            "volume_summary": volume_summary,
-            "vam_highlights": vam_highlights,
-            "dash_distance_projections": dash_distance_projections,
-            "runner_profile_overview": runner_profile_overview,
-            "dashboard_cohort_curves": dashboard_cohort_curves,
-            "dashboard_pace_reference": dashboard_pace_reference,
-            "dashboard_pace_lookup": dashboard_pace_lookup,
-            "dashboard_modeled_pace_lookup": dashboard_modeled_pace_lookup,
-            "dashboard_hr_zones": dashboard_hr_zones,
-            "official_courses": official_courses,
-            "sport_distribution": sport_distribution,
-            "daily_glucose_chart": daily_glucose_chart,
-            "daily_activity_windows": daily_activity_windows,
+            "last_activities": last_activities,
             "daily_glucose_window_label": daily_glucose_window_label,
-            "daily_glucose_day_start": daily_glucose_day_start,
-            "daily_glucose_day_end": daily_glucose_day_end,
             "show_daily_glucose": show_daily_glucose,
             "dashboard_warning": dashboard_warning,
-            "archive_stale": db.query(models.RunnerProfileArchiveMonth.id).filter_by(
-                user_id=user_id, stale=True,
-            ).first() is not None,
-            "custom_course_mode": custom_course_mode,
-            "plan_builder_enabled": plan_builder_enabled,
-            "plan_builder_available": PLAN_BUILDER_ENABLED,
+            "archive_stale": archive_stale,
             "daily_glucose_summary": daily_glucose_summary,
             "daily_glucose_sparkline": daily_glucose_sparkline,
-            "runner_identity": runner_identity,
-            "plan_payment_test_enabled": _payment_pilot_allowed(user_id),
-            "plan_credits": plan_credits,
-            "has_purchased_plan": has_purchased_plan,
-            "plan_download_count": plan_download_count,
-            "saved_course_plans": saved_course_plans,
-            "resume_course_plan": resume_course_plan,
-            "debug_js": debug_js,
         },
     )
     logger.info(
         "[PERF] dashboard user_id=%s rendered_in=%.3fs activities=%s recent_stream_points=%s",
         user_id,
         time.perf_counter() - dashboard_started_at,
-        len(activities),
+        len(last_activities),
         recent_stream_points_count,
     )
     return response
@@ -12795,13 +12113,11 @@ def ui_user_dashboard(user_id: int, request: Request):
 
 @app.get("/ui/user/{user_id}/course-simulator")
 def ui_user_custom_course_simulator(user_id: int, request: Request):
-    """Entrée dédiée vers le simulateur d'une trace GPX personnelle."""
+    """Ancien favori du simulateur."""
     guard = _guard_user_route(request, user_id)
     if guard:
         return guard
-    if not PLAN_BUILDER_ENABLED:
-        return RedirectResponse(url=f"/ui/user/{user_id}#runner-profile", status_code=303)
-    return RedirectResponse(url=f"/ui/user/{user_id}?mode=custom#simulation", status_code=303)
+    return RedirectResponse(url=f"/ui/user/{user_id}", status_code=303)
 
 
 #-----------------------------------------------------------------------------
@@ -12845,7 +12161,8 @@ def ui_user_activities(user_id: int, request: Request):
             return HTMLResponse(status_code=404, content="Utilisateur introuvable")
 
         activity_query = db.query(Activity).filter(Activity.user_id==user_id)
-        if sport in {"run","hike","ride","walk"}: activity_query=activity_query.filter(sport_column_condition(Activity.sport,sport))
+        if sport in {"run", "hike", "ride", "walk"}:
+            activity_query = activity_query.filter(Activity.sport == sport)
         if days: activity_query=activity_query.filter(Activity.start_date>=dt.datetime.utcnow()-dt.timedelta(days=days))
         if availability=="glucose": activity_query=activity_query.filter(Activity.time_in_range_percent.isnot(None))
         if availability=="missing": activity_query=activity_query.filter(Activity.time_in_range_percent.is_(None))

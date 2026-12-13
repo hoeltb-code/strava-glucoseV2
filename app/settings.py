@@ -73,7 +73,6 @@ class Settings(BaseSettings):
     # === PAIEMENTS STRIPE (désactivés par défaut) ===
     STRIPE_SECRET_KEY: str | None = Field(default=None)
     STRIPE_WEBHOOK_SECRET: str | None = Field(default=None)
-    PLAN_BUILDER_ENABLED: bool = Field(default=True)
     PLAN_PAYMENTS_ENABLED: bool = Field(default=False)
     PLAN_PAYMENT_TEST_USER_ID: int | None = Field(default=None)
     PLAN_ADMIN_EMAIL: str | None = Field(default=None)

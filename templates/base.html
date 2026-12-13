@@ -45,6 +45,7 @@
   <link rel="stylesheet" href="/static/css/data-design.css?v=3">
   {% if not request.url.path.startswith('/ui/gps-3d-studio') %}
   <link rel="stylesheet" href="/static/css/site-refresh.css?v=3">
+  <link rel="stylesheet" href="/static/css/athlete.css?v=1">
   {% endif %}
 </head>
 
@@ -83,23 +84,23 @@
       {% include "_organizer_space_nav.html" %}
       {% elif session_user_id %}
       <nav class="primary-nav" aria-label="Navigation principale">
-        <a class="nav-link home-link {% if current_path == '/ui/user/' ~ session_user_id %}is-active{% endif %}" href="/ui/user/{{ session_user_id }}">
+        <a class="nav-link home-link {% if current_path == '/ui/user/' ~ session_user_id %}is-active{% endif %}"{% if current_path == '/ui/user/' ~ session_user_id %} aria-current="page"{% endif %} href="/ui/user/{{ session_user_id }}">
           {{ nav_icon("home") }}<span class="nav-label">Accueil</span>
         </a>
-        <a class="nav-link {% if '/activities' in current_path or '/activity/' in current_path %}is-active{% endif %}" href="/ui/user/{{ session_user_id }}/activities">
+        <a class="nav-link {% if '/activities' in current_path or '/activity/' in current_path %}is-active{% endif %}"{% if '/activities' in current_path or '/activity/' in current_path %} aria-current="page"{% endif %} href="/ui/user/{{ session_user_id }}/activities">
           {{ nav_icon("activities") }}<span class="nav-label">Activités</span>
         </a>
-        <a class="nav-link {% if current_path.endswith('/profile') and not current_path.endswith('/runner-profile') %}is-active{% endif %}" href="/ui/user/{{ session_user_id }}/profile">
+        <a class="nav-link {% if current_path.endswith('/runner-profile') %}is-active{% endif %}"{% if current_path.endswith('/runner-profile') %} aria-current="page"{% endif %} href="/ui/user/{{ session_user_id }}/runner-profile">
+          {{ nav_icon("data") }}<span class="nav-label">Physiologie</span>
+        </a>
+        <a class="nav-link {% if current_path.startswith('/ui/route-generator') %}is-active{% endif %}"{% if current_path.startswith('/ui/route-generator') %} aria-current="page"{% endif %} href="/ui/route-generator">
+          {{ nav_icon("route") }}<span class="nav-label">Parcours</span>
+        </a>
+        <a class="nav-link {% if current_path.endswith('/profile') and not current_path.endswith('/runner-profile') %}is-active{% endif %}"{% if current_path.endswith('/profile') and not current_path.endswith('/runner-profile') %} aria-current="page"{% endif %} href="/ui/user/{{ session_user_id }}/profile">
           {{ nav_icon("profile") }}<span class="nav-label">Compte</span>
         </a>
-        <a class="nav-link {% if current_path.endswith('/runner-profile') %}is-active{% endif %}" href="/ui/user/{{ session_user_id }}/runner-profile">
-          {{ nav_icon("data") }}<span class="nav-label">Mes données</span>
-        </a>
-        <a class="nav-link {% if current_path.startswith('/ui/route-generator') %}is-active{% endif %}" href="/ui/route-generator">
-          {{ nav_icon("route") }}<span class="nav-label">Route Generator</span>
-        </a>
         {% if session_user_id == 1 or (not current_path.startswith('/ui/gps-3d-studio') and session_user_id == admin_user_id|default(1)) %}
-        <a class="nav-link {% if current_path == '/ui' %}is-active{% endif %}" href="/ui">
+        <a class="nav-link {% if current_path == '/ui' %}is-active{% endif %}"{% if current_path == '/ui' %} aria-current="page"{% endif %} href="/ui">
           {{ nav_icon("admin") }}<span class="nav-label">Admin</span>
         </a>
         {% endif %}
@@ -135,23 +136,23 @@
   {% if session_user_id %}
   <nav class="mobile-bottom-nav" aria-label="Navigation principale mobile">
     <span class="page-visibility page-visibility-mobile">{{ visibility_label }}</span>
-    <a class="{% if current_path == '/ui/user/' ~ session_user_id %}is-active{% endif %}" href="/ui/user/{{ session_user_id }}">
+    <a class="{% if current_path == '/ui/user/' ~ session_user_id %}is-active{% endif %}"{% if current_path == '/ui/user/' ~ session_user_id %} aria-current="page"{% endif %} href="/ui/user/{{ session_user_id }}">
       {{ nav_icon("home") }}<span class="label">Accueil</span>
     </a>
-    <a class="{% if '/activities' in current_path or '/activity/' in current_path %}is-active{% endif %}" href="/ui/user/{{ session_user_id }}/activities">
+    <a class="{% if '/activities' in current_path or '/activity/' in current_path %}is-active{% endif %}"{% if '/activities' in current_path or '/activity/' in current_path %} aria-current="page"{% endif %} href="/ui/user/{{ session_user_id }}/activities">
       {{ nav_icon("activities") }}<span class="label">Sorties</span>
     </a>
-    <a class="{% if current_path.endswith('/profile') and not current_path.endswith('/runner-profile') %}is-active{% endif %}" href="/ui/user/{{ session_user_id }}/profile">
-      {{ nav_icon("profile") }}<span class="label">Compte</span>
+    <a class="{% if current_path.endswith('/runner-profile') %}is-active{% endif %}"{% if current_path.endswith('/runner-profile') %} aria-current="page"{% endif %} href="/ui/user/{{ session_user_id }}/runner-profile">
+      {{ nav_icon("data") }}<span class="label">Physio</span>
     </a>
-    <a class="{% if current_path.endswith('/runner-profile') %}is-active{% endif %}" href="/ui/user/{{ session_user_id }}/runner-profile">
-      {{ nav_icon("data") }}<span class="label">Données</span>
-    </a>
-    <a class="{% if current_path.startswith('/ui/route-generator') %}is-active{% endif %}" href="/ui/route-generator">
+    <a class="{% if current_path.startswith('/ui/route-generator') %}is-active{% endif %}"{% if current_path.startswith('/ui/route-generator') %} aria-current="page"{% endif %} href="/ui/route-generator">
       {{ nav_icon("route") }}<span class="label">Parcours</span>
     </a>
+    <a class="{% if current_path.endswith('/profile') and not current_path.endswith('/runner-profile') %}is-active{% endif %}"{% if current_path.endswith('/profile') and not current_path.endswith('/runner-profile') %} aria-current="page"{% endif %} href="/ui/user/{{ session_user_id }}/profile">
+      {{ nav_icon("profile") }}<span class="label">Compte</span>
+    </a>
     {% if session_user_id == 1 or (not current_path.startswith('/ui/gps-3d-studio') and session_user_id == admin_user_id|default(1)) %}
-    <a class="{% if current_path == '/ui' %}is-active{% endif %}" href="/ui">
+    <a class="{% if current_path == '/ui' %}is-active{% endif %}"{% if current_path == '/ui' %} aria-current="page"{% endif %} href="/ui">
       {{ nav_icon("admin") }}<span class="label">Admin</span>
     </a>
     {% endif %}

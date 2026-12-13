@@ -38,11 +38,11 @@
   {% endif %}
   <section class="seo-section seo-faq"><p class="seo-kicker">Questions fréquentes</p><h2>À retenir</h2>{% for question, answer in guide.faq %}<details><summary>{{ question }}</summary><p>{{ answer }}</p></details>{% endfor %}</section>
   {% if guide.history_cta %}
-  <section class="seo-cta-box"><h2>Construire ton historique d’effort et de nutrition</h2><p>Inscris-toi, synchronise tes activités et conserve des sorties comparables. Le relief, l’allure, le cardio et, si tu utilises un capteur compatible, la glycémie donnent du contexte à tes essais nutritionnels.</p><a class="seo-button" href="{{ cta_url }}">S’inscrire et enrichir mon historique →</a> <a class="seo-button" href="/suivi-glycemie-sport">Découvrir le suivi glycémique →</a></section>
+  <section class="seo-cta-box"><h2>Analyser mes sorties</h2><p>Observe tes allures en fonction de la pente et suis ton endurance au fil des semaines.</p><a class="seo-button" href="{{ cta_url }}">Accéder à mon espace →</a> <a class="seo-button" href="/suivi-glycemie-sport">Découvrir le suivi glycémique →</a></section>
   {% elif guide.medical_notice %}
   <section class="seo-cta-box"><h2>Voir concrètement le suivi glycémique</h2><p>Découvre comment le profil du parcours, le cardio, les zones, l’allure et la VAM peuvent être rapprochés des mesures de glycémie.</p><a class="seo-button" href="/suivi-glycemie-sport">Voir les graphiques et capteurs compatibles →</a></section>
   {% else %}
-  <section class="seo-cta-box"><h2>Construire une projection adaptée à ton profil</h2><p>Utilise tes propres allures par pente et les étapes du parcours pour créer un plan de course personnalisable.</p><a class="seo-button" href="{{ cta_url }}">Créer mon plan de course →</a></section>
+  <section class="seo-cta-box"><h2>Analyser mes sorties</h2><p>Observe tes allures en fonction de la pente et suis ton endurance au fil des semaines.</p><a class="seo-button" href="{{ cta_url }}">Accéder à mon espace →</a></section>
   {% endif %}
 </main>
 {% endblock %}

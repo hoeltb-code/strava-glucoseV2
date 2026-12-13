@@ -1,29 +1,14 @@
 # Running Data Plan
 
-## Plan de course
+## Espace sportif
 
-L’onglet **Plan** avance écran par écran : choisir, découvrir, estimer, lire.
-Le choix entre course officielle et import GPX se fait au même endroit. Le
-profil et les points de passage se consultent avant le chrono. Le fond de
-carte OpenFreeMap est réservé aux courses officielles : les traces importées
-ne déclenchent pas de requêtes de tuiles.
+L’accueil affiche les cinq dernières activités et la glycémie du jour si elle est disponible.
+La fiche activité donne accès aux zones cardiaques, au relief et aux analyses détaillées.
+La page Physiologie distingue les données de la période choisie du bilan sur 28 jours.
 
-Le chrono est proposé à partir des références personnelles ou collectives ;
-les pauses laissées vides ne sont pas incluses. Une interpolation limitée
-entre des pentes documentées peut compléter de petites lacunes. La courbe
-générique sert uniquement à répartir un objectif saisi sur un relief couvert :
-ce n’est ni une estimation personnelle ni un modèle validé sur des courses.
-Sans référence, sans altitude ou sans objectif, la fiche **sans chrono**
-reste disponible avec les étapes, les pauses renseignées et les barrières
-publiées. Elle ne débloque ni le roadbook chronométré ni ses exports.
-Les étapes visitées sont accessibles depuis la progression ; le brouillon
-enregistre aussi l’écran courant.
-
-Le résumé du plan est visible avant achat ; les passages détaillés et le
-roadbook conservent leurs droits d’accès. Les nouvelles cartes de tronçon
-indiquent les passages en temps écoulé et reprennent les barrières officielles
-sans supposer si elles s’appliquent à l’arrivée ou au départ du ravito.
-Le modèle d’intensité adapté à la durée est hors de ce lot.
+Le simulateur de plan de course et les nouvelles ventes sont fermés. Les archives,
+crédits et traitements des paiements antérieurs sont conservés. Les anciens liens
+du simulateur reviennent à l’accueil. Le générateur de parcours libres reste indépendant.
 
 ## Comptes 3D Studio Organizer
 

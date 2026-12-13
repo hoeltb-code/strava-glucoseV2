@@ -223,7 +223,7 @@ class DataPagesTests(unittest.TestCase):
                 db.commit()
 
     def test_read_only_pages_render_with_data(self):
-        for url,text in [('/ui/user/10','Dernières activités'),('/ui/user/10/activities','Dernières activités'),('/ui/user/10/runner-profile?tab=pace','Ton profil de course'),('/ui/user/10/activity/100','Détail de la sortie'),('/ui/user/10/activity/100?tab=glycemia','glucose-distribution')]:
+        for url,text in [('/ui/user/10','Dernières activités'),('/ui/user/10/activities','Dernières activités'),('/ui/user/10/runner-profile?tab=pace','Ma physiologie'),('/ui/user/10/activity/100','Intensité de la sortie'),('/ui/user/10/activity/100?tab=glycemia','glucose-distribution')]:
             with self.subTest(url=url):
                 self.statements.clear();r=self.client.get(url)
                 self.assertEqual(r.status_code,200,r.text[:1000]);self.assertIn(text,r.text)
@@ -289,6 +289,7 @@ class DataPagesTests(unittest.TestCase):
             self.assertNotIn("43:20", recent)
             self.assertIn("40:00", historical)
             self.assertIn("Sortie archivée", result.text)
+            self.assertIn("Dérive cardiaque par sortie", result.text)
             self.assertNotIn('/activity/900003', result.text)
         finally:
             with self.factory() as db:
@@ -304,8 +305,8 @@ class DataPagesTests(unittest.TestCase):
         def labels(css_class):
             nav = re.search(r'<nav class="' + css_class + r'".*?</nav>', activity, re.S).group()
             return [unescape(re.sub(r'<[^>]+>', '', link)).strip() for link in re.findall(r'<a .*?</a>', nav, re.S)]
-        self.assertEqual(labels('primary-nav'), ['Accueil', 'Activités', 'Compte', 'Mes données'])
-        self.assertEqual(labels('mobile-bottom-nav'), ['Accueil', 'Sorties', 'Compte', 'Données'])
+        self.assertEqual(labels('primary-nav'), ['Accueil', 'Activités', 'Physiologie', 'Parcours', 'Compte'])
+        self.assertEqual(labels('mobile-bottom-nav'), ['Accueil', 'Sorties', 'Physio', 'Parcours', 'Compte'])
         self.assertNotIn('data-advanced', activity)
         self.assertNotIn('class="activity-tab-link', activity)
         sections = ['overview', 'climbs', 'vam', 'cardio', 'glycemia', 'splits', 'segments', 'cards']
@@ -327,9 +328,19 @@ class DataPagesTests(unittest.TestCase):
         self.assertNotIn('/10/energy', plan)
         self.assertEqual(self.client.get('/ui/user/10/energy').status_code, 404)
         self.assertEqual(self.client.get('/ui/user/10/course-simulator').status_code, 200)
-        self.assertIn('/ui/user/10?view=plan', plan)
-        self.assertEqual(self.client.post('/ui/user/10/course-plans', json={'course_name':'Mon trail'}).status_code, 200)
+        self.assertNotIn('/ui/user/10?view=plan', plan)
+        self.assertEqual(self.client.post('/ui/user/10/course-plans', json={'course_name':'Mon trail'}).status_code, 404)
         self.assertEqual(self.client.post('/ui/user/10/course-plan/checkout', json={}).status_code, 404)
+
+    def test_simplified_dashboard_and_filters(self):
+        with patch.object(main, '_build_anonymized_pace_benchmarks') as benchmarks:
+            page = self.client.get('/ui/user/10?mode=custom')
+            self.assertIn('Analyser ma dernière sortie', page.text)
+            self.assertNotIn('home-projection-form', page.text)
+            benchmarks.assert_not_called()
+        self.assertEqual(self.client.get('/ui/train-rando').status_code, 404)
+        self.assertIn('Les crêtes', self.client.get('/ui/user/10/activities?sport=run').text)
+        self.assertNotIn('Les crêtes', self.client.get('/ui/user/10/activities?sport=hike').text)
 
     def test_activity_elevation_windows(self):
         from types import SimpleNamespace
@@ -604,7 +615,7 @@ class DataPagesTests(unittest.TestCase):
         with self.factory() as db:self.assertFalse(db.query(UserSettings).filter_by(user_id=10).one().desc_include_energy)
 
     def test_runner_profile_and_strava_settings_render(self):
-        for url,text in [('/ui/user/10?view=plan','home-target-pacing-curve'),('/ui/user/10/profile','desc_include_energy')]:
+        for url,text in [('/ui/user/10?view=plan','Dernières activités'),('/ui/user/10/profile','desc_include_energy')]:
             r=self.client.get(url);self.assertEqual(r.status_code,200,r.text[:1000]);self.assertIn(text,r.text)
 
     def test_account_sections_save_only_their_own_fields(self):
@@ -730,6 +741,7 @@ class DataPagesTests(unittest.TestCase):
                 db.get(User,10).runner_comparison_consent_at = None
                 db.commit()
 
+    @patch.object(main, 'PLAN_BUILDER_ENABLED', True)
     def test_plan_draft_roundtrip_and_ownership(self):
         response = self.client.post('/ui/user/10/course-plans', json={
             'course_name':'Trail test', 'settings':{'plan_basis':'target', 'target_hours':5},
@@ -741,6 +753,7 @@ class DataPagesTests(unittest.TestCase):
         self.assertEqual(self.client.get('/ui/user/20/course-plans/' + plan['id']).status_code, 404)
         self.assertEqual(self.client.post('/ui/user/20/course-plans', json={'plan_id':plan['id']}).status_code, 404)
 
+    @patch.object(main, 'PLAN_BUILDER_ENABLED', True)
     def test_closed_sales_never_deliver_a_free_plan(self):
         with patch.object(main, '_send_course_plan_email') as send:
             self.statements.clear()

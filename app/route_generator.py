@@ -13,7 +13,6 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.geography import haversine_m, smooth_altitudes_by_distance
-from app.train_rando import FeedError, stations_by_codes
 
 URLS = {
     "route": "https://data.geopf.fr/navigation/itineraire",
@@ -51,8 +50,7 @@ class Point(BaseModel):
     lat: float = Field(ge=-85, le=85)
     lon: float = Field(ge=-180, le=180)
     name: str = Field(default="Point sur la carte", max_length=160)
-    kind: Literal["manual", "station", "poi"] = "manual"
-    codes: list[str] = Field(default_factory=list, max_length=10)
+    kind: Literal["manual", "poi"] = "manual"
 
 
 class SearchPoint(Point):
@@ -61,7 +59,7 @@ class SearchPoint(Point):
 
 class Configuration(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    mode: Literal["loop", "crossing", "stations"] = "loop"
+    mode: Literal["loop", "crossing"] = "loop"
     activity: Literal["hike", "trail"] = "hike"
     start: Point
     end: Point | None = None
@@ -114,8 +112,6 @@ class Configuration(BaseModel):
             raise ValueError("Le retour simple ne peut pas générer une boucle. Choisissez une distance.")
         if self.departure_time and self.departure_time.tzinfo is None:
             raise ValueError("L’heure de départ doit inclure un fuseau horaire.")
-        if self.mode == "stations" and any(p.kind != "station" or not p.codes for p in (self.start, self.end) if p):
-            raise ValueError("Sélectionnez deux gares voyageurs dans le référentiel.")
         if self.mode != "loop" and self.end and point_distance(self.start, self.end) < 10:
             raise ValueError("Départ et arrivée identiques : choisissez le mode boucle.")
         if sum(point_distance(a, b) for a, b in zip(self.mandatory(), self.mandatory()[1:])) > self.distance_max * 1000:
@@ -602,14 +598,6 @@ async def generate(config, *, budget=20, interval=1, similarity=.85, tolerance=2
     rejected = Counter()
     results = []
     yield {"type": "progress", "phase": "Analyse des contraintes", **progress}
-    if config.mode == "stations":
-        for point in (config.start, config.end):
-            try:
-                records = await stations_by_codes(point.codes)
-            except FeedError as exc:
-                raise RouteError(str(exc)) from exc
-            if not any(set(point.codes) & set(s["codes"]) and haversine_m(point.lat, point.lon, s["lat"], s["lon"]) < 100 for s in records):
-                raise RouteError("Gare voyageur non confirmée : sélectionnez-la dans les suggestions SNCF.")
     yield {"type": "progress", "phase": "Recherche des points d’intérêt", **progress}
     warnings = [SAFETY]
     if config.prefer_marked:

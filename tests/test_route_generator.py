@@ -31,43 +31,11 @@ def payload():
 
 
 class RouteGeneratorTests(unittest.TestCase):
-    def test_station_confirmation_uses_uic_not_display_name(self):
-        async def check():
-            start = {"lat": 45.803471, "lon": 5.84691, "name": "Chindrieux",
-                     "kind": "station", "codes": ["87741116"]}
-            end = {"lat": 45.688161, "lon": 5.909371, "name": "Aix-les-Bains le Revard",
-                   "kind": "station", "codes": ["87741132"]}
-            config = configuration(mode="stations", start=start, end=end, distance_max=100)
-            records = [[start], [{**end, "name": "Aix-les-Bains-Le-Revard"}]]
-            with patch.object(routes, "stations_by_codes", new=AsyncMock(side_effect=records)) as lookup:
-                generator = routes.generate(config)
-                try:
-                    await anext(generator)
-                    event = await anext(generator)
-                    self.assertEqual(event["phase"], "Recherche des points d’intérêt")
-                    self.assertEqual([call.args[0] for call in lookup.await_args_list],
-                                     [["87741116"], ["87741132"]])
-                finally:
-                    await generator.aclose()
-        asyncio.run(check())
-
-    def test_station_confirmation_still_rejects_wrong_uic_or_position(self):
-        async def check():
-            start = {"lat": 45.9, "lon": 6.12, "name": "A",
-                     "kind": "station", "codes": ["87741116"]}
-            end = {**start, "lon": 6.14, "codes": ["87741132"]}
-            config = configuration(mode="stations", start=start, end=end)
-            for record in ({**start, "codes": ["87741132"]}, {**start, "lat": 45.902}):
-                with self.subTest(record=record), \
-                     patch.object(routes, "stations_by_codes", new=AsyncMock(return_value=[record])):
-                    generator = routes.generate(config)
-                    try:
-                        await anext(generator)
-                        with self.assertRaisesRegex(routes.RouteError, "Gare voyageur non confirmée"):
-                            await anext(generator)
-                    finally:
-                        await generator.aclose()
-        asyncio.run(check())
+    def test_only_free_routes_are_supported(self):
+        for mode in ("crossing", "loop"):
+            self.assertEqual(configuration(mode=mode, end=None if mode == "loop" else {"lat": 45.9, "lon": 6.14, "name": "B"}).mode, mode)
+        with self.assertRaises(ValidationError):
+            configuration(mode="stations")
 
     def test_impossible_mandatory_points_and_invalid_bounds(self):
         for changes in ({"distance_km": 1, "distance_max": 1}, {"distance_min": 3},

@@ -1297,7 +1297,7 @@ from app.cgm_service import (
     test_libre_credentials_guarded,
 )
 from app.indicators.slope_cadence import build_slope_cadence_data
-from app.routers import auth_strava, auth_dexcom, webhooks, train_rando as train_rando_router
+from app.routers import auth_strava, auth_dexcom, webhooks
 from app.routers import organizer_accounts, route_generator as route_generator_router
 
 from statistics import mean
@@ -2623,9 +2623,9 @@ async def enforce_same_origin_for_browser_mutations(request: Request, call_next)
 
 
 @app.middleware("http")
-async def no_store_train_rando(request: Request, call_next):
+async def no_store_route_generator(request: Request, call_next):
     response = await call_next(request)
-    if request.url.path.startswith(("/ui/train-rando", "/ui/route-generator")):
+    if request.url.path.startswith("/ui/route-generator"):
         response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -2674,7 +2674,6 @@ app.include_router(auth.router)            # /auth/* (signup/login)
 app.include_router(auth_strava.router)     # /auth/strava/* (oauth strava)
 app.include_router(auth_dexcom.router)     # /auth/dexcom/* (oauth dexcom)
 app.include_router(webhooks.router)        # /webhooks/strava
-app.include_router(train_rando_router.router)
 app.include_router(route_generator_router.router)
 
 
@@ -6628,14 +6627,6 @@ def course_3d_demo(request: Request, course_id: str | None = Query(default=None)
             "maptiler_api_key": settings.MAPTILER_API_KEY or "",
         },
     )
-
-
-@app.get("/ui/train-rando", response_class=HTMLResponse)
-def train_rando_page(request: Request):
-    guard = _guard_user_route(request)
-    if guard:
-        return guard
-    return templates.TemplateResponse("train_rando.html", {"request": request})
 
 
 @app.get("/ui/route-generator", response_class=HTMLResponse)

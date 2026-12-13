@@ -86,84 +86,14 @@ anciennes versions après déploiement. Les modules cartographiques partagés
 avec d’autres pages restent publics. Le quota mensuel par compte et le
 paiement Organizer ne sont pas implémentés.
 
-## Train & Rando
-
-La page connectée `/ui/train-rando` recherche les gares dans le référentiel
-[SNCF Gares de voyageurs](https://ressources.data.sncf.com/explore/dataset/gares-de-voyageurs/)
-et filtre côté serveur les flux SIRI temps réel de
-[transport.data.gouv.fr](https://transport.data.gouv.fr/datasets/horaires-sncf).
-Ils couvrent généralement les trains circulant dans les 60 prochaines minutes,
-sans garantir l'exhaustivité. Les trajets affichés sont directs et vérifiés
-dans les arrêts du même train ; les horaires futurs, correspondances et derniers
-trains de la journée ne sont pas calculés. Les catégories sont indicatives.
-Les alertes sont rapprochées par numéro de train et période de validité.
-
-Aucun horaire ni historique n'est stocké par cette fonctionnalité. Les demandes
-et réponses ne sont pas mises en cache ; les coordonnées sont transmises à
-l'API des gares uniquement après accord de géolocalisation. L'import GPX et
-l'exploration cartographique restent à venir. L'onglet Rando & Train mène au
-générateur de parcours pédestres décrit ci-dessous.
-
 ## Route Generator
 
 La page connectée `/ui/route-generator` génère des parcours pédestres réels :
-boucles, traversées et marche de gare à gare.
-Recherche de lieux et de gares, coordonnées, géolocalisation volontaire,
+boucles et traversées pour la randonnée et le trail.
+Recherche de lieux, coordonnées, géolocalisation volontaire,
 passages imposés, variantes comparables, carte, profil altimétrique et exports
 GPX 1.1 / GeoJSON sont disponibles. Les points peuvent être déplacés, inversés,
 annulés et recalculés ; toute modification invalide l'export jusqu'au recalcul.
-
-Le parcours guidé par défaut propose une question à la fois :
-gare d'origine, date et heure de départ en France, durée maximale du trajet en train (plusieurs choix rapides),
-train direct ou une correspondance, gare atteignable, type de randonnée,
-distance souhaitée, D+ approximatif et récapitulatif. Le train va de la gare
-d'origine à la gare choisie ; la marche revient à la gare d'origine ou forme
-une boucle depuis la gare atteinte. Une seule des neuf questions est ouverte.
-Le choix « chemin de retour », disponible uniquement pour le retour à pied,
-ignore les objectifs distance/D+ et calcule un seul itinéraire piéton court.
-Les autres objectifs sont des préférences, sans bornes min/max à saisir ;
-les limites techniques du moteur restent applicables (100 km de parcours,
-10 000 m de dénivelé). Le D+ peut être laissé sans préférence.
-
-La recherche de la gare d'origine démarre après deux lettres et peut aussi
-être lancée avec Entrée ou « Rechercher ». Les propositions et les erreurs
-apparaissent près du champ ; choisissez une gare proposée pour continuer.
-
-Le guide utilise les [horaires prévisionnels SNCF GTFS](https://www.data.gouv.fr/datasets/horaires-sncf),
-sans clé API : demain et les autres dates sont possibles selon le calendrier
-publié. Les départs sont recherchés sur la date choisie, dans les deux heures
-suivant l'heure demandée. Les calendriers hebdomadaires, exceptions et heures
-GTFS après minuit sont pris en compte ; les durées incluent la correspondance.
-Les cars de substitution et les arrêts sans embarquement/débarquement libre
-ne sont pas proposés. Une correspondance nécessite la même gare UIC et
-5 à 60 minutes d'attente ; elle n'est pas garantie sur le terrain. La recherche
-des gares est limitée à 20 gares et aux 100 premiers points de correspondance.
-Les coordonnées des destinations proviennent du GTFS SNCF.
-
-Le référentiel GTFS public est conservé en mémoire au maximum une heure,
-jamais les recherches ou parcours des utilisateurs. Une date non couverte,
-une recherche vide ou une source indisponible est signalée explicitement :
-aucun repli sur les trains du jour. Ces horaires sont prévisionnels, pas des
-retards ni une confirmation de circulation ; vérifier les billets, travaux
-et perturbations avant de partir. L'onglet Temps réel de Train & Rando garde
-son flux SIRI et son horizon des prochaines minutes.
-
-La carte reste épinglée pendant la consultation des questions et des variantes,
-sur mobile comme sur ordinateur. Les variantes sont repliées sous la carte :
-une seule s'ouvre à la fois, avec son profil et ses exports. Le bouton
-« Parcours libre » conserve l'accès aux réglages détaillés et aux autres modes.
-
-Sous les variantes, un résumé affiche les trains de toute la date choisie
-entre la gare d'origine et la gare atteinte, selon les critères ferroviaires.
-Il n'est pas limité à la fenêtre de deux heures utilisée pour découvrir les
-gares. Chaque ligne présente le départ du train, le début de randonnée à
-l'arrivée du train et sa fin estimée à partir de la durée du parcours sélectionné,
-pauses comprises. La sélection d'une autre variante met ces estimations à jour ;
-toute modification non recalculée masque le résumé. Les passages à minuit et
-changements d'heure sont calculés en temps écoulé ; l'affichage reste en heure
-de France. Les horaires passés sont signalés sans prétendre que le train est
-parti. Aucune marge de préparation ni train de retour n'est calculé, y compris
-pour la boucle.
 
 Sources sans clé :
 - IGN Géoplateforme : géocodage, itinéraires `bdtopo-pgr` / `pedestrian` /
@@ -175,9 +105,6 @@ Sources sans clé :
   imposés automatiquement comme passages. Une recherche atteignant le plafond
   de 200 éléments n'est pas utilisée : elle est signalée comme incomplète et
   les composantes POI du score restent inconnues.
-- Référentiel SNCF Gares de voyageurs pour les extrémités du mode gare à gare :
-  confirmation par code UIC et position, sans dépendre du libellé du GTFS.
-  Horaires GTFS pour le parcours guidé et flux SIRI pour le temps réel.
 - OpenFreeMap / MapLibre pour l'affichage.
 
 Les cibles de distance et D+ sont des préférences ; les bornes min/max du mode

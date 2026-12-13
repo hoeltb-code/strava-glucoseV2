@@ -9,7 +9,6 @@ from pydantic import BaseModel, Field
 
 from app import route_generator as engine
 from app.settings import settings
-from app.train_rando import FeedError, search_stations
 
 router = APIRouter(prefix="/ui/route-generator/api")
 
@@ -21,18 +20,14 @@ def authenticated(request: Request):
 
 class PlaceQuery(BaseModel):
     q: str = Field(min_length=2, max_length=80)
-    kind: Literal["place", "station"] = "place"
+    kind: Literal["place"] = "place"
 
 
 @router.post("/places", dependencies=[Depends(authenticated)])
 async def places(query: PlaceQuery):
     try:
-        if query.kind == "station":
-            stations = await search_stations(query=query.q.strip())
-            points = [{**s, "lon": s["lon"], "kind": "station"} for s in stations]
-        else:
-            points = await engine.geocode(query.q.strip())
-    except (engine.RouteError, FeedError) as exc:
+        points = await engine.geocode(query.q.strip())
+    except engine.RouteError as exc:
         return JSONResponse({"detail": str(exc)}, status_code=503, headers={"Cache-Control": "no-store"})
     return JSONResponse({"points": points}, headers={"Cache-Control": "no-store"})
 

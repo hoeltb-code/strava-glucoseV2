@@ -979,9 +979,8 @@ function applyRoutes({openNextStep = true} = {}) {
     $('organizer-import-step').append($('organizer-import-controls'));
     landing.hidden = true;
     const showcase = $('organizer-showcase');
-    const demo = $('organizer-demo-video');
     if (showcase) showcase.hidden = true;
-    if (demo) demo.src = 'about:blank';
+    document.querySelectorAll('.organizer-video-player').forEach(player => player.remove());
     document.querySelector('.gps-organizer').classList.remove('is-landing');
   }
   applyTriathlonCameraDefaults();
@@ -1728,12 +1727,6 @@ export {fitOrganizerTitle, PREVIEW_SHORT_SIDE_PX, renderProgress, state, validDu
 
 if ($('organizer-landing')) {
   $('organizer-landing-import').append($('organizer-import-controls'));
-  const demo = $('organizer-demo-video');
-  if (demo?.dataset.src) {
-    demo.src = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-      ? demo.dataset.src.replace('autoplay=1', 'autoplay=0')
-      : demo.dataset.src;
-  }
 }
 buildTriathlonControls();
 setSport('');

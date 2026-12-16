@@ -3,7 +3,7 @@
 {% block extra_head %}
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@300;700&family=Russo+One&display=swap">
-<link rel="stylesheet" href="/static/css/gps-3d-studio.css?v=101">
+<link rel="stylesheet" href="/static/css/gps-3d-studio.css?v=102">
 <link rel="stylesheet" href="/static/css/gps-3d-design.css?v=5">
 <link rel="stylesheet" href="/static/css/gps-3d-checkpoints.css?v=12">
 <link rel="stylesheet" href="/static/css/gps-3d-studio-layout.css?v=9">
@@ -244,20 +244,31 @@
         </div>
             </div>
           </details>
+          <details class="studio-subcard" data-card="hud-labels">
+            <summary><span>Taille des POI et des bornes km</span><span class="studio-card-chevron" aria-hidden="true"></span></summary>
+            <div class="studio-subcard-body">
+              <label>Texte des POI <span class="range-field"><input id="hud-poi-scale" type="range" min="50" max="250" step="5" value="100"><output>100 %</output></span></label>
+              <label>Bornes kilométriques <span class="range-field"><input id="hud-km-scale" type="range" min="50" max="250" step="5" value="100"><output>100 %</output></span></label>
+              <p class="panel-hint">100 % conserve les tailles d’origine. Pour ajuster un seul POI ou une seule borne, sélectionnez-le sur la timeline.</p>
+            </div>
+          </details>
           <details class="studio-subcard" data-card="hud-profile">
             <summary><span>Profil altimétrique</span><button type="button" class="studio-switch" data-switch-for="elevation-profile-enabled" role="switch" aria-checked="false" aria-label="Activer : Profil altimétrique"><i></i></button><span class="studio-card-chevron" aria-hidden="true"></span></summary>
             <div class="studio-subcard-body">
         <div id="elevation-profile-settings" class="comparison-route-settings elevation-profile-settings" hidden>
           <label class="option-toggle"><input id="elevation-profile-enabled" type="checkbox"><span>Afficher le HUD altimétrique</span></label>
           <div id="elevation-profile-controls" hidden>
-            <label class="option-toggle"><input id="elevation-profile-counters-only" type="checkbox"><span>Distance et D+ uniquement</span></label>
+            <label class="option-toggle"><input id="elevation-profile-show-chart" type="checkbox" checked><span>Graphique du profil</span></label>
+            <label class="option-toggle"><input id="elevation-profile-show-distance" type="checkbox" checked><span>Distance (km)</span></label>
+            <label class="option-toggle"><input id="elevation-profile-show-gain" type="checkbox" checked><span>Dénivelé positif (D+)</span></label>
+            <label class="option-toggle"><input id="elevation-profile-show-altitude" type="checkbox" checked><span>Altitude instantanée (m)</span></label>
             <label>Position horizontale <span class="range-field"><input id="elevation-profile-x" type="range" min="5" max="95" value="50"><output>50 %</output></span></label>
             <label>Position verticale <span class="range-field"><input id="elevation-profile-y" type="range" min="5" max="95" value="71"><output>71 %</output></span></label>
             <label>Largeur <span class="range-field"><input id="elevation-profile-width" type="range" min="25" max="95" value="65"><output>65 %</output></span></label>
             <label>Hauteur <span class="range-field"><input id="elevation-profile-height" type="range" min="8" max="50" value="15"><output>15 %</output></span></label>
             <label>Transparence du fond <span class="range-field"><input id="elevation-profile-transparency" type="range" min="0" max="100" value="25"><output>25 %</output></span></label>
             <label>Taille de la police <span class="range-field"><input id="elevation-profile-font-size" type="range" min="50" max="200" value="100"><output>100 %</output></span></label>
-            <p class="panel-hint">La partie colorée suit l’avancement réel de la trace. La distance et le D+ sont cumulés.</p>
+            <p class="panel-hint">Décochez le graphique pour ne garder que les chiffres de votre choix. L’altitude suit la position sur la trace ; la distance et le D+ sont cumulés.</p>
           </div>
         </div>
             </div>
@@ -369,7 +380,11 @@
         </div>
 
         <div id="elevation-profile-hud" class="elevation-profile-hud" hidden aria-live="off">
-          <header><div><strong><span id="elevation-profile-distance">0,0</span><small> KM</small></strong><em>DISTANCE</em></div><div><strong>+<span id="elevation-profile-gain">0</span><small> M</small></strong><em>DÉNIVELÉ</em></div></header>
+          <header id="elevation-profile-counters">
+            <div id="elevation-profile-distance-counter"><strong><span id="elevation-profile-distance">0,0</span><small> KM</small></strong><em>DISTANCE</em></div>
+            <div id="elevation-profile-altitude-counter"><strong><span id="elevation-profile-altitude">—</span><small> M</small></strong><em>ALTITUDE</em></div>
+            <div id="elevation-profile-gain-counter"><strong>+<span id="elevation-profile-gain">0</span><small> M</small></strong><em>DÉNIVELÉ</em></div>
+          </header>
           <div id="elevation-profile-chart" class="elevation-profile-chart">
             <div class="elevation-profile-plot">
               <svg viewBox="0 0 1000 300" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="elevation-profile-gradient" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="var(--profile-color)" stop-opacity=".8"/><stop offset="1" stop-color="var(--profile-color)" stop-opacity=".16"/></linearGradient><clipPath id="elevation-profile-clip"><rect id="elevation-profile-progress" x="0" y="0" width="0" height="300"/></clipPath></defs><g class="elevation-profile-grid"><path d="M0 100H1000M0 200H1000M250 0V300M500 0V300M750 0V300"/></g><path id="elevation-profile-area" class="elevation-profile-area"/><path id="elevation-profile-area-progress" class="elevation-profile-area-progress" clip-path="url(#elevation-profile-clip)"/><path id="elevation-profile-line" class="elevation-profile-line"/><path id="elevation-profile-line-progress" class="elevation-profile-line-progress" clip-path="url(#elevation-profile-clip)"/><line id="elevation-profile-cursor" class="elevation-profile-cursor" y1="0" y2="300"/><circle id="elevation-profile-dot" class="elevation-profile-dot" r="8"/></svg>
@@ -407,7 +422,7 @@
           <p id="city-poi-timing-hint" class="panel-hint" hidden>La caméra vise ce POI pendant l’arrêt, puis se déplace vers le suivant.</p>
           <label>Couleur <span class="color-field"><input id="poi-color" type="color" value="#F9D423"><output>AUTO</output></span></label><button id="poi-color-reset" type="button" class="poi-color-reset">Utiliser la couleur automatique</button>
           <label>Hauteur <span class="range-field"><input id="poi-elevation" type="range" min="0" max="3000" step="1" value="0"><output>0 m</output></span></label>
-          <label>Taille du texte <span class="range-field"><input id="poi-text-size" type="range" min="5" max="1600" step="1" value="15"><output>15 px</output></span></label>
+          <label>Taille de base du texte <span class="range-field"><input id="poi-text-size" type="range" min="5" max="120" step="1" value="15"><output>15 px</output></span></label>
           <label>Nombre de lignes<select id="poi-line-count"><option value="1">1 ligne</option><option value="2">2 lignes</option><option value="3">3 lignes</option></select></label>
           <button id="delete-poi" type="button" class="danger">Supprimer ce POI</button>
         </div>
@@ -425,6 +440,10 @@
       <section id="inspector-info" class="inspector-section" data-inspector="info" hidden>
         <p id="inspector-info-meta" class="inspector-meta"></p>
         <p id="inspector-info-text" class="inspector-text"></p>
+        <div id="inspector-km-size" hidden>
+          <label>Taille de cette borne <span class="range-field"><input id="km-item-scale" type="range" min="50" max="250" step="5" value="100"><output>100 %</output></span></label>
+          <p class="panel-hint">100 % reprend la taille définie dans Habillage &amp; HUD.</p>
+        </div>
         <button id="inspector-info-seek" type="button">Aller à ce moment</button>
         <button id="inspector-info-open" type="button" class="inspector-open">Ouvrir les réglages</button>
       </section>
@@ -482,5 +501,5 @@
 </main>
 {% endblock %}
 {% block extra_js %}
-  <script type="module" src="/static/js/gps-3d-studio.js?v=312"></script>
+  <script type="module" src="/static/js/gps-3d-studio.js?v=314"></script>
 {% endblock %}

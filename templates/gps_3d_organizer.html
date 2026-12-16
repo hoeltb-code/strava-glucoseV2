@@ -3,12 +3,19 @@
 {% block extra_head %}
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Russo+One&display=swap">
-<link rel="stylesheet" href="/static/css/gps-3d-organizer.css?v=69">
+<link rel="stylesheet" href="/static/css/gps-3d-organizer.css?v=70">
 {% if google_maps_api_key %}
 <script async src="https://maps.googleapis.com/maps/api/js?loading=async&key={{ google_maps_api_key|urlencode }}&v=beta&libraries=maps3d"></script>
 {% endif %}
 {% endblock %}
 {% block content %}
+{% macro video_button(title, post='', number='') %}
+  <button class="organizer-video-button" type="button" data-post="{{ post }}"
+          aria-label="Lire sur {{ 'Instagram' if post else 'YouTube' }} : {{ title }}">
+    <img src="/static/images/organizer-technician-globe.webp" alt="" width="384" height="384" loading="lazy">
+    <span>{{ 'Exemple 0' ~ number if post else 'IRONMAN de Nice' }}</span>
+  </button>
+{% endmacro %}
 {% set organizer_special = organizer_admin or organizer_render_job_id %}
 <main class="gps-organizer{% if organizer_render_job_id %} is-recording{% endif %}{% if organizer_admin %} is-admin{% endif %}{% if not organizer_special %} is-landing{% endif %}" data-api-key="{{ google_maps_api_key|e }}" data-render-job="{{ organizer_render_job_id|default('', true)|e }}">
   {% if organizer_preview_only %}
@@ -72,7 +79,7 @@
       </div>
       <figure class="organizer-landing-demo">
         <div class="organizer-landing-video">
-          <iframe id="organizer-demo-video" {% if organizer_can_render %}data-src{% else %}src{% endif %}="https://www.youtube-nocookie.com/embed/5uH6hxPv7_M?autoplay=1&amp;mute=1&amp;playsinline=1&amp;loop=1&amp;playlist=5uH6hxPv7_M&amp;rel=0" title="Exemple de parcours 3D : IRONMAN de Nice" allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+          {{ video_button('Exemple de parcours 3D : IRONMAN de Nice') }}
         </div>
         <figcaption>Un exemple de parcours en 3D · <a href="https://www.youtube.com/watch?v=5uH6hxPv7_M" target="_blank" rel="noopener">Voir sur YouTube ↗</a></figcaption>
         <div class="organizer-demo-formats">
@@ -519,11 +526,20 @@
   <section id="organizer-showcase" class="organizer-showcase" aria-label="Exemples de vidéos">
     <p class="organizer-tags-title">Quelques exemples</p>
     <div class="organizer-examples">
-      <figure class="organizer-example"><div class="organizer-example-crop"><iframe src="https://www.instagram.com/p/DgLLuyWBcQE/embed/" title="Exemple de vidéo parcours 3D 1" loading="lazy" allowtransparency="true" scrolling="no"></iframe></div><a href="https://www.instagram.com/p/DgLLuyWBcQE/" target="_blank" rel="noopener">Voir sur Instagram ↗</a></figure>
-      <figure class="organizer-example"><div class="organizer-example-crop"><iframe src="https://www.instagram.com/p/Df6Y1LyAza5/embed/" title="Exemple de vidéo parcours 3D 2" loading="lazy" allowtransparency="true" scrolling="no"></iframe></div><a href="https://www.instagram.com/p/Df6Y1LyAza5/" target="_blank" rel="noopener">Voir sur Instagram ↗</a></figure>
-      <figure class="organizer-example"><div class="organizer-example-crop"><iframe src="https://www.instagram.com/p/DfxNq-YgSzw/embed/" title="Exemple de vidéo parcours 3D 3" loading="lazy" allowtransparency="true" scrolling="no"></iframe></div><a href="https://www.instagram.com/p/DfxNq-YgSzw/" target="_blank" rel="noopener">Voir sur Instagram ↗</a></figure>
-      <figure class="organizer-example"><div class="organizer-example-crop"><iframe src="https://www.instagram.com/p/DgF3fW4N1qj/embed/" title="Exemple de vidéo parcours 3D 4" loading="lazy" allowtransparency="true" scrolling="no"></iframe></div><a href="https://www.instagram.com/p/DgF3fW4N1qj/" target="_blank" rel="noopener">Voir sur Instagram ↗</a></figure>
-      <figure class="organizer-example organizer-example-wide"><div class="organizer-example-yt"><iframe src="https://www.youtube-nocookie.com/embed/5uH6hxPv7_M?rel=0" title="IRONMAN de Nice : un parcours hors norme entre mer et montagne" loading="lazy" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe></div><a href="https://www.youtube.com/watch?v=5uH6hxPv7_M" target="_blank" rel="noopener">Voir sur YouTube ↗</a></figure>
+      {% for post in ['DgLLuyWBcQE', 'Df6Y1LyAza5', 'DfxNq-YgSzw', 'DgF3fW4N1qj'] %}
+      <figure class="organizer-example">
+        <div class="organizer-example-crop">
+          {{ video_button('Exemple de vidéo parcours 3D ' ~ loop.index, post, loop.index) }}
+        </div>
+        <a href="https://www.instagram.com/p/{{ post }}/" target="_blank" rel="noopener">Voir sur Instagram ↗</a>
+      </figure>
+      {% endfor %}
+      <figure class="organizer-example organizer-example-wide">
+        <div class="organizer-example-yt">
+          {{ video_button('IRONMAN de Nice : un parcours hors norme entre mer et montagne') }}
+        </div>
+        <a href="https://www.youtube.com/watch?v=5uH6hxPv7_M" target="_blank" rel="noopener">Voir sur YouTube ↗</a>
+      </figure>
     </div>
   </section>
   {% endif %}
@@ -532,6 +548,7 @@
 {% block extra_js %}
 {% if not organizer_admin and not organizer_render_job_id and not organizer_preview_only %}
 <script src="/static/js/gps-3d-organizer-quote.js?v=1" defer></script>
+<script src="/static/js/gps-3d-organizer-videos.js?v=1" defer></script>
 {% if turnstile_site_key %}<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>{% endif %}
 {% endif %}
 {% if organizer_admin %}
@@ -539,7 +556,7 @@
 {% elif organizer_render_job_id %}
 <script type="module" src="/ui/gps-3d-studio/organizer-assets/gps-3d-organizer-record.js?v=5"></script>
 {% elif organizer_can_render %}
-<script type="module" src="/ui/gps-3d-studio/organizer-assets/gps-3d-organizer.js?v=51"></script>
+<script type="module" src="/ui/gps-3d-studio/organizer-assets/gps-3d-organizer.js?v=52"></script>
 {% elif organizer_preview_only %}
 <script type="module" src="/ui/gps-3d-studio-organizer/atelier-assets/gps-3d-organizer.js?v=51"></script>
 {% endif %}

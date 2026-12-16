@@ -75,7 +75,13 @@
     {% set home_href = preview_url if organizer_space else ('/ui/user/' ~ session_user_id if session_user_id else '/') %}
     <div class="brand">
       <a href="{{ home_href }}">
+        {% set public_logo = current_path in ['/', '/ui/login', '/ui/gps-3d-studio-organizer'] %}
+        {% if public_logo %}
+        <picture>
+          <source type="image/webp" srcset="/static/images/running-data-plan-logo-horizontal.webp">
+        {% endif %}
         <img class="brand-logo" src="/static/images/running-data-plan-logo-horizontal.png" alt="Running Data Plan" width="1263" height="177">
+        {% if public_logo %}</picture>{% endif %}
       </a>
     </div>
     <div class="header-actions">

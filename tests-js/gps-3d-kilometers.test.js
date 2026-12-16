@@ -8,6 +8,33 @@ import {normalizeTrailTrain,trailTrainSchedule,trailTrainStations} from '../stat
 // Exercise the actual adapter with Google/DOM doubles, without loading a map.
 const source=readFileSync(new URL('../static/js/gps-3d-studio.js',import.meta.url),'utf8');
 function functionLine(name){return source.split('\n').find(line=>line.startsWith(`function ${name}(`));}
+test('global label sizes preserve individual POI and kilometer adjustments across reloads',()=>{
+  const controls=new Map();
+  const $=id=>{
+    if(!controls.has(id))controls.set(id,{nextElementSibling:{}});
+    return controls.get(id);
+  };
+  const ctx=vm.createContext({project:{},$,clamp,currentTime:0,renderAt(){},markDirty(){},
+    currentInspectorSelection:()=>({kind:'km',id:'0-1000'})});
+  vm.runInContext(source.slice(source.indexOf('function labelPercent('),source.indexOf('function splitPoiLabel(' ,source.indexOf('function labelPercent(')))+'\nbindLabelSizes()',ctx);
+  const change=(id,value)=>$(id).oninput({target:Object.assign($(id),{value})});
+  const poi={fontSizePx:20};
+  assert.equal(ctx.poiFontSize(poi),20);
+  assert.equal(ctx.kilometerScale('0-1000'),1);
+  change('hud-poi-scale',150);
+  change('km-item-scale',125);
+  change('hud-km-scale',80);
+  ctx.project=JSON.parse(JSON.stringify(ctx.project));
+  ctx.renderLabelSizes('km','0-1000');
+  assert.equal($('km-item-scale').value,'125');
+  assert.equal(ctx.kilometerScale('0-1000'),1);
+  assert.equal(ctx.kilometerScale('0-2000'),.8);
+  assert.equal(ctx.poiFontSize(poi),30);
+  assert.equal(ctx.poiFontSize({}),22.5);
+  assert.equal(poi.fontSizePx,20);
+  change('km-item-scale',100);
+  assert.equal(ctx.kilometerScale('0-1000'),.8);
+});
 class NodeDouble {
   constructor(options={}){Object.assign(this,options);this.style={setProperty(){}};this.classList={add(){}};this.children=[];this.attributes={};}
   append(...children){this.children.push(...children)}

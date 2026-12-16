@@ -27,6 +27,10 @@ Le modèle d’intensité adapté à la durée est hors de ce lot.
 
 ## Comptes 3D Studio Organizer
 
+Sur l’accueil, les navigateurs compatibles utilisent les visuels WebP, avec
+les PNG en repli. Sur la vitrine Organizer, les lecteurs YouTube et Instagram
+ne se chargent qu’au clic sur une vignette. Les liens directs restent disponibles.
+
 Les comptes Organizer sont indépendants des comptes coureurs, même avec la
 même adresse e-mail. Depuis `/ui/gps-3d-studio-organizer`, ils donnent accès à
 **Ma cartographie** et **Mon compte**, jamais aux activités, à Strava ni à
@@ -255,6 +259,12 @@ off et de sauvegarder le projet en JSON. Le format **9:16 (vertical)** est
 sélectionné à l'ouverture du Studio ; le **16:9 (horizontal)** reste disponible
 au-dessus de l'aperçu. Un projet JSON retrouve le format qui y est enregistré.
 
+Dans **Habillage & HUD → Taille des POI et des bornes km**, deux curseurs
+indépendants ajustent les libellés existants et futurs. À 100 %, les tailles
+d’origine sont conservées. Sélectionnez un POI sur la timeline pour régler sa
+taille de base en pixels, ou une borne pour ajuster son pourcentage relatif.
+Ces réglages sont enregistrés dans le projet JSON.
+
 Dans les réglages **Indicateurs physio**, le lissage réduit les variations
 des valeurs affichées. **Jauges à afficher** active chaque indicateur
 séparément ; les couleurs des jauges et des textes se règlent indépendamment.
@@ -270,9 +280,10 @@ fichiers GPS et audio restent dans le navigateur ; seul le nom de l'audio est
 sauvegardé dans le JSON et le fichier doit être resélectionné à la réouverture.
 
 En mode « Une trace GPX », le profil altimétrique est masqué par défaut. Il
-peut être activé dans **Habillage et HUD → Profil altimétrique**. L’option
-**Distance et D+ uniquement** masque le graphique et conserve les compteurs
-cumulés pendant la lecture. Ces réglages sont sauvegardés dans le projet JSON.
+peut être activé dans **Habillage et HUD → Profil altimétrique**. Les trois
+compteurs — distance (km), D+ cumulé et altitude à la position courante (m) —
+se choisissent séparément, avec ou sans le graphique. Ces réglages sont
+sauvegardés dans le projet JSON.
 
 Le format **Trail et train** enchaîne le GPX de trail puis celui du train retour,
 avec un train aller facultatif. Chaque trajet possède sa couleur, son sens et sa

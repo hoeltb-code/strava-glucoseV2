@@ -13,6 +13,59 @@ const legacySlice = (points, distance) => {
 };
 const mapPoint = (point, altitude) => altitude === undefined ? {lat: point.lat, lng: point.lng} : {lat: point.lat, lng: point.lng, altitude};
 
+test('Studio elevation HUD shows live altitude and independently toggles the graph and counters', () => {
+  const source = readFileSync(new URL('../static/js/gps-3d-studio.js', import.meta.url), 'utf8');
+  const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+  const nodes = new Map();
+  const $ = id => {
+    if (!nodes.has(id)) nodes.set(id, {
+      style: {setProperty() {}}, classList: {contains: () => true, toggle() {}},
+      setAttribute() {}, clientWidth: 360,
+    });
+    return nodes.get(id);
+  };
+  const settings = {enabled: true, countersOnly: false, showDistance: true, showGain: true, showAltitude: true};
+  let points = [{distanceM: 0, altitude: 0}, {distanceM: 1000, altitude: 400}];
+  const context = vm.createContext({
+    $, settings, clamp, routeLowerBound, project: {route: {mode: 'single', style: {}}},
+    elevationProfileCache: new WeakMap(), elevationProfileSettings: () => settings,
+    routePoints: () => points, kilometerSettings: () => ({}), displayedRouteGainAtDistance: (_, d) => d * .4,
+    currentTime: 0, renderElevationProfileSparkle() {},
+  });
+  const render = vm.runInContext([
+    section('const ELEVATION_PROFILE_COUNTERS=', '\n'),
+    section('function elevationProfileAltitudeAtDistance(', '\nfunction routeGainAtDistance('),
+    section('function renderElevationProfileHud(', '\nfunction renderTimeline('),
+    'renderElevationProfileHud',
+  ].join('\n'), context);
+  const item = name => $(`elevation-profile-${name}`);
+  render(250);
+  assert.equal(item('altitude').textContent, '100');
+  assert.equal(item('chart').hidden, false);
+  settings.countersOnly = true;
+  settings.showDistance = settings.showGain = false;
+  render(750);
+  assert.equal(item('altitude').textContent, '300');
+  assert.equal(item('chart').hidden, true);
+  assert.equal(item('altitude-counter').hidden, false);
+  assert.equal(item('distance-counter').hidden, true);
+  assert.equal(item('gain-counter').hidden, true);
+  settings.showAltitude = false;
+  render(750);
+  assert.equal(item('hud').hidden, true);
+  settings.countersOnly = false;
+  render(750);
+  assert.equal(item('chart').hidden, false);
+  assert.equal(item('counters').hidden, true);
+  settings.showAltitude = true;
+  points = [{distanceM: 0, altitude: 0}, {distanceM: 1000}];
+  render(500);
+  assert.equal(item('altitude').textContent, '—');
+  assert.equal(item('chart').hidden, true);
+  render(0);
+  assert.equal(item('altitude').textContent, '0');
+});
+
 test('binary slicing preserves every original vertex and interpolated endpoint, including duplicates and seeks', () => {
   for (const points of [[], route, route.slice(0, 1), route.slice(0, 2)]) {
     for (const distance of [-10, 0, .1, 1, 5, 7.9, 4999, 5000, 6000, 2450.7, 0, 4999]) {

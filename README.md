@@ -1,29 +1,14 @@
 # Running Data Plan
 
-## Plan de course
+## Espace sportif
 
-L’onglet **Plan** avance écran par écran : choisir, découvrir, estimer, lire.
-Le choix entre course officielle et import GPX se fait au même endroit. Le
-profil et les points de passage se consultent avant le chrono. Le fond de
-carte OpenFreeMap est réservé aux courses officielles : les traces importées
-ne déclenchent pas de requêtes de tuiles.
+L’accueil affiche les cinq dernières activités et la glycémie du jour si elle est disponible.
+La fiche activité donne accès aux zones cardiaques, au relief et aux analyses détaillées.
+La page Physiologie distingue les données de la période choisie du bilan sur 28 jours.
 
-Le chrono est proposé à partir des références personnelles ou collectives ;
-les pauses laissées vides ne sont pas incluses. Une interpolation limitée
-entre des pentes documentées peut compléter de petites lacunes. La courbe
-générique sert uniquement à répartir un objectif saisi sur un relief couvert :
-ce n’est ni une estimation personnelle ni un modèle validé sur des courses.
-Sans référence, sans altitude ou sans objectif, la fiche **sans chrono**
-reste disponible avec les étapes, les pauses renseignées et les barrières
-publiées. Elle ne débloque ni le roadbook chronométré ni ses exports.
-Les étapes visitées sont accessibles depuis la progression ; le brouillon
-enregistre aussi l’écran courant.
-
-Le résumé du plan est visible avant achat ; les passages détaillés et le
-roadbook conservent leurs droits d’accès. Les nouvelles cartes de tronçon
-indiquent les passages en temps écoulé et reprennent les barrières officielles
-sans supposer si elles s’appliquent à l’arrivée ou au départ du ravito.
-Le modèle d’intensité adapté à la durée est hors de ce lot.
+Le simulateur de plan de course et les nouvelles ventes sont fermés. Les archives,
+crédits et traitements des paiements antérieurs sont conservés. Les anciens liens
+du simulateur reviennent à l’accueil.
 
 ## Comptes 3D Studio Organizer
 
@@ -89,129 +74,6 @@ Si l’ancienne URL `/static/js/` a été mise en cache par un CDN, purgez les
 anciennes versions après déploiement. Les modules cartographiques partagés
 avec d’autres pages restent publics. Le quota mensuel par compte et le
 paiement Organizer ne sont pas implémentés.
-
-## Train & Rando
-
-La page connectée `/ui/train-rando` recherche les gares dans le référentiel
-[SNCF Gares de voyageurs](https://ressources.data.sncf.com/explore/dataset/gares-de-voyageurs/)
-et filtre côté serveur les flux SIRI temps réel de
-[transport.data.gouv.fr](https://transport.data.gouv.fr/datasets/horaires-sncf).
-Ils couvrent généralement les trains circulant dans les 60 prochaines minutes,
-sans garantir l'exhaustivité. Les trajets affichés sont directs et vérifiés
-dans les arrêts du même train ; les horaires futurs, correspondances et derniers
-trains de la journée ne sont pas calculés. Les catégories sont indicatives.
-Les alertes sont rapprochées par numéro de train et période de validité.
-
-Aucun horaire ni historique n'est stocké par cette fonctionnalité. Les demandes
-et réponses ne sont pas mises en cache ; les coordonnées sont transmises à
-l'API des gares uniquement après accord de géolocalisation. L'import GPX et
-l'exploration cartographique restent à venir. L'onglet Rando & Train mène au
-générateur de parcours pédestres décrit ci-dessous.
-
-## Route Generator
-
-La page connectée `/ui/route-generator` génère des parcours pédestres réels :
-boucles, traversées et marche de gare à gare.
-Recherche de lieux et de gares, coordonnées, géolocalisation volontaire,
-passages imposés, variantes comparables, carte, profil altimétrique et exports
-GPX 1.1 / GeoJSON sont disponibles. Les points peuvent être déplacés, inversés,
-annulés et recalculés ; toute modification invalide l'export jusqu'au recalcul.
-
-Le parcours guidé par défaut propose une question à la fois :
-gare d'origine, date et heure de départ en France, durée maximale du trajet en train (plusieurs choix rapides),
-train direct ou une correspondance, gare atteignable, type de randonnée,
-distance souhaitée, D+ approximatif et récapitulatif. Le train va de la gare
-d'origine à la gare choisie ; la marche revient à la gare d'origine ou forme
-une boucle depuis la gare atteinte. Une seule des neuf questions est ouverte.
-Le choix « chemin de retour », disponible uniquement pour le retour à pied,
-ignore les objectifs distance/D+ et calcule un seul itinéraire piéton court.
-Les autres objectifs sont des préférences, sans bornes min/max à saisir ;
-les limites techniques du moteur restent applicables (100 km de parcours,
-10 000 m de dénivelé). Le D+ peut être laissé sans préférence.
-
-La recherche de la gare d'origine démarre après deux lettres et peut aussi
-être lancée avec Entrée ou « Rechercher ». Les propositions et les erreurs
-apparaissent près du champ ; choisissez une gare proposée pour continuer.
-
-Le guide utilise les [horaires prévisionnels SNCF GTFS](https://www.data.gouv.fr/datasets/horaires-sncf),
-sans clé API : demain et les autres dates sont possibles selon le calendrier
-publié. Les départs sont recherchés sur la date choisie, dans les deux heures
-suivant l'heure demandée. Les calendriers hebdomadaires, exceptions et heures
-GTFS après minuit sont pris en compte ; les durées incluent la correspondance.
-Les cars de substitution et les arrêts sans embarquement/débarquement libre
-ne sont pas proposés. Une correspondance nécessite la même gare UIC et
-5 à 60 minutes d'attente ; elle n'est pas garantie sur le terrain. La recherche
-des gares est limitée à 20 gares et aux 100 premiers points de correspondance.
-Les coordonnées des destinations proviennent du GTFS SNCF.
-
-Le référentiel GTFS public est conservé en mémoire au maximum une heure,
-jamais les recherches ou parcours des utilisateurs. Une date non couverte,
-une recherche vide ou une source indisponible est signalée explicitement :
-aucun repli sur les trains du jour. Ces horaires sont prévisionnels, pas des
-retards ni une confirmation de circulation ; vérifier les billets, travaux
-et perturbations avant de partir. L'onglet Temps réel de Train & Rando garde
-son flux SIRI et son horizon des prochaines minutes.
-
-La carte reste épinglée pendant la consultation des questions et des variantes,
-sur mobile comme sur ordinateur. Les variantes sont repliées sous la carte :
-une seule s'ouvre à la fois, avec son profil et ses exports. Le bouton
-« Parcours libre » conserve l'accès aux réglages détaillés et aux autres modes.
-
-Sous les variantes, un résumé affiche les trains de toute la date choisie
-entre la gare d'origine et la gare atteinte, selon les critères ferroviaires.
-Il n'est pas limité à la fenêtre de deux heures utilisée pour découvrir les
-gares. Chaque ligne présente le départ du train, le début de randonnée à
-l'arrivée du train et sa fin estimée à partir de la durée du parcours sélectionné,
-pauses comprises. La sélection d'une autre variante met ces estimations à jour ;
-toute modification non recalculée masque le résumé. Les passages à minuit et
-changements d'heure sont calculés en temps écoulé ; l'affichage reste en heure
-de France. Les horaires passés sont signalés sans prétendre que le train est
-parti. Aucune marge de préparation ni train de retour n'est calculé, y compris
-pour la boucle.
-
-Sources sans clé :
-- IGN Géoplateforme : géocodage, itinéraires `bdtopo-pgr` / `pedestrian` /
-  `shortest`, RGE ALTI. La géométrie du fournisseur est conservée, sans raccord
-  droit inventé. Les points heuristiques peuvent être déplacés sur le parcours
-  réel à moins de 1 km ; les passages imposés sont vérifiés à 150 m.
-- OpenStreetMap via Overpass Kumi : POI et indications d'accès disponibles.
-  Les centres d'aires (lac, falaise, etc.) sont uniquement informatifs, jamais
-  imposés automatiquement comme passages. Une recherche atteignant le plafond
-  de 200 éléments n'est pas utilisée : elle est signalée comme incomplète et
-  les composantes POI du score restent inconnues.
-- Référentiel SNCF Gares de voyageurs pour les extrémités du mode gare à gare :
-  confirmation par code UIC et position, sans dépendre du libellé du GTFS.
-  Horaires GTFS pour le parcours guidé et flux SIRI pour le temps réel.
-- OpenFreeMap / MapLibre pour l'affichage.
-
-Les cibles de distance et D+ sont des préférences ; les bornes min/max du mode
-libre et les limites techniques sont strictes. Une génération peut donc ne
-retenir aucun parcours. Le budget est
-borné à 20 requêtes de routage, séquentielles et espacées d'au moins une seconde.
-Les erreurs HTTP 429 et 500 ne sont pas réessayées automatiquement ; les
-variantes déjà calculées restent consultables. L'altitude est échantillonnée
-tous les 50 m et lissée sur 50 m ; une altitude manquante empêche la validation.
-Le score expose ses composantes et leur couverture, avec dédoublonnage spatial.
-La durée est une estimation provisoire fondée sur les vitesses plat/descente,
-la vitesse ascensionnelle et les pauses configurées.
-
-La nature IGN des voies n'est **pas** leur revêtement. Bitume, surface naturelle,
-balisage et difficulté SAC restent inconnus sans source vérifiable : aucune
-valeur inconnue n'est présentée comme zéro bitume ou T1. Les exigences strictes
-sur ces données peuvent exclure tous les résultats. ORS, transfert direct vers
-Plan/3D Studio et optimisation fine du D+ ne sont pas encore intégrés. Un GPX
-de parcours sans timestamps ne convient pas à l'import d'activité chronométrée.
-
-Aucun parcours ni historique n'est sauvegardé par le générateur. Les exports
-sont créés dans le navigateur à la demande ; les API privées utilisent
-`Cache-Control: no-store`. Les recherches sont envoyées en POST au serveur,
-puis aux sources fixes, sans inscrire leurs coordonnées dans les journaux HTTP
-du client. Les services externes reçoivent nécessairement les coordonnées et
-leurs propres politiques de conservation s'appliquent.
-
-Paramètres optionnels : `ROUTE_GENERATOR_REQUEST_BUDGET`,
-`ROUTE_GENERATOR_REQUEST_INTERVAL`, `ROUTE_GENERATOR_SIMILARITY` et
-`ROUTE_GENERATOR_SIMILARITY_METERS` (voir `.env.example`).
 
 ## Administration
 

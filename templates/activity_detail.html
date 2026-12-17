@@ -91,7 +91,7 @@
 
   <div class="activity-stats-grid">
     <div><div class="tile-k">Distance</div><div class="tile-v">{{ dist_km }} km</div></div>
-    <div><div class="tile-k">D+</div><div class="tile-v">{{ dplus }} m</div></div>
+    <div><div class="tile-k">D+</div><div class="tile-v">{% if activity.total_elevation_gain is not none or activity_elevation_available %}{{ dplus }} m{% else %}—{% endif %}</div></div>
     <div><div class="tile-k">Durée</div>
       <div class="tile-v">
         {% set h = duration_sec // 3600 %}
@@ -113,6 +113,14 @@
   </div>
 </div>
 
+{% if hr_zone_summary %}
+<section class="rd-effort" aria-labelledby="rd-effort-label">
+  <div class="rd-row"><h2 id="rd-effort-label">Intensité de la sortie</h2>
+  {% if cardiac_drift.available %}<a href="#activity-cardio">Dérive {{ '%+.1f'|format(cardiac_drift.percent) }} % · {{ cardiac_drift.comparable_minutes }} min comparées</a>{% endif %}</div>
+  <div class="rd-strip" aria-hidden="true">{% for z in hr_zone_summary %}<i style="flex:{{ z.time_sec }}"></i>{% endfor %}</div>
+  <ul>{% for z in hr_zone_summary %}<li><i aria-hidden="true"></i>{{ z.zone }} <strong>{{ z.percent }} %</strong> · {{ z.time_str }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
 <div class="activity-story">
     {% macro chapter(title, description) %}
       <details class="activity-chapter">
@@ -123,15 +131,14 @@
     <script type="application/json" id="activity-analysis-data">{{ detailed_analysis|tojson }}</script>
     <section id="activity-review" aria-labelledby="review-title">
       <nav aria-label="Explorer la sortie">
-        <a href="#explorer">Explorateur</a>
-        <a href="#effort-comparisons">Évolution de l’effort</a>
-        <a href="#review-parts">Tronçons</a><a href="#activity-analysis">Tendances</a>
-        <a href="#activity-overview">Parcours</a>
-        <a href="#activity-glycemia">Glycémie</a><a href="#activity-cards">Cartes</a>
+        <a href="#explorer">Courbes</a><a href="#activity-overview">Parcours</a>
+        <a href="#activity-cardio">Cardio</a>{% if has_glucose %}<a href="#activity-glycemia">Glycémie</a>{% endif %}
+        <a href="#effort-comparisons">Comparaisons</a><a href="#activity-analysis">Tendances</a>
+        <a href="#activity-cards">Cartes</a>
       </nav>
       <section id="explorer" aria-labelledby="review-title">
         <div class="exp-head">
-          <h2 id="review-title">Explorateur de parcours</h2>
+          <h2 id="review-title">Effort et relief</h2>
           <div class="exp-actions">
             <button type="button" data-range="first">1ʳᵉ moitié</button>
             <button type="button" data-range="last">2ᵉ moitié</button>

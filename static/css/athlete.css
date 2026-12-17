@@ -1,0 +1,94 @@
+/* Shared athlete layout. Chart palettes stay specific to each metric. */
+:root { --rd-ink:#102941; --rd-sea:#006952; --rd-line:#d8e3e7; --link:#075d78; --text-muted:#475b6d }
+body { background:#f2f6f7; color:var(--rd-ink); font-variant-numeric:tabular-nums }
+:where(a,button,input,select,summary,textarea,[tabindex]):focus-visible {
+  outline:3px solid #0060bb!important; outline-offset:3px; box-shadow:0 0 0 3px white!important;
+}
+:where(main,section,h2,details,[id^="runner-"],[id^="activity-"]) { scroll-margin-top:100px }
+.primary-nav .nav-link.is-active,.mobile-bottom-nav a.is-active { color:#005c49!important; background:#daf5ea!important; border-radius:12px }
+:is(.dashboard-home,.activities-page,.runner-page,.activity-page,.profile-page) { max-width:1160px; margin-inline:auto; min-width:0 }
+:is(.dashboard-home,.activities-page,.runner-page,.activity-page,.profile-page) h1 {
+  font-size:clamp(1.7rem,3vw,2.55rem)!important; line-height:1.13; font-weight:750!important; overflow-wrap:anywhere; margin:6px 0 12px;
+}
+:is(.dashboard-home.dashboard-page .dashboard-hero,.activities-page .activities-hero,.runner-page .runner-intro,.profile-page .profile-hero,.activity-page .activity-summary-hero) {
+  background:#102941!important; color:white!important; border:0!important; padding:clamp(18px,3vw,32px)!important;
+  border-radius:20px!important; margin:12px 0 20px; box-shadow:none!important;
+}
+:is(.dashboard-hero,.activities-hero,.runner-intro,.profile-hero,.activity-summary-hero) :is(h1,p,a,label,small,.activity-story-meta) {color:white!important}
+:is(.dashboard-hero,.activities-hero,.runner-intro,.profile-hero,.activity-summary-hero) :is(.dashboard-eyebrow,.activities-kicker,.runner-eyebrow,.profile-kicker,.activity-story-kicker) {
+  color:#90f3cf!important;font-size:.8rem!important;letter-spacing:.1em;text-transform:uppercase;font-weight:700;
+}
+.rd-actions,.rd-row,.home-section-heading,.home-activity-windows { display:flex;flex-wrap:wrap;align-items:center;gap:10px }
+.rd-actions { margin:16px 0 }
+.rd-row,.home-section-heading { justify-content:space-between }
+.rd-actions a,.rd-submit,.studio-owner-link,.activity-page #activity-review nav a {
+  display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:8px 15px;
+  background:white;color:var(--rd-ink)!important;border:1px solid var(--rd-line);border-radius:11px;
+  font-size:.94rem;font-weight:650;text-decoration:none;cursor:pointer;line-height:1.3;
+}
+.dashboard-home .dashboard-hero .rd-actions a,.dashboard-hero .studio-owner-link {color:var(--rd-ink)!important}
+.dashboard-home .rd-actions a:first-child,.rd-submit {background:#8ff0ca;border-color:transparent}
+.rd-actions a:hover,.rd-submit:hover,.activity-page #activity-review nav a:hover {background:#d6f5ea;text-decoration:underline}
+.dashboard-activities-grid,.home-activity-main,.home-activity-stat,.home-activity-profiles,.home-activity-head { display:grid;gap:10px;min-width:0 }
+.dashboard-home.dashboard-page .home-activity-card,.rd-effort,.runner-page .runner-story-card,.runner-page .runner-section,.activities-page .activity-row {
+  background:white!important;border:1px solid var(--rd-line)!important;border-radius:16px!important;box-shadow:none!important;
+  padding:clamp(16px,2vw,24px)!important;min-width:0;position:relative;
+}
+.dashboard-home .home-activity-card::before,.runner-story-card::before,.runner-section::after {display:none!important}
+.home-activity-head {grid-template-columns:2fr repeat(4,1fr);align-items:center}
+.home-activity-stat,.home-activity-main {gap:4px;overflow-wrap:anywhere}
+.home-activity-main a {font-weight:750;text-decoration:underline;text-underline-offset:3px}
+.home-activity-profiles {grid-template-columns:repeat(2,minmax(0,1fr));margin:16px 0}
+.home-activity-profile svg {display:block;width:100%}
+.home-activity-windows {border-top:1px solid var(--rd-line);padding-top:14px;font-size:.9rem}
+.home-glucose-discovery {padding:20px 0}
+.home-glucose-discovery a {margin-right:16px}
+.activity-page .activity-stats-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(136px,1fr));gap:10px}
+.activity-page .activity-stats-grid>div {background:#203e56!important;border:none!important;border-radius:12px;padding:14px!important}
+.activity-page .activity-stats-grid .tile-v {color:white!important;font-size:1.19rem!important}
+.activity-page .activity-stats-grid .tile-k {color:#dae9f2!important;font-size:.84rem!important}
+.rd-effort {margin-bottom:18px}
+.rd-effort h2 {margin:0;font-size:1.2rem}
+.rd-effort ul,.rd-strip {display:flex;list-style:none;padding:0;gap:0;margin:16px 0 0}
+.rd-strip {border-radius:8px;overflow:hidden;height:14px}
+.rd-effort ul {flex-wrap:wrap;gap:8px 20px;font-size:.9rem}
+.rd-effort i {background:#67adcf}
+.rd-effort :is(i,li):nth-child(2) {--zone:#3b8561}
+.rd-effort :is(i,li):nth-child(3) {--zone:#d2a320}
+.rd-effort :is(i,li):nth-child(4) {--zone:#e07528}
+.rd-effort :is(i,li):nth-child(5) {--zone:#c23d53}
+.rd-effort li i {display:inline-block;width:10px;height:10px;margin-right:6px;border-radius:3px}
+.rd-effort i {background:var(--zone,#67adcf)}
+.activity-page #activity-review nav {display:flex;flex-wrap:wrap;gap:6px}
+.runner-page .runner-filter-form {background:transparent!important;flex-wrap:wrap}
+.runner-page .runner-filter-form select {background:white;color:var(--rd-ink)}
+.runner-map-grid article,.runner-endurance-stats>div {background:#eff7f5!important}
+.runner-page .runner-section,.home-activity-card,.activities-page .activity-row {content-visibility:auto;contain-intrinsic-size:auto 350px}
+@media(max-width:760px) {
+  .home-activity-head,.home-activity-profiles,.activity-page .activity-stats-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .home-activity-main {grid-column:1/-1}
+  .home-activity-profiles {grid-template-columns:1fr}
+  .rd-actions a,.activity-page #activity-review nav a {flex:1 1 124px;text-align:center}
+  .runner-page .runner-intro,.runner-page .runner-filter-form {display:flex;flex-direction:column;align-items:stretch}
+  .runner-filter-form select {width:100%}
+  .runner-page .runner-map-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .runner-map-grid article,.runner-endurance-stats>div {overflow-wrap:anywhere;min-width:0;padding:12px}
+  .activity-page .activity-stats-grid .tile-v {overflow-wrap:anywhere}
+  body :is(select,input,textarea) {font-size:16px!important}
+}
+@media(max-width:360px) {.runner-page .runner-map-grid {grid-template-columns:1fr}}
+@media(prefers-reduced-motion:reduce) {
+  *,*::before,*::after {scroll-behavior:auto!important;transition:none!important;animation-duration:.01ms!important;animation-iteration-count:1!important}
+}
+.activities-page .activities-hero .activities-kicker {background:transparent!important}
+.rd-drift {margin:20px 0}
+.rd-drift figcaption {font-weight:650}
+.rd-drift ol {display:flex;list-style:none;padding:0 0 8px;overflow-x:auto;gap:6px}
+.rd-drift li {min-width:76px;text-align:center;flex:1;font-size:.92rem}
+.rd-drift span {height:132px;display:block;position:relative;background:linear-gradient(to bottom,#f0f7f6 49.5%,#637b89 49.5% 50.5%,#f0f7f6 50.5%);margin:8px 0}
+.rd-drift i {position:absolute;background:var(--rd-sea);width:38%;left:31%;border-radius:3px}
+.rd-drift small {color:#46576e}
+.rd-filters {display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin:18px 0}
+.rd-filters label {display:grid;gap:5px;font-weight:600;flex:1 1 175px;font-size:.88rem}
+.rd-filters select {min-height:44px;background:white;color:var(--rd-ink);padding:8px;border:1px solid #879ba8;border-radius:10px;width:100%}
+.rd-filters a {display:flex;min-height:44px;align-items:center;text-decoration:underline}

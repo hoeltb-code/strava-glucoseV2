@@ -54,8 +54,8 @@ class SignupTests(unittest.TestCase):
             'Maîtrise tes ascensions.',
             'Le détail fait la différence.',
             'L’effort sous un autre angle.',
-            'Ne laisse rien au hasard.',
         ]
+        self.assertNotIn('Ne laisse rien au hasard.', response.text)
         positions = [response.text.index(heading) for heading in headings]
         self.assertEqual(positions, sorted(positions))
         self.assertIn('aria-label="Détails des ascensions"', response.text)

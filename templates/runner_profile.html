@@ -29,35 +29,11 @@
 
 {% block content %}
 <div class="runner-page">
-
-<!-- ╔══════════════════════════════╗ -->
-<!--   🧍 Header utilisateur + actions  -->
-<!-- ╚══════════════════════════════╝ -->
-<div class="runner-topbar">
-  <div style="display:flex; align-items:center; gap:14px;">
-    <div>
-      <div class="runner-topbar-title">
-        {% if user.first_name or user.last_name %}
-          {{ user.first_name or "" }} {{ user.last_name or "" }}
-        {% else %}
-          {{ user.email }}
-        {% endif %}
-      </div>
-      <div class="runner-topbar-subtitle">Tes repères de performance</div>
-    </div>
-  </div>
-
-  <div style="display:flex; gap:10px;"><!-- actions déplacées dans le header global --></div>
-</div>
-
-<!-- ╔══════════════════════════════╗ -->
-<!--      🎯 En-tête profil coureur -->
-<!-- ╚══════════════════════════════╝ -->
 <div class="runner-intro">
   {% set runner_name = user.first_name or user.email.split('@')[0] %}
   <div>
-    <p class="runner-eyebrow">Tes données, ton parcours</p>
-    <h1>Ton profil de course</h1>
+    <p class="runner-eyebrow">Analyse de l’entraînement</p>
+    <h1>Ma physiologie</h1>
     <p>
       {{ runner_name }}, tes repères d’allure, de cardio et de terrain{% if show_glucose_tabs %}, avec la glycémie{% endif %}.
     </p>
@@ -71,7 +47,6 @@
 
       <label for="period" style="white-space:nowrap; margin:0;">Période</label>
       <select id="period" name="period"
-              onchange="this.form.submit()"
               style="min-width:170px;">
         <option value="all" {% if period == 'all' %}selected{% endif %}>
           Tout l’historique
@@ -86,9 +61,10 @@
           3 derniers mois
         </option>
         <option value="last_1_month" {% if period == 'last_1_month' %}selected{% endif %}>
-          1 dernier mois
+          Dernier mois
         </option>
       </select>
+      <button type="submit" class="rd-submit">Appliquer</button>
       <small class="runner-story-note">Les archives mensuelles incluent le mois de début entier.</small>
   </form>
 </div>
@@ -102,8 +78,7 @@
 {% endif %}
 <section class="runner-story-card runner-map" aria-labelledby="runner-map-title">
   <span class="runner-story-kicker">01 / TON PROFIL</span>
-  <h2 id="runner-map-title">Ta course, en un coup d’œil.</h2>
-  <p>Ton profil prend forme à chaque sortie, sans réduire tes efforts à un seul score.</p>
+  <h2 id="runner-map-title">Mes repères sur la période</h2>
   <p class="runner-story-note">{{ runner_analytics.activities_count }} sorties archivées · {{ runner_analytics.coverage_hours }} h terrain et cardio exploitables sur {{ runner_analytics.training_hours }} h archivées · période sélectionnée</p>
   {% if sport == 'run' %}<p class="runner-story-note">La catégorie course peut aussi contenir de la marche ou de la randonnée, notamment dans les archives anciennes.</p>{% endif %}
   <div class="runner-map-grid">
@@ -114,9 +89,15 @@
   </div>
 </section>
 
+<nav class="rd-actions" aria-label="Analyses physiologiques">
+  <a href="#runner-recent-title">28 jours</a><a href="#runner-endurance">Zone 2</a>
+  <a href="#runner-cardio">Dérive cardiaque</a><a href="#runner-pace">Allure</a>
+  <a href="#runner-ascent">Dénivelé</a><a href="#runner-vam">VAM</a><a href="#runner-cadence">Cadence</a>
+  {% if show_glucose_tabs %}<a href="#runner-glucose">Glycémie</a>{% endif %}
+</nav>
 <section class="runner-story-card" aria-labelledby="runner-recent-title">
   <span class="runner-story-kicker">EN CE MOMENT</span>
-  <h2 id="runner-recent-title">Tes 28 derniers jours.</h2>
+  <h2 id="runner-recent-title">Mes 28 derniers jours</h2>
   <p>Un aperçu personnel, indépendant du filtre de période et des records historiques.</p>
   <div class="runner-endurance-stats">
     <div><span>Sorties archivées</span><strong>{{ runner_training_map.activity_count }}</strong><small>sport sélectionné</small></div>
@@ -182,7 +163,7 @@
 
 <section class="runner-story-card" id="runner-endurance" aria-labelledby="runner-endurance-title">
   <span class="runner-story-kicker">02 / CONSTRUIRE L’ENDURANCE</span>
-  <h2 id="runner-endurance-title">Le temps passé à ton rythme.</h2>
+  <h2 id="runner-endurance-title">Temps en zone 2</h2>
   <p>Sur les 28 derniers jours, indépendamment de la période sélectionnée.</p>
   {% if runner_training_map.total %}
   <div class="runner-endurance-stats">
@@ -205,7 +186,7 @@
 
 <section class="runner-story-card" id="runner-community" aria-labelledby="runner-community-title">
   <span class="runner-story-kicker">03 / REPÈRES COLLECTIFS</span>
-  <h2 id="runner-community-title">Te situer, sans te résumer à un classement.</h2>
+  <h2 id="runner-community-title">Comparaison avec les autres coureurs</h2>
   <p>La participation est facultative : elle autorise l’utilisation de tes allures et zones cardio dans cette comparaison et dans les références collectives d’allure utilisées par les plans. La glycémie n’est pas utilisée. Aucun nom ni activité individuelle n’est affiché.</p>
   {% if runner_community.status == 'available' %}
     <div class="runner-community-result"><span>Allure en zone 2 · pente ±5 % · {{ runner_community.start.strftime('%m/%Y') }} : {{ runner_community.pace // 60 }}:{{ '%02d'|format(runner_community.pace % 60) }}/km</span><strong>Environ {{ runner_community.percent }} %</strong><p>des autres profils participants ont une allure moins rapide sur le mois précédent.</p><div class="runner-community-track" aria-hidden="true"><i style="width:{{ runner_community.percent }}%"></i></div></div>
@@ -237,7 +218,7 @@
 
 <section class="runner-story-card" aria-labelledby="runner-regularity-title">
   <span class="runner-story-kicker">04 / RÉGULARITÉ</span>
-  <h2 id="runner-regularity-title">Chaque sortie compte.</h2>
+  <h2 id="runner-regularity-title">Régularité</h2>
   <p>Un regard sur tes 28 derniers jours, sans objectif imposé.</p>
   {% if runner_training_map.activity_count %}
   <div class="runner-endurance-stats">
@@ -291,6 +272,21 @@
           <article class="drift-threshold"><strong>Plus de 5 % · Marquée</strong><span>Les conditions et la stratégie d’effort peuvent influencer ce repère.</span></article>
         </div>
 
+        {% if cardiac_drift_history.rows|length > 1 %}
+        <figure class="rd-drift">
+          <figcaption>Dérive cardiaque par sortie · de la plus ancienne à la plus récente</figcaption>
+          {% set scale = [1, cardiac_drift_history.rows|map(attribute='percent')|map('abs')|max]|max %}
+          <ol>
+          {% for row in cardiac_drift_history.rows|reverse %}
+            <li>
+              <strong>{{ '%+.1f'|format(row.percent) }} %</strong>
+              <span aria-hidden="true"><i style="height:{{ 50 * (row.percent|abs) / scale }}%;{{ 'top' if row.percent < 0 else 'bottom' }}:50%"></i></span>
+              <small>{{ row.date.strftime('%d/%m/%y') if row.date else '—' }}</small>
+            </li>
+          {% endfor %}
+          </ol>
+        </figure>
+        {% endif %}
         <h4>Mes dernières sorties comparables</h4>
         <div class="drift-runs">
           {% for row in cardiac_drift_history.rows[:8] %}

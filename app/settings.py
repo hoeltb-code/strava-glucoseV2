@@ -73,7 +73,6 @@ class Settings(BaseSettings):
     # === PAIEMENTS STRIPE (désactivés par défaut) ===
     STRIPE_SECRET_KEY: str | None = Field(default=None)
     STRIPE_WEBHOOK_SECRET: str | None = Field(default=None)
-    PLAN_BUILDER_ENABLED: bool = Field(default=True)
     PLAN_PAYMENTS_ENABLED: bool = Field(default=False)
     PLAN_PAYMENT_TEST_USER_ID: int | None = Field(default=None)
     PLAN_ADMIN_EMAIL: str | None = Field(default=None)
@@ -83,10 +82,6 @@ class Settings(BaseSettings):
     TURNSTILE_SITE_KEY: str | None = Field(default=None)
     TURNSTILE_SECRET_KEY: str | None = Field(default=None)
     ORGANIZER_ACCOUNTS_ENABLED: bool = Field(default=False)
-    ROUTE_GENERATOR_REQUEST_BUDGET: int = Field(default=20, ge=1, le=20)
-    ROUTE_GENERATOR_REQUEST_INTERVAL: float = Field(default=1.0, ge=1, le=60)
-    ROUTE_GENERATOR_SIMILARITY: float = Field(default=0.85, gt=0, le=1)
-    ROUTE_GENERATOR_SIMILARITY_METERS: float = Field(default=25, ge=5, le=100)
     STRIPE_PRICE_FIRST_PLAN_ID: str | None = Field(default=None)
     STRIPE_PRICE_ONE_PLAN_ID: str | None = Field(default=None)
     STRIPE_PRICE_THREE_PLANS_ID: str | None = Field(default=None)

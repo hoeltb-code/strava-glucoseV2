@@ -661,6 +661,37 @@ class DataPagesTests(unittest.TestCase):
             self.assertEqual(response.json()['status'], 'queued')
             self.assertEqual(process.call_count, 1)
 
+    def test_profile_displays_global_strava_block_without_changing_user_consent(self):
+        from app.models import UserSettings
+        with self.factory() as db:
+            setting = db.query(UserSettings).filter_by(user_id=10).first()
+            if setting is None:
+                setting = UserSettings(user_id=10)
+                db.add(setting)
+            setting.desc_enable_auto_block = True
+            setting.report_include_glucose = True
+            setting.glucose_report_consent_at = dt.datetime(2026, 1, 1)
+            db.commit()
+        try:
+            with patch.object(main.settings, 'ENABLE_BACKGROUND_WORKERS', True), patch.object(main.settings, 'STRAVA_WEBHOOKS_ENABLED', False), patch.object(main.settings, 'STRAVA_WEBHOOK_SUBSCRIPTION_ID', 7):
+                blocked = self.client.get('/ui/user/10/profile')
+            self.assertEqual(blocked.status_code, 200)
+            self.assertIn('L’envoi automatique vers Strava est actuellement indisponible', blocked.text)
+            # Operational configuration names are shown only to the administrator.
+            self.assertNotIn('STRAVA_WEBHOOKS_ENABLED', blocked.text)
+            with patch.object(main.settings, 'ENABLE_BACKGROUND_WORKERS', True), patch.object(main.settings, 'STRAVA_WEBHOOKS_ENABLED', True), patch.object(main.settings, 'STRAVA_WEBHOOK_SUBSCRIPTION_ID', 7):
+                configured = self.client.get('/ui/user/10/profile')
+            self.assertNotIn('L’envoi automatique vers Strava est actuellement indisponible', configured.text)
+            with self.factory() as db:
+                setting = db.query(UserSettings).filter_by(user_id=10).one()
+                self.assertTrue(setting.report_include_glucose)
+                self.assertTrue(setting.desc_enable_auto_block)
+                self.assertIsNotNone(setting.glucose_report_consent_at)
+        finally:
+            with self.factory() as db:
+                db.query(UserSettings).filter_by(user_id=10).delete()
+                db.commit()
+
     def test_strava_report_settings_and_safe_removal(self):
         from app.models import ActivityEnrichmentJob, UserSettings
         url = '/ui/user/10/profile'

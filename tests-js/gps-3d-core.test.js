@@ -1,5 +1,6 @@
-import test from'node:test';import assert from'node:assert/strict';import{parseTime,normalizeRoute,projectPoint,buildAnchors,buildCityTourSchedule,distanceAtTime,stagedDistanceAtTime,timeAtStagedDistance,buildPhysioMetrics,movingPaceRange,physioAtDistance,positionAtDistance,shortestHeading,cameraPlanAt,evaluateCameraKeyframes,smoothCameraPose,rollForTurn,normalizeTranscription,buildSubtitleCues}from'../static/js/gps-3d-core.js';
+import test from'node:test';import assert from'node:assert/strict';import{haversine,parseTime,normalizeRoute,projectPoint,buildAnchors,buildCityTourSchedule,distanceAtTime,stagedDistanceAtTime,timeAtStagedDistance,buildPhysioMetrics,movingPaceRange,physioAtDistance,positionAtDistance,shortestHeading,cameraPlanAt,evaluateCameraKeyframes,smoothCameraPose,rollForTurn,normalizeTranscription,buildSubtitleCues}from'../static/js/gps-3d-core.js';
 import {normalizeTrailTrain,trailTrainSchedule,trailTrainPosition,trailTrainTimeAtDistance,trailTrainCameraPlan,trailTrainGaps,trailTrainStations} from '../static/js/gps-3d-trail-train.js';
+import {applyCameraMotion,composeCameraPose,planFollowingCamera,triathlonCameraSegment,CAMERA_FOLLOW_LEAD_SEC} from '../static/js/gps-3d-camera-motion.js';
 const route=normalizeRoute([{lat:0,lng:0},{lat:0,lng:.1},{lat:0,lng:.2}]);
 test('timecodes mm:ss.s',()=>{assert.equal(parseTime('01:05'),65);assert.equal(parseTime('00:34.5'),34.5)});
 test('city tour follows timeline times and preserves two seconds of travel',()=>{const first={id:'a',cityAtSec:10,cityDwellSec:5},tooSoon={id:'b',cityAtSec:12,cityDwellSec:4},later={id:'c',cityAtSec:30,cityDwellSec:6},schedule=buildCityTourSchedule([later,tooSoon,first],60,5,2);assert.deepEqual(schedule.map(entry=>entry.poi.id),['a','b','c']);assert.deepEqual(schedule.map(entry=>entry.arrivalAtSec),[10,17,30]);assert.deepEqual(schedule.map(entry=>entry.holdEndAtSec),[15,21,36])});
@@ -80,7 +81,94 @@ test('camera float is bounded and seek-safe',()=>{const a=cameraPlanAt(route.poi
 test('camera target blends the current trace point with nearby 3D route context',()=>{const elevated=normalizeRoute([{lat:45,lng:6,altitude:1200},{lat:45,lng:6.01,altitude:1600},{lat:45.001,lng:6.02,altitude:2200},{lat:45.002,lng:6.03,altitude:1800}]),distance=elevated.totalDistanceM*.38,head=positionAtDistance(elevated.points,distance),camera=cameraPlanAt(elevated.points,distance,1,{auto:true,lookAheadM:650,smoothingM:900,floatDeg:0,tilt:60,range:1000});assert.notDeepEqual(camera.target,head);assert.ok(Math.abs(camera.target.lng-head.lng)<.002);assert.ok(camera.target.altitude>1200&&camera.target.altitude<2200)});
 test('camera keyframes are exact and interpolate heading by shortest path',()=>{const base={range:1000,tilt:60,heading:350,target:{lat:0,lng:0}},frames=[{timeSec:10,altitudeM:2000,tilt:70,heading:10},{timeSec:20,altitudeM:3000,tilt:50,heading:90}];const at10=evaluateCameraKeyframes(base,frames,10),at20=evaluateCameraKeyframes(base,frames,20),middle=evaluateCameraKeyframes(base,frames,15);assert.equal(at10.range,2000);assert.equal(at10.heading,10);assert.equal(at20.tilt,50);assert.equal(middle.range,2500);assert.equal(middle.heading,50);assert.deepEqual(middle.target,base.target)});
 test('camera keyframes change pose without overriding the live trace pivot',()=>{const base={range:1000,tilt:60,heading:350,target:{lat:1,lng:2,altitude:1400}},frames=[{timeSec:10,altitudeM:2000,tilt:70,heading:10,target:{lat:3,lng:4,altitude:10}},{timeSec:20,altitudeM:3000,tilt:50,heading:90,target:{lat:5,lng:8,altitude:30}}];assert.deepEqual(evaluateCameraKeyframes(base,frames,10).target,base.target);assert.deepEqual(evaluateCameraKeyframes(base,frames,20).target,base.target);assert.deepEqual(evaluateCameraKeyframes(base,frames,15).target,base.target);assert.equal(evaluateCameraKeyframes(base,frames,15).range,2500)});
+test('camera motions alternate smoothly within limits and preserve keyframe priority',()=>{
+ const base={heading:350,range:1000,tilt:60,target:{lat:1,lng:2}},settings={headingOffsetDeg:30,motion:{
+  heading:{enabled:true,periodSec:20},altitude:{enabled:true,min:800,max:1200,periodSec:20},tilt:{enabled:true,min:50,max:70,periodSec:40}}};
+ assert.deepEqual(applyCameraMotion(base,{},5),base);
+ const start=applyCameraMotion(base,settings,0),opposite=applyCameraMotion(base,settings,10),end=applyCameraMotion(base,settings,20);
+ assert.ok(Math.abs(start.range-1000)<1e-8 && Math.abs(start.tilt-60)<1e-8);
+ assert.equal(start.heading,350);
+ assert.equal(opposite.heading,290);
+ assert.equal(end.heading,350);
+ for(let t=0;t<=100;t+=.25){
+  const pose=applyCameraMotion(base,settings,t);
+  assert.ok(pose.range>=800-1e-8&&pose.range<=1200+1e-8);
+  assert.ok(pose.tilt>=50-1e-8&&pose.tilt<=70+1e-8);
+ }
+ const zero=applyCameraMotion(base,{...settings,headingOffsetDeg:0},10);
+ assert.equal(zero.heading,base.heading);
+ const fixed=applyCameraMotion(base,{motion:{altitude:{enabled:true,min:900,max:900,periodSec:20}}},10);
+ assert.equal(fixed.range,900);
+ assert.equal(fixed.heading,base.heading);
+ assert.equal(fixed.tilt,base.tilt);
+ assert.deepEqual(applyCameraMotion(base,settings,13),applyCameraMotion(base,settings,13));
+ const frame={timeSec:10,altitudeM:2400,tilt:80,heading:15};
+ const keyframe=evaluateCameraKeyframes(opposite,[frame],10);
+ assert.equal(keyframe.range,2400);
+ assert.equal(keyframe.tilt,80);
+ assert.equal(keyframe.heading,15);
+});
 test('camera inertia moves continuously without locking directly on target',()=>{const previous={target:{lat:45,lng:6,altitude:0},heading:350,tilt:60,range:1800},desired={target:{lat:46,lng:7,altitude:0},heading:10,tilt:70,range:2400},next=smoothCameraPose(previous,desired,1/60);assert.ok(next.target.lat>45&&next.target.lat<46);assert.ok(next.heading>350||next.heading<10);assert.ok(next.tilt>60&&next.tilt<70);assert.ok(next.range>1800&&next.range<2400)});
 test('drone roll follows turn direction, crosses north correctly and stays bounded',()=>{assert.ok(rollForTurn(10,20,1)>0);assert.ok(rollForTurn(20,10,1)<0);assert.ok(rollForTurn(359,1,1)>0);assert.equal(rollForTurn(0,180,.01),-15);assert.equal(rollForTurn(10,20,0),0)});
 test('transcription words are normalized and standalone punctuation is attached',()=>{const words=normalizeTranscription({segments:[{words:[{text:'Bonjour',start_time:0,end_time:.4},{text:' ',start_time:.4,end_time:.41},{text:',',start_time:.41,end_time:.42},{text:'le',start_time:.5,end_time:.6},{text:'monde',start_time:.7,end_time:1}]}]});assert.deepEqual(words.map(word=>word.text),['Bonjour,','le','monde']);assert.equal(words[0].endTime,.42)});
 test('subtitle cues respect the selected word count and leave long silences empty',()=>{const words=[{text:'Un',startTime:0,endTime:.2},{text:'petit',startTime:.25,endTime:.5},{text:'test',startTime:.55,endTime:.8},{text:'ici',startTime:3,endTime:3.2}],cues=buildSubtitleCues(words,3);assert.equal(cues.length,2);assert.equal(cues[0].text,'Un petit test');assert.ok(Math.abs(cues[0].endTime-1.45)<1e-9);assert.equal(cues[1].startTime,3)});
+
+
+test('camera points suspend all automatic variations and restore them after removal',()=>{
+ const base={heading:350,range:1000,tilt:60,target:{lat:45,lng:6,altitude:1200}};
+ const settings={headingOffsetDeg:30,motion:{enabled:true,heading:{enabled:true,periodSec:20},altitude:{enabled:true,min:800,max:1200,periodSec:20},tilt:{enabled:true,min:50,max:70,periodSec:40}}};
+ const original=structuredClone(settings);
+ const frames=[{timeSec:10,heading:15,tilt:80,altitudeM:2400},{timeSec:20,heading:55,tilt:65,altitudeM:1400}];
+ for(const t of [0,5,10,15,20,25]){
+  assert.deepEqual(composeCameraPose(base,settings,t,frames),evaluateCameraKeyframes(base,frames,t));
+  assert.deepEqual(composeCameraPose(base,{headingOffsetDeg:-75,motion:{enabled:false}},t,frames),evaluateCameraKeyframes(base,frames,t));
+ }
+ assert.deepEqual(settings,original,'Variation settings stay unchanged when points exist');
+ assert.equal(composeCameraPose(base,settings,10,frames).heading,15);
+ assert.equal(composeCameraPose(base,settings,15,frames).heading,35);
+ assert.notDeepEqual(composeCameraPose(base,settings,10,[]),base);
+ assert.deepEqual(composeCameraPose(base,{...settings,motion:{...settings.motion,enabled:false}},10,[]),base);
+ assert.deepEqual(composeCameraPose(base,{...settings,motion:{...settings.motion,enabled:undefined}},10,[]),base);
+ assert.deepEqual(composeCameraPose(base,settings,15,frames),composeCameraPose(base,settings,15,frames),'Seeking is deterministic');
+});
+
+
+test('follow prediction offsets camera lag during accelerated playback without snapping',()=>{
+ const points=normalizeRoute([{lat:45,lng:6},{lat:45.09,lng:6}]).points;
+ const options={auto:true,tilt:68,range:1800,lookAheadM:100,smoothingM:2200,smoothingPoints:50,floatDeg:0};
+ const speed=120; // metres per second of video
+ let compensated=null,old=null,last=null;
+ for(let i=0;i<=300;i++){
+  const t=i/30, distance=speed*t, future=speed*(t+CAMERA_FOLLOW_LEAD_SEC);
+  const desired=planFollowingCamera(points,distance,future,t,options);
+  const previousDesired=planFollowingCamera(points,distance,distance,t,options,null,false);
+  if(i===0){compensated=desired;old=previousDesired;continue;}
+  const next=smoothCameraPose(compensated,desired,1/30,{centerTau:CAMERA_FOLLOW_LEAD_SEC});
+  if(last)assert.ok(haversine(next.target,compensated.target)<speed/30*1.1,'Position advances smoothly');
+  last=compensated;compensated=next;old=smoothCameraPose(old,previousDesired,1/30,{centerTau:CAMERA_FOLLOW_LEAD_SEC});
+ }
+ const head=positionAtDistance(points,1200);
+ assert.ok(haversine(compensated.target,head)<12,'Predicted camera stays close to the progressing head');
+ assert.ok(haversine(old.target,head)>100,'The uncompensated filter falls far behind');
+ const stopped=planFollowingCamera(points,1000,1000,20,options);
+ assert.equal(stopped.target.lat,positionAtDistance(points,1000).lat);
+});
+
+test('triathlon camera follows the current discipline, including transitions and backward seeks',()=>{
+ const a=normalizeRoute([{lat:45,lng:6},{lat:45.01,lng:6}]);
+ const b=normalizeRoute([{lat:45.01,lng:6},{lat:45,lng:6}]);
+ const c=normalizeRoute([{lat:45,lng:6},{lat:45,lng:6.01}]);
+ const segments=[a,b,c].map((route,index,all)=>({index,coordinates:route.points,totalDistanceM:route.totalDistanceM,startDistanceM:all.slice(0,index).reduce((sum,item)=>sum+item.totalDistanceM,0)}));
+ const timing={stages:[{segmentIndex:0,startAtSec:1,endAtSec:10},{segmentIndex:1,startAtSec:12,endAtSec:20},{segmentIndex:2,startAtSec:22,endAtSec:30}],transitions:[{previousIndex:0,nextIndex:1,startAtSec:10,endAtSec:12},{previousIndex:1,nextIndex:2,startAtSec:20,endAtSec:22}]};
+ const select=time=>triathlonCameraSegment(segments,timing,time);
+ assert.equal(select(0).index,0);assert.equal(select(10.5).index,0);assert.equal(select(12).index,1);
+ assert.equal(select(20.5).index,1);assert.equal(select(22).index,2);assert.equal(select(40).index,2);assert.equal(select(5).index,0);
+ const opts={auto:true,tilt:68,range:1800,lookAheadM:650,smoothingM:2200,smoothingPoints:50,floatDeg:0};
+ const bicycle=segments[1], atStart=planFollowingCamera([...a.points,...b.points],bicycle.startDistanceM,bicycle.startDistanceM+100,12,opts,bicycle);
+ assert.ok(atStart.heading>165&&atStart.heading<195,`Bicycle points south: ${atStart.heading}`);
+ assert.ok(atStart.target.lat<45.01,'The target advances on bicycle, not on the previous swim track');
+ const swim=segments[0], nearEnd=swim.totalDistanceM-20;
+ const boundary=planFollowingCamera(a.points,nearEnd,swim.totalDistanceM+500,9.9,opts,swim);
+ assert.ok(Math.abs(boundary.target.lat-a.points.at(-1).lat)<1e-10,'Prediction stays on the active discipline');
+ assert.deepEqual(planFollowingCamera(a.points,nearEnd,swim.totalDistanceM+500,9.9,opts,swim),boundary);
+});

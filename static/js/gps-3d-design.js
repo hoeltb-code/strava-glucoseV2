@@ -1,4 +1,5 @@
 import {PANEL_THEME_TOKENS, STUDIO_THEMES} from './gps-3d-themes.js?v=5';
+import {poiServiceLabel,poiServiceFontRatio} from './gps-3d-poi.js?v=2';
 export {STUDIO_THEMES} from './gps-3d-themes.js?v=5';
 
 // Shared by preview, project files and the browser capture page.
@@ -63,7 +64,7 @@ export function createStudioDesignController(root, {getSettings, onChange}) {
 
 // The same renderer handles every registered marker style; classic returns false
 // so the caller can retain its original drawing without a theme-specific branch.
-export function drawStudioMapBadge(context, {design, x, y, anchorY, lines, color, kind, fontSize = 14}) {
+export function drawStudioMapBadge(context, {design, x, y, anchorY, lines, color, kind, fontSize = 14, serviceLabel = '', serviceScale = 1}) {
   const settings = normalizeStudioDesign(design), theme = STUDIO_THEMES[settings.theme], marker = theme.marker;
   if (!marker) return false;
   const kilometer = kind === 'km' ? theme.kilometer : null;
@@ -106,15 +107,23 @@ export function drawStudioMapBadge(context, {design, x, y, anchorY, lines, color
     if (!kilometer && marker.textStroke > 0 && outline > 0) context.strokeText(line, x, baseline);
     context.fillStyle = marker.ink; context.fillText(line, x, baseline);
   }
+  if (!kilometer && serviceLabel) {
+    context.font = `${marker.fontStyle} ${marker.fontWeight} ${fontSize * poiServiceFontRatio(serviceScale)}px ${marker.fontFamily}`;
+    context.fillStyle = '#fff'; context.textAlign = 'left'; context.textBaseline = 'bottom';
+    context.shadowColor = '#000'; context.shadowBlur = fontSize * .15;
+    context.fillText(serviceLabel, left, top - fontSize * .18);
+  }
   context.restore();
   return true;
 }
 
 // Older Google renderers accept SVG templates instead of DOM marker panels.
-export function createPoiPanelSvg(poi, color, textSize, design) {
+export function createPoiPanelSvg(poi, color, textSize, design, serviceScale = 1) {
   const ns = 'http://www.w3.org/2000/svg', fontSize = textSize * 4;
-  const height = Math.ceil(fontSize * 1.8);
-  const width = Math.min(4096, Math.max(Math.ceil(height * 2.5), Math.ceil(poi.name.length * fontSize * .65 + fontSize * 1.5)));
+  const bodyHeight = Math.ceil(fontSize * 1.8), serviceLabel = poiServiceLabel(poi);
+  const serviceFontSize = fontSize * poiServiceFontRatio(serviceScale);
+  const headerHeight = serviceLabel ? Math.ceil(serviceFontSize * 1.2 + fontSize * .2) : 0, height = bodyHeight + headerHeight;
+  const width = Math.min(4096, Math.max(Math.ceil(bodyHeight * 2.5), Math.ceil(poi.name.length * fontSize * .65 + fontSize * 1.5), serviceLabel ? Math.ceil(serviceLabel.length * serviceFontSize * .7 + Math.ceil(fontSize * .16) + 1) : 0));
   const padding = Math.ceil(fontSize * .16), settings = normalizeStudioDesign(design), marker = STUDIO_THEMES[settings.theme].marker;
   const node = (tag, attributes) => {
     const element = document.createElementNS(ns, tag);
@@ -122,10 +131,10 @@ export function createPoiPanelSvg(poi, color, textSize, design) {
     return element;
   };
   const svg = node('svg', {viewBox: `0 0 ${width} ${height}`, width, height});
-  const rect = node('rect', {x: padding / 2, y: padding / 2, width: width - padding, height: height - padding,
+  const rect = node('rect', {x: padding / 2, y: headerHeight + padding / 2, width: width - padding, height: bodyHeight - padding,
     rx: marker ? marker.radius : Math.max(4, padding / 3), fill: marker?.background ?? 'rgba(0,0,0,.5)',
     stroke: marker?.edge ?? color, 'stroke-width': marker ? padding * (.15 + marker.borderScale / 3 * .25 * settings.outlinePercent / 100) : Math.max(4, padding / 4)});
-  const text = node('text', {x: width / 2, y: height * (marker ? .59 : .5), fill: marker?.ink ?? '#fff',
+  const text = node('text', {x: width / 2, y: headerHeight + bodyHeight * (marker ? .59 : .5), fill: marker?.ink ?? '#fff',
     'font-family': marker?.fontFamily ?? 'Manrope, Arial, sans-serif', 'font-size': fontSize,
     'font-weight': marker?.fontWeight ?? 400, 'font-style': marker?.fontStyle ?? 'normal', 'text-anchor': 'middle', 'dominant-baseline': 'central'});
   text.textContent = poi.name;
@@ -134,10 +143,17 @@ export function createPoiPanelSvg(poi, color, textSize, design) {
     text.setAttribute('stroke', marker.edge);
     text.setAttribute('stroke-width', String(fontSize * marker.textStroke * settings.outlinePercent / 100));
     text.setAttribute('paint-order', 'stroke fill');
-    const caption = node('text', {x: width / 2, y: height * .2, fill: color,
+    const caption = node('text', {x: width / 2, y: headerHeight + bodyHeight * .2, fill: color,
       'font-family': marker.labelFontFamily, 'font-weight': marker.fontWeight, 'font-size': fontSize * .22, 'text-anchor': 'middle'});
     caption.textContent = marker.poiCaption;
-    svg.append(node('rect', {x: padding / 2, y: height - padding, width: width - padding, height: padding * .55, fill: color}), caption);
+    svg.append(node('rect', {x: padding / 2, y: headerHeight + bodyHeight - padding, width: width - padding, height: padding * .55, fill: color}), caption);
+  }
+  if (serviceLabel) {
+    const category = node('text', {x: padding / 2, y: headerHeight - fontSize * .18, fill: '#fff',
+      'font-family': marker?.fontFamily ?? 'Manrope, Arial, sans-serif',
+      'font-weight': marker?.fontWeight ?? 400, 'font-style': marker?.fontStyle ?? 'normal',
+      'font-size': Math.min(serviceFontSize, (width - padding) / (serviceLabel.length * .7)), 'text-anchor': 'start'});
+    category.textContent = serviceLabel; svg.append(category);
   }
   svg.append(text);
   const template = document.createElement('template'); template.content.append(svg);

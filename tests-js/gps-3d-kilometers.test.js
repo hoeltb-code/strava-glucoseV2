@@ -1,7 +1,9 @@
+import {transitionStemLength} from '../static/js/gps-3d-trace-appearance.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
+import {normalizePoiServiceType} from '../static/js/gps-3d-poi.js';
 import {clamp,positionAtDistance,timeAtStagedDistance} from '../static/js/gps-3d-core.js';
 import {normalizeTrailTrain,trailTrainSchedule,trailTrainStations} from '../static/js/gps-3d-trail-train.js';
 
@@ -20,8 +22,10 @@ test('global label sizes preserve individual POI and kilometer adjustments acros
   const change=(id,value)=>$(id).oninput({target:Object.assign($(id),{value})});
   const poi={fontSizePx:20};
   assert.equal(ctx.poiFontSize(poi),20);
+  assert.equal(ctx.poiServiceScale(),1);
   assert.equal(ctx.kilometerScale('0-1000'),1);
   change('hud-poi-scale',150);
+  change('hud-poi-service-scale',170);
   change('km-item-scale',125);
   change('hud-km-scale',80);
   ctx.project=JSON.parse(JSON.stringify(ctx.project));
@@ -30,6 +34,8 @@ test('global label sizes preserve individual POI and kilometer adjustments acros
   assert.equal(ctx.kilometerScale('0-1000'),1);
   assert.equal(ctx.kilometerScale('0-2000'),.8);
   assert.equal(ctx.poiFontSize(poi),30);
+  assert.equal(ctx.poiServiceScale(),1.7);
+  assert.equal($('hud-poi-service-scale').value,'170');
   assert.equal(ctx.poiFontSize({}),22.5);
   assert.equal(poi.fontSizePx,20);
   change('km-item-scale',100);
@@ -73,6 +79,14 @@ test('legacy projects retain the exact 85 m marker and stem height',()=>{
     assert.equal(marker.altitudeMode,'RELATIVE_TO_GROUND');
     assert.equal(line.path.at(-1).altitude,85);
   }
+});
+
+test('projects saved with fixed orientation display kilometer markers facing the camera',()=>{
+  const ctx=fixture();
+  ctx.project.labelSizes={kmOrientation:'fixed'};
+  ctx.adapter.syncKilometerMarkers();
+  assert.equal(ctx.adapter.kilometerNodes.size,2);
+  assert.ok([...ctx.adapter.kilometerNodes.values()].every(entry=>entry.marker&&entry.line));
 });
 
 test('height changes rebuild every marker and stem in single, comparison and triathlon modes',()=>{
@@ -147,6 +161,7 @@ test('station POIs migrate legacy names once and remain editable after reload or
       trailTrainStations,clamp,nearestRouteAltitude:()=>0,cityTourSettings:()=>({defaultDwellSec:5}),crypto,
     });
     const start=source.indexOf('function createTrailTrainStationPois('),end=source.indexOf('\nfunction notice(',start);
+    ctx.normalizePoiServiceType=normalizePoiServiceType;
     vm.runInContext(functionLine('normalizePoi')+'\n'+source.slice(start,end),ctx);
     assert.equal(ctx.ensureTrailTrainStationPois(),true);
     assert.equal(ctx.project.pois[0].name,'POI existant');
@@ -184,21 +199,45 @@ test('triathlon transition markers show the correct sport symbols and accessible
     {id:'bike-run',previousIndex:1,nextIndex:2,position:{lat:45,lng:6.1},previousColor:'#ffff00',nextColor:'#ff0088'},
   ];
   const ctx=vm.createContext({
-    Google3DAdapter:function(){},Map,Object,String,
-    isTriathlon:()=>true,isTrailTrain:()=>false,triathlonTiming:()=>({transitions}),triathlonAltitudeOffset:()=>0,
+    Google3DAdapter:function(){},Map,Object,String,project:{},transitionStemLength,verticalMapLinePath:undefined,
+    isTriathlon:()=>true,isTrailTrain:()=>false,triathlonTiming:()=>({transitions}),triathlonAltitudeOffset:index=>[0,1.5,7][index],
     TRIATHLON_DEFAULTS:[{label:'Natation'},{label:'Vélo'},{label:'Course à pied'}],
     document:{createElement:()=>new NodeDouble(),createElementNS:()=>new NodeDouble()},
   });
   const start=source.indexOf('Google3DAdapter.prototype.clearTransitionMarkers=');
   const end=source.indexOf('Google3DAdapter.prototype.syncKilometerMarkers=',start);
-  vm.runInContext(source.slice(start,end)+';adapter=new Google3DAdapter();',ctx);
-  ctx.adapter.lib={MarkerElement:NodeDouble};ctx.adapter.syncTransitionMarkers();
+  vm.runInContext(functionLine('verticalMapLinePath')+'\n'+source.slice(start,end)+';adapter=new Google3DAdapter();',ctx);
+  ctx.adapter.lib={MarkerElement:NodeDouble,Polyline3DElement:NodeDouble};ctx.adapter.syncTransitionMarkers();
   for(const [id,title,circleCounts] of [['swim-bike','Natation vers Vélo',[1,0,3]],['bike-run','Vélo vers Course à pied',[3,0,1]]]){
     const marker=ctx.adapter.transitionNodes.get(id).marker;
     const icons=marker.children[0].children[0].children[0];
+    assert.equal(marker.position.altitude,id==='swim-bike'?.5:2);
     assert.equal(marker.title,title);
     assert.equal(icons.attributes['aria-label'],title);
     assert.equal(icons.children.length,3);
     assert.deepEqual(Array.from(icons.children,svg=>svg.children.filter(child=>child.attributes.cx!==undefined).length),circleCounts);
   }
+  const previousT1=ctx.adapter.transitionNodes.get('swim-bike').marker,previousLine=ctx.adapter.transitionNodes.get('swim-bike').line;
+  assert.equal(previousT1.children[0].children.length,1); // No fixed CSS stem below the panel.
+  assert.equal(previousLine.path[0].altitude,0);
+  ctx.project.traceAppearance={transitionHeightsM:{t1:125,t2:45}};ctx.adapter.syncTransitionMarkers();
+  assert.equal(previousT1.removed,true);assert.equal(previousLine.removed,true);
+  assert.equal(ctx.adapter.transitionNodes.get('swim-bike').marker.position.altitude,125);
+  assert.equal(ctx.adapter.transitionNodes.get('bike-run').marker.position.altitude,45);
+  const t2=ctx.adapter.transitionNodes.get('bike-run').marker;
+  ctx.project=JSON.parse(JSON.stringify(ctx.project));ctx.project.traceAppearance.transitionHeightsM.t1=200;ctx.adapter.syncTransitionMarkers();
+  assert.equal(ctx.adapter.transitionNodes.get('swim-bike').marker.position.altitude,200);
+  assert.deepEqual(ctx.adapter.transitionNodes.get('bike-run').marker.position,t2.position);
+  assert.equal(ctx.adapter.transitionNodes.get('bike-run').marker.altitudeMode,'RELATIVE_TO_GROUND');
+  ctx.project.traceAppearance.transitionStemLengthsM={t1:0,t2:80};ctx.adapter.syncTransitionMarkers();
+  const ground=ctx.adapter.transitionNodes.get('swim-bike'),raised=ctx.adapter.transitionNodes.get('bike-run');
+  assert.equal(ground.marker.position.altitude,0);assert.equal(ground.line,null);assert.equal(ground.parts.length,1);
+  assert.equal(raised.line.path[0].altitude,1.5);assert.equal(raised.line.path[1].altitude,81.5);
+  assert.equal(raised.marker.position,raised.line.path[1]);assert.equal(raised.parts.length,2);
+  assert.equal(raised.line.path[0].lat,transitions[1].position.lat);
+  const appended=[];ctx.isCityTour=()=>false;ctx.adapter.map={append:node=>appended.push(node)};raised.visible=true;
+  vm.runInContext(source.split('\n').find(line=>line.startsWith('Google3DAdapter.prototype.reattachOverlays=')),ctx);
+  ctx.adapter.reattachOverlays();assert.ok(appended.includes(raised.line));assert.ok(appended.includes(raised.marker));
+  ctx.adapter.clearTransitionMarkers();assert.equal(raised.line.removed,true);assert.equal(raised.marker.removed,true);assert.equal(ctx.adapter.transitionNodes.size,0);
+
 });

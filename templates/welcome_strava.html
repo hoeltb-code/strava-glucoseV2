@@ -65,6 +65,7 @@
         </p>
       {% else %}
         <p>Souhaites-tu connecter Strava maintenant ?</p>
+        <p>Si tu n’as pas encore de compte Strava, termine d’abord sa création, puis reviens sur cette page pour le connecter. Commence et termine la connexion dans le même navigateur.</p>
         <p>
           <a href="/auth/strava?user_id={{ user.id }}&next=/ui/user/{{ user.id }}/profile" aria-label="Connect with Strava">
             <img src="{{ url_for('static', path='strava/btn_strava_connect_with_orange.svg') }}" width="237" height="48" alt="Connect with Strava">

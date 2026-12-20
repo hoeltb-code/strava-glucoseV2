@@ -177,7 +177,7 @@ class GpsStudioAccessTests(unittest.TestCase):
         hostname=main.urlsplit(main.settings.APP_BASE_URL or '').hostname or 'testserver'
         verification=httpx.Response(200,json={'success':True,'action':'organizer_quote','hostname':hostname},request=httpx.Request('POST','https://challenges.cloudflare.com/turnstile/v0/siteverify'))
         self.addCleanup(client.close)
-        for name,value in [('TURNSTILE_SITE_KEY','test-site'),('TURNSTILE_SECRET_KEY','test-secret')]:
+        for name,value in [('TURNSTILE_SITE_KEY','test-site'),('TURNSTILE_SECRET_KEY','test-secret'),('TURNSTILE_HOSTNAMES',hostname)]:
             setting=patch.object(main.settings,name,value)
             setting.start()
             self.addCleanup(setting.stop)
@@ -214,12 +214,16 @@ class GpsStudioAccessTests(unittest.TestCase):
         with self.client_for(None) as client, \
              patch.object(main.settings,'TURNSTILE_SITE_KEY','test-site'), \
              patch.object(main.settings,'TURNSTILE_SECRET_KEY','test-secret'), \
+             patch.object(main.settings,'TURNSTILE_HOSTNAMES','www.runningdataplan.com'), \
              patch.object(main,'_gps_organizer_admin_email',return_value='admin@example.com'), \
              patch.object(main,'_send_email_with_attachments') as send, \
              patch.object(main.httpx.AsyncClient,'post',new=AsyncMock()) as verify:
             page=client.get('/ui/gps-3d-studio-organizer').text
             self.assertIn('data-action="organizer_quote"',page)
             self.assertIn('turnstile/v0/api.js',page)
+            self.assertIn('render=explicit',page)
+            self.assertIn('id="organizer-quote-turnstile"',page)
+            self.assertIn('type="submit" disabled',page)
             self.assertNotIn('test-secret',page)
             self.assertEqual(client.post(url,data=payload).status_code,400)
             verify.assert_not_awaited()
@@ -232,10 +236,15 @@ class GpsStudioAccessTests(unittest.TestCase):
             self.assertEqual(client.post(url,data={**payload,'cf-turnstile-response':'token'}).status_code,503)
             send.assert_not_called()
             verify.side_effect=None
-            hostname=main.urlsplit(main.settings.APP_BASE_URL or '').hostname or 'testserver'
+            hostname='www.runningdataplan.com'
             verify.return_value=httpx.Response(200,json={'success':True,'action':'organizer_quote','hostname':hostname},request=httpx.Request('POST','https://test.invalid'))
             self.assertEqual(client.post(url,data={**payload,'cf-turnstile-response':'token'}).status_code,200)
             self.assertEqual(verify.call_args.kwargs['data'],{'secret':'test-secret','response':'token'})
+            send.assert_called_once()
+            # Cloudflare is the authority for single-use tokens; its replay
+            # rejection must gate the existing handler on every request.
+            verify.return_value=httpx.Response(200,json={'success':False,'error-codes':['timeout-or-duplicate']},request=httpx.Request('POST','https://test.invalid'))
+            self.assertEqual(client.post(url,data={**payload,'cf-turnstile-response':'token'}).status_code,400)
             send.assert_called_once()
             with patch.object(main.settings,'TURNSTILE_SECRET_KEY',None):
                 self.assertEqual(client.post(url,data={**payload,'cf-turnstile-response':'token'}).status_code,503)

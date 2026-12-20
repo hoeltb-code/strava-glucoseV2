@@ -61,3 +61,22 @@ de `skin` et ses règles CSS, tout en réutilisant les données existantes.
 Validation : `npm run test:studio`. Après modification du catalogue, incrémenter
 son paramètre `?v=` dans `gps-3d-design.js`, puis ceux des modules et feuilles
 modifiés dans leurs imports et dans `templates/gps_3d_studio.html`.
+
+
+## Types et taille des libellés de POI
+
+Dans l’inspecteur du POI, **Type de POI** propose **Standard**, **Base vie** et
+**Ravitaillement**. Les deux derniers affichent un libellé blanc, dans la police
+du nom, au-dessus du coin gauche du rectangle. Standard n’ajoute aucun libellé.
+Le choix est enregistré dans `poi.serviceType` et les anciens projets conservent
+le type Standard par défaut.
+
+Dans **Habillage & HUD → Taille des POI et des bornes km**, le slider
+**Base vie et ravitaillement** règle leur taille de 50 % à 250 %. À 100 %, le
+libellé mesure 55 % de la taille du nom (contre 45 % initialement). Ce facteur
+s’ajoute à l’échelle générale des POI et reste enregistré dans
+`project.labelSizes.poiService`. Il ne change pas la taille du nom ou des bornes.
+
+Les marqueurs HTML, le canvas de secours et les templates SVG partagent les
+libellés et le même facteur de taille via `gps-3d-poi.js`. L’espace nécessaire
+au-dessus du panneau est réservé pour éviter de couper le texte.

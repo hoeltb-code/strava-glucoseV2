@@ -131,6 +131,8 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import RedirectResponse, JSONResponse, HTMLResponse, Response, FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
+from app.strava_automation import strava_automation_status
+from app import turnstile
 
 from .logic import (
     select_window,
@@ -2929,6 +2931,8 @@ def startup_event():
     # 1) Créer les tables si elles n'existent pas (dont glucose_points)
     init_db()
     print("[DB] Tables vérifiées/créées.")
+    for issue in strava_automation_status(settings)["issues"]:
+        logger.warning("[STRAVA CONFIG] %s", issue)
     if not settings.ENABLE_BACKGROUND_WORKERS:
         print("[LOCAL] Workers automatiques désactivés (CGM, maintenance, rétention, enrichissement).")
         return
@@ -6730,7 +6734,7 @@ def gps_3d_studio_organizer(request: Request):
             "organizer_accounts_enabled": settings.ORGANIZER_ACCOUNTS_ENABLED,
             "organizer_account_name": organizer_name,
             "organizer_video_price_eur": GPS_ORGANIZER_VIDEO_PRICE_EUR,
-            "turnstile_site_key": settings.TURNSTILE_SITE_KEY if settings.TURNSTILE_SECRET_KEY else "",
+            "turnstile_site_key": settings.TURNSTILE_SITE_KEY if turnstile.configured(settings) else "",
         },
     )
     response.headers["Cache-Control"] = "private, no-store"
@@ -6902,30 +6906,20 @@ async def gps_3d_studio_organizer_quote(
         or not race or len(race) > 160 or not message or len(message) > 3000
     ):
         return JSONResponse({"detail": "Vérifiez les champs de votre demande et votre adresse e-mail."}, status_code=400)
-    if not settings.TURNSTILE_SITE_KEY or not settings.TURNSTILE_SECRET_KEY:
+    if not turnstile.configured(settings):
         logger.error("[GPS ORGANIZER] CAPTCHA non configuré")
         return JSONResponse({"detail": "Le formulaire est temporairement indisponible : protection anti-robot non configurée."}, status_code=503)
     if not captcha or len(captcha) > 2048:
         return JSONResponse({"detail": "Validez la vérification anti-robot avant l’envoi."}, status_code=400)
     try:
-        async with httpx.AsyncClient(timeout=10) as client:
-            verification = await client.post(
-                "https://challenges.cloudflare.com/turnstile/v0/siteverify",
-                data={"secret": settings.TURNSTILE_SECRET_KEY, "response": captcha},
-            )
-            verification.raise_for_status()
-            verified = verification.json()
-        if not isinstance(verified, dict):
-            raise ValueError("Invalid Turnstile response")
-    except (httpx.HTTPError, ValueError):
+        verified = await turnstile.verify_token(
+            captcha, secret=settings.TURNSTILE_SECRET_KEY,
+            action="organizer_quote", hostnames=turnstile.expected_hostnames(settings),
+        )
+    except turnstile.TurnstileUnavailable:
         logger.warning("[GPS ORGANIZER] vérification CAPTCHA indisponible")
         return JSONResponse({"detail": "Vérification anti-robot indisponible. Réessayez plus tard."}, status_code=503)
-    expected_hostname = urlsplit(settings.APP_BASE_URL or "").hostname or request.url.hostname
-    if (
-        verified.get("success") is not True
-        or verified.get("action") != "organizer_quote"
-        or verified.get("hostname") != expected_hostname
-    ):
+    if not verified:
         return JSONResponse({"detail": "Vérification anti-robot refusée ou expirée. Recommencez."}, status_code=400)
     admin_email = _gps_organizer_admin_email()
     if not admin_email:
@@ -9086,6 +9080,7 @@ def ui_user_profile(user_id: int, request: Request):
             "glucose_provider": glucose_provider,
             "glucose_source_active_label": glucose_source_active_label,
             "auto_block_enabled": auto_block_enabled,
+            "strava_automation": strava_automation_status(settings),
             "report_glucose": bool(
                 user_settings
                 and user_settings.report_include_glucose

@@ -14,10 +14,10 @@
   <label class="organizer-field">Votre projet *<textarea name="message" rows="4" maxlength="3000" required placeholder="Parcours, formats, date, voix off, musique…"></textarea></label>
   <p class="organizer-help">Ces informations servent à répondre à votre demande. La protection anti-robot est fournie par Cloudflare Turnstile. Consultez nos <a href="/conditions-utilisation">conditions d’utilisation</a> et la <a href="https://www.cloudflare.com/privacypolicy/" target="_blank" rel="noopener noreferrer">politique de confidentialité de Cloudflare</a>.</p>
   {% if turnstile_site_key %}
-  <div class="cf-turnstile" data-sitekey="{{ turnstile_site_key|e }}" data-action="organizer_quote" data-size="flexible"></div>
+  <div id="organizer-quote-turnstile" class="cf-turnstile" data-sitekey="{{ turnstile_site_key|e }}" data-action="organizer_quote" data-size="flexible"></div>
   {% else %}
   <p class="organizer-help" role="status">L’envoi est temporairement indisponible : la protection anti-robot doit être configurée.</p>
   {% endif %}
-  <button class="organizer-next" type="submit"{% if not turnstile_site_key %} disabled{% endif %}>Envoyer ma demande</button>
+  <button class="organizer-next" type="submit" disabled>Envoyer ma demande</button>
   <p id="organizer-quote-status" class="organizer-submit-status" role="status" aria-live="polite" hidden></p>
 </form>

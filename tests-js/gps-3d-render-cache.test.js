@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
-import {clamp, positionAtDistance, routeSliceAtDistance, routeLowerBound, routeUpperBound} from '../static/js/gps-3d-core.js';
+import {clamp, positionAtDistance, routeSliceAtDistance, routeLowerBound, routeUpperBound, smoothCameraPose, rollForTurn} from '../static/js/gps-3d-core.js';
 import {createRoutePathCache} from '../static/js/gps-3d-render-cache.js';
 import {beginProgressiveFrame, renderProgressiveLine, endProgressiveFrame} from '../static/js/gps-3d-progressive-line.js';
+import {CAMERA_FOLLOW_LEAD_SEC} from '../static/js/gps-3d-camera-motion.js';
 
 const route = Array.from({length: 2001}, (_, i) => ({lat: 45 + Math.sin(i / 80) / 100, lng: 6 + i / 100000, altitude: i % 17 ? i % 400 : undefined, distanceM: Math.floor(i / 2) * 5}));
 const legacySlice = (points, distance) => {
@@ -12,6 +13,102 @@ const legacySlice = (points, distance) => {
   return head ? [...points.filter(point => point.distanceM <= distance), head] : [];
 };
 const mapPoint = (point, altitude) => altitude === undefined ? {lat: point.lat, lng: point.lng} : {lat: point.lat, lng: point.lng, altitude};
+
+test('new camera points retain the visible heading without adding the global offset again', () => {
+  const source = readFileSync(new URL('../static/js/gps-3d-studio.js', import.meta.url), 'utf8');
+  const line = name => source.split('\n').find(value => value.startsWith(`function ${name}(`));
+  const inputs = new Map([
+    ['camera-mode', {value: 'follow'}],
+    ['camera-heading', {value: '0'}],
+    ['camera-tilt', {value: '60'}],
+  ]);
+  const context = vm.createContext({
+    clamp, project: {cameraKeyframes: [], cameraSettings: {}}, currentTime: 15,
+    currentCameraState: {range: 1000, tilt: 60, heading: 350}, currentTraceHead: null,
+    selectedCameraKeyframeId: null, inspectorSelection: null, crypto: {randomUUID: () => 'test'},
+    $: id => inputs.get(id), setCameraControls() {}, markDirty() {}, renderAll() {},
+  });
+  vm.runInContext(['cameraFrames', 'cameraHeadingOffset', 'offsetCameraHeading', 'addCameraKeyframe'].map(line).join('\n'), context);
+  assert.equal(context.cameraHeadingOffset(), 0);
+  assert.equal(context.offsetCameraHeading(350, 20), 10);
+  assert.equal(context.offsetCameraHeading(10, -20), 350);
+  context.project.cameraSettings.headingOffsetDeg = 30;
+  context.addCameraKeyframe();
+  assert.equal(context.project.cameraKeyframes[0].heading, 350);
+  context.project = JSON.parse(JSON.stringify(context.project));
+  assert.equal(context.cameraHeadingOffset(), 30);
+});
+
+test('camera motion sliders restore saved values and keep bounds ordered', () => {
+  const source = readFileSync(new URL('../static/js/gps-3d-studio.js', import.meta.url), 'utf8');
+  const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+  const nodes = new Map();
+  const $ = id => {
+    if (!nodes.has(id)) nodes.set(id, {value: '', nextElementSibling: {value: ''}, setAttribute() {}});
+    return nodes.get(id);
+  };
+  const motion = {
+    altitude: {enabled: true, min: 1447, max: 2170, periodSec: 30, configured: true},
+    tilt: {enabled: true, min: 50, max: 70, periodSec: 90, configured: true},
+    heading: {enabled: true, periodSec: 180},
+  };
+  const context = vm.createContext({
+    $, clamp, project: {cameraSettings: {motion}}, currentTime: 0,
+    markDirty() {}, renderAt() {}, cameraFrames: () => context.project.cameraKeyframes || [],
+  });
+  vm.runInContext([
+    section('const CAMERA_RANGE_MIN_M=', '\nfunction formatCameraRange('),
+    section('function defaultCameraMotion(', '\nfunction drawFallback('),
+  ].join('\n'), context);
+  context.restoreCameraMotion();
+  context.bindCameraMotion();
+  assert.equal($('camera-motion-altitude-min').nextElementSibling.value, '1 447 m');
+  assert.equal(motion.altitude.min, 1447);
+  assert.equal(motion.altitude.periodSec, 30);
+  const min = $('camera-motion-altitude-min');
+  min.value = '1000';
+  min.oninput();
+  assert.equal(motion.altitude.min, 2170);
+  assert.equal(min.nextElementSibling.value, '2 170 m');
+  const maxTilt = $('camera-motion-tilt-max');
+  maxTilt.value = '20';
+  maxTilt.oninput();
+  assert.equal(motion.tilt.max, 50);
+  const period = $('camera-motion-heading-period');
+  period.value = '0';
+  period.oninput();
+  assert.equal(motion.heading.periodSec, 5);
+  period.onkeydown({key: 'ArrowRight', preventDefault() {}});
+  assert.equal(motion.heading.periodSec, 6);
+  period.value = '1000';
+  period.oninput();
+  assert.equal(motion.heading.periodSec, 3600);
+
+  assert.equal(context.project.cameraSettings.motion.enabled, false);
+  $('camera-motion-enabled').onchange({target: {checked: true}});
+  assert.equal(context.project.cameraSettings.motion.enabled, true);
+  assert.equal($('camera-motion-controls').hidden, false);
+  context.project.cameraKeyframes = [{timeSec: 20}];
+  context.renderCameraMotionAvailability();
+  assert.equal($('camera-motion-enabled').disabled, true);
+  assert.equal($('camera-motion-controls').disabled, true);
+  assert.equal($('camera-motion-keyframes-hint').hidden, false);
+  assert.equal(context.project.cameraSettings.motion.enabled, true);
+  context.project.cameraKeyframes = [];
+  context.renderCameraMotionAvailability();
+  assert.equal($('camera-motion-enabled').disabled, false);
+  assert.equal($('camera-motion-controls').disabled, false);
+  assert.equal($('camera-motion-keyframes-hint').hidden, true);
+  assert.equal(context.project.cameraSettings.motion.enabled, true);
+  context.project.cameraSettings = {};
+  context.cameraRangeControlValue = () => 1800;
+  $('camera-default-tilt').value = '68';
+  context.restoreCameraMotion();
+  for (const key of ['altitude', 'tilt', 'heading']) {
+    assert.equal(context.project.cameraSettings.motion[key].enabled, false);
+    assert.equal($(`camera-motion-${key}`).checked, false);
+  }
+});
 
 test('Studio elevation HUD shows live altitude and independently toggles the graph and counters', () => {
   const source = readFileSync(new URL('../static/js/gps-3d-studio.js', import.meta.url), 'utf8');
@@ -35,7 +132,7 @@ test('Studio elevation HUD shows live altitude and independently toggles the gra
   const render = vm.runInContext([
     section('const ELEVATION_PROFILE_COUNTERS=', '\n'),
     section('function elevationProfileAltitudeAtDistance(', '\nfunction routeGainAtDistance('),
-    section('function renderElevationProfileHud(', '\nfunction renderTimeline('),
+    section('function elevationProfileSource(', '\nfunction renderTimeline('),
     'renderElevationProfileHud',
   ].join('\n'), context);
   const item = name => $(`elevation-profile-${name}`);
@@ -124,7 +221,7 @@ test('the real map adapter keeps separate paths in single, comparison, city, tri
     });
     vm.runInContext(source.slice(start, end) + ';adapter=new Google3DAdapter();', context);
     const adapter = context.adapter;
-    Object.assign(adapter, {map: {}, route: node(), routeGloss: node(), comparisonRoute: node(),
+    Object.assign(adapter, {map: {}, route: node(), routeGloss: node(), routeGlint: node(), comparisonRoute: node(),
       triathlonRoutes: Array.from({length: 3}, () => ({route: node(), gloss: node()})),
       poiNodes: new Map(), kilometerNodes: new Map(), transitionNodes: new Map(),
       setOverlayAttached(element, attached) { if (!element) return false; const changed = element.isConnected !== attached; element.isConnected = attached; return changed; },
@@ -138,17 +235,57 @@ test('the real map adapter keeps separate paths in single, comparison, city, tri
         visibleSegments: Array.from({length: 3}, (_, index) => {const coordinates=mode==='trail-train'?route.map(point=>({...point,lng:point.lng+index})):route;return {coordinates, points: legacySlice(coordinates, current), localDistanceM: current, endDistanceM: 10000 + index, color: '#ffcc00'}}),
       };
       adapter.render(state);
+      assert.equal(adapter.routeGlint.isConnected, false);
       if (mode === 'triathlon' || mode === 'trail-train') {
         for (const [index, entry] of adapter.triathlonRoutes.entries()) {
           const coordinates=state.visibleSegments[index].coordinates,expected=full&&mode==='trail-train'?coordinates:legacySlice(coordinates,current);
           assert.deepEqual(entry.route.path, expected.map(point => mapPoint(point, 2 + index * 2)));
-          assert.deepEqual(entry.gloss.path, expected.map(point => mapPoint(point, 2 + index * 2 + .12)));
+          assert.equal(entry.gloss.path, undefined);
+          assert.equal(entry.gloss.isConnected, false);
+          assert.equal(entry.route.outerWidth, 0);
         }
       } else {
         assert.deepEqual(adapter.route.path, visible.map(point => mapPoint(point)));
-        assert.deepEqual(adapter.routeGloss.path, adapter.route.path);
+        assert.equal(adapter.routeGloss.path, undefined);
+        assert.equal(adapter.routeGloss.isConnected, false);
+        assert.equal(adapter.route.outerWidth, 0);
         if (mode === 'comparison') assert.deepEqual(adapter.comparisonRoute.path, state.comparisonVisible.map(point => mapPoint(point)));
       }
     }
   }
 });
+
+
+test('the Google map keeps camera position, heading and tilt smooth during playback and frame capture', () => {
+  const start = sourceForCamera().lastIndexOf('Google3DAdapter.prototype.render=function(state){');
+  const end = sourceForCamera().indexOf('\nfunction bindDuration()', start);
+  const context = vm.createContext({
+    Google3DAdapter: function () {}, beginProgressiveFrame, endProgressiveFrame, clamp, smoothCameraPose, rollForTurn, CAMERA_FOLLOW_LEAD_SEC, Map, Number, Math, performance,
+    raceMode: {renderMap() {}}, raceCheckpoints: {renderMap() {}}, playing: true,
+    project: {route: {style: {strokeColor: '#fff', strokeWidth: 7}}}, isTriathlon: () => false, isTrailTrain: () => false, isComparison: () => false,
+    activeTraceSegment: () => null, frameCaptureJob: null, videoRecorder: null,
+  });
+  vm.runInContext(sourceForCamera().slice(start, end) + ';adapter=new Google3DAdapter();', context);
+  const adapter = context.adapter;
+  Object.assign(adapter, {map: {}, poiNodes: new Map(), kilometerNodes: new Map(), transitionNodes: new Map(),
+    setOverlayAttached() {}, syncPois() {}, syncKilometerMarkers() {}, syncTransitionMarkers() {},
+  });
+  const head = {lat:45.123, lng:6.456, altitude:1234};
+  const previous = {target: {lat:45, lng:6, altitude:1000}, heading:10, tilt:50, range:1000};
+  const state = {head, distance:0, time:20, pois:[], camera: {mode:'follow', target:head, heading:90, tilt:70, range:2000}};
+  for (const capture of [null, {renderingFrameIndex:10}]) {
+    adapter.cameraPose = structuredClone(previous); adapter.lastCameraMode='follow'; adapter.lastCameraFrame=performance.now()-16;
+    context.frameCaptureJob = capture;
+    adapter.render(state);
+    assert.ok(adapter.map.center.lat > previous.target.lat && adapter.map.center.lat < head.lat, 'Position moves smoothly toward the route');
+    assert.ok(adapter.map.center.lng > previous.target.lng && adapter.map.center.lng < head.lng);
+    assert.ok(adapter.map.heading > 10 && adapter.map.heading < 90, 'Heading remains smoothly animated');
+    assert.ok(adapter.map.tilt > 50 && adapter.map.tilt < 70, 'Inclination remains smoothly animated');
+  }
+  adapter.cameraPose = structuredClone(previous); adapter.lastCameraMode='follow';
+  context.frameCaptureJob = null;
+  adapter.render({...state, cityTour:true});
+  assert.ok(adapter.map.center.lat < head.lat, 'City tours retain their camera transitions');
+});
+
+function sourceForCamera() {return readFileSync(new URL('../static/js/gps-3d-studio.js', import.meta.url), 'utf8');}

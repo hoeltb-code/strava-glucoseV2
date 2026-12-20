@@ -547,9 +547,9 @@
 {% endblock %}
 {% block extra_js %}
 {% if not organizer_admin and not organizer_render_job_id and not organizer_preview_only %}
-<script src="/static/js/gps-3d-organizer-quote.js?v=1" defer></script>
+<script src="/static/js/gps-3d-organizer-quote.js?v=2"></script>
 <script src="/static/js/gps-3d-organizer-videos.js?v=1" defer></script>
-{% if turnstile_site_key %}<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>{% endif %}
+{% if turnstile_site_key %}<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onOrganizerQuoteTurnstileLoad&amp;render=explicit" async defer></script>{% endif %}
 {% endif %}
 {% if organizer_admin %}
 <script type="module" src="/ui/gps-3d-studio/organizer-assets/gps-3d-organizer-admin.js?v=12"></script>

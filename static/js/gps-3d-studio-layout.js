@@ -68,7 +68,7 @@ export function createStudioLayout() {
     mode() { return selectedText('route-mode') },
     trace() {
       if (!visible('trace-window-fields')) return 'Trace masquée'
-      return `${shortTime(value('trace-start'))} → ${shortTime(value('trace-finish'))} · ${value('trace-width')} px`
+      return `${$('trace-appearance-controls')?.dataset.traceSummary || 'Classique'} · ${value('trace-width')} px · ${shortTime(value('trace-start'))} → ${shortTime(value('trace-finish'))}`
     },
     hud() {
       const active = [['elevation-profile-enabled', 'Profil', 'elevation-profile-settings'], ['trace-kilometers-enabled', 'Km', 'global-km-toggle'], ['city-title-enabled', 'Titre'], ['weather-enabled', 'Météo']]

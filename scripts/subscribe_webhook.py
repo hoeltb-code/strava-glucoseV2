@@ -1,5 +1,6 @@
 """List or create the Strava push subscription without deleting existing subscriptions."""
 
+import argparse
 import os
 import sys
 
@@ -7,7 +8,7 @@ import httpx
 from dotenv import load_dotenv
 
 
-def main() -> int:
+def main(*, list_only: bool = False) -> int:
     load_dotenv()
     client_id = os.getenv("STRAVA_CLIENT_ID")
     client_secret = os.getenv("STRAVA_CLIENT_SECRET")
@@ -19,14 +20,15 @@ def main() -> int:
     ).rstrip("/")
     subscriptions_url = f"{api_base_url}/push_subscriptions"
 
-    if not all((client_id, client_secret, verify_token, callback_url)):
+    required = (client_id, client_secret) if list_only else (client_id, client_secret, verify_token, callback_url)
+    if not all(required):
         print(
-            "Missing environment variables: STRAVA_CLIENT_ID, STRAVA_CLIENT_SECRET, "
-            "STRAVA_VERIFY_TOKEN, CALLBACK_URL",
+            "Missing environment variables: STRAVA_CLIENT_ID, STRAVA_CLIENT_SECRET"
+            + ("" if list_only else ", STRAVA_VERIFY_TOKEN, CALLBACK_URL"),
             file=sys.stderr,
         )
         return 2
-    if not callback_url.startswith("https://"):
+    if not list_only and not callback_url.startswith("https://"):
         print("CALLBACK_URL must use HTTPS.", file=sys.stderr)
         return 2
 
@@ -38,6 +40,14 @@ def main() -> int:
             subscriptions = response.json()
             if not isinstance(subscriptions, list):
                 raise ValueError("Strava returned an invalid subscription list.")
+
+            if list_only:
+                if not subscriptions:
+                    print("No Strava subscription exists for this application.")
+                for subscription in subscriptions:
+                    print(f"STRAVA_WEBHOOK_SUBSCRIPTION_ID={subscription.get('id')}")
+                    print(f"Registered webhook callback: {subscription.get('callback_url')}")
+                return 0
 
             existing = next(
                 (sub for sub in subscriptions if sub.get("callback_url") == callback_url),
@@ -80,9 +90,13 @@ def main() -> int:
             )
             return 1
     except (httpx.HTTPError, ValueError) as exc:
-        print(f"Strava subscription operation failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        # HTTP exception URLs can contain client_secret in their query string.
+        print(f"Strava subscription operation failed ({type(exc).__name__}); no credentials displayed.", file=sys.stderr)
         return 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--list", action="store_true", help="List existing subscriptions without creating or changing any subscription.")
+    args = parser.parse_args()
+    sys.exit(main(list_only=args.list))

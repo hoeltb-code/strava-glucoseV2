@@ -134,6 +134,15 @@
         <span class="profile-kicker">MES PRÉFÉRENCES</span>
         <h2 class="settings-panel-title">Enrichir Strava</h2>
         <p class="settings-panel-intro">Choisis si Running Data Plan complète automatiquement la description de tes nouvelles activités Strava.</p>
+        {% if strava_automation is defined and not strava_automation.ready %}
+          <div class="data-note" role="status">
+            <strong>L’envoi automatique vers Strava est actuellement indisponible sur le serveur.</strong>
+            Tes préférences sont conservées ; cocher ces options ne réactive pas le service.
+            {% if request.session.get('user_id') == admin_user_id|default(1) %}
+              <ul>{% for issue in strava_automation.issues %}<li>{{ issue }}</li>{% endfor %}</ul>
+            {% endif %}
+          </div>
+        {% endif %}
         <form method="post" action="/ui/user/{{ user.id }}/profile">
           <input type="hidden" name="profile_section" value="enrich">
           {% if request.query_params.get('saved') == 'enrich' %}<p class="profile-saved" role="status">Modifications enregistrées.</p>{% endif %}

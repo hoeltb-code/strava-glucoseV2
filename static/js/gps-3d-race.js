@@ -1,8 +1,9 @@
+import {RUNNER_COLORS,resolvedTraceStyle,traceHeadMetrics,traceHeadColor} from './gps-3d-trace-appearance.js?v=5';
 import {clamp, normalizeRoute, positionAtDistance, movingPaceRange} from './gps-3d-core.js?v=23';
 import {createProgressiveLine} from './gps-3d-progressive-line.js?v=1';
 import {referenceRunner, runnerDuration, raceStatesAtTime, raceVideoTimeAtDistance, normalizeRacePaceScale, parseRacePaceBound, formatRacePaceBound, runnerPaceGaugeLevel} from './gps-3d-race-core.js?v=5';
 
-const COLORS = ['#28D7FF', '#FF4D8D', '#9EFF67', '#F9D423', '#B48AFF', '#FF975C'];
+const COLORS = RUNNER_COLORS;
 const FONT_FIELDS = ['name', 'totals', 'pace', 'labels'];
 const validColor = value => /^#[0-9a-f]{6}$/i.test(String(value || ''));
 const km = value => (Math.max(0, Number(value) || 0) / 1000).toLocaleString('fr-FR', {minimumFractionDigits: 1, maximumFractionDigits: 1});
@@ -180,7 +181,7 @@ export function createRaceMode(api) {
       else if (input.type === 'range') { runner[field] = Number(input.value); input.nextElementSibling.value = `${input.value}${field === 'smoothingSec' ? ' s' : ' %'}`; }
       else runner[field] = field === 'name' ? input.value.slice(0, 60) : input.value;
       if (field === 'smoothingSec') return;
-      if (field === 'name') { card.querySelector('.race-runner-title').textContent = runner.name || 'Coureur'; updateReferenceOptions(); }
+      if (field === 'name') { card.querySelector('.race-runner-title').textContent = runner.name || 'Coureur'; updateReferenceOptions(); api.appearanceChanged?.(); }
       if (cameraRunner()?.id === runner.id && field === 'color') syncReference();
       api.changed();
       api.renderAt();
@@ -229,7 +230,7 @@ export function createRaceMode(api) {
       input.nextElementSibling.value = `${fonts[field]} %`;
     }
     syncReference();
-    for (const id of ['single-route-import', 'triathlon-route-import', 'reverse-route', 'track-picker-wrap', 'single-trace-color', 'physio-settings']) $(id).hidden = true;
+    for (const id of ['single-route-import', 'triathlon-route-import', 'reverse-route', 'track-picker-wrap', 'physio-settings']) $(id).hidden = true;
     $('trace-finish').value = api.formatTime(api.getProject().route.traceFinishAtSec);
     const race = settings(), ref = reference(), followed = cameraRunner();
     const route = api.getProject().route;
@@ -242,8 +243,9 @@ export function createRaceMode(api) {
     for (const runner of race.runners) {
       const card = document.createElement('article'); card.className = 'race-runner-settings'; card.dataset.runnerId = runner.id;
       // Only static markup is inserted; names and filenames are assigned as text.
-      card.innerHTML = '<strong class="race-runner-title"></strong><small class="race-runner-file"></small><label>Nom du coureur<input data-field="name" maxlength="60"></label><label>Couleur<input data-field="color" type="color"></label><label class="option-toggle"><input data-field="showLabel" type="checkbox"> Nom sur la carte</label><label class="option-toggle"><input data-field="showHud" type="checkbox"> Afficher son bloc de données</label><label>Position horizontale<span class="range-field"><input data-field="xPercent" type="range" min="5" max="95"><output></output></span></label><label>Position verticale<span class="range-field"><input data-field="yPercent" type="range" min="5" max="95"><output></output></span></label><label>Taille du bloc<span class="range-field"><input data-field="scalePercent" type="range" min="50" max="180"><output></output></span></label><label>Lissage de l’allure<span class="range-field"><input data-field="smoothingSec" type="range" min="1" max="300"><output></output></span></label><button type="button" class="danger" data-remove-runner>Retirer ce coureur</button>';
+      card.innerHTML = '<strong class="race-runner-title"></strong><small class="race-runner-file"></small><label>Nom du coureur<input data-field="name" maxlength="60"></label><span class="trace-route-swatch" aria-hidden="true"></span><label class="option-toggle"><input data-field="showLabel" type="checkbox"> Nom sur la carte</label><label class="option-toggle"><input data-field="showHud" type="checkbox"> Afficher son bloc de données</label><label>Position horizontale<span class="range-field"><input data-field="xPercent" type="range" min="5" max="95"><output></output></span></label><label>Position verticale<span class="range-field"><input data-field="yPercent" type="range" min="5" max="95"><output></output></span></label><label>Taille du bloc<span class="range-field"><input data-field="scalePercent" type="range" min="50" max="180"><output></output></span></label><label>Lissage de l’allure<span class="range-field"><input data-field="smoothingSec" type="range" min="1" max="300"><output></output></span></label><button type="button" class="danger" data-remove-runner>Retirer ce coureur</button>';
       card.querySelector('.race-runner-title').textContent = runner.name;
+      card.querySelector('.trace-route-swatch').style.backgroundColor = runner.color;
       card.querySelector('.race-runner-file').textContent = `${runner.filename} · ${km(runner.totalDistanceM)} km · ${raceTime(runnerDuration(runner))}`;
       for (const input of card.querySelectorAll('[data-field]')) {
         const field = input.dataset.field;
@@ -317,10 +319,12 @@ export function createRaceMode(api) {
       const distance = Number(sample?.routeDistanceM) || 0, position = sample && positionAtDistance(runner.coordinates, distance);
       const visible = sample && (state.started || full);
       const width = api.getProject().route.style.strokeWidth;
-      if (entry.color !== runner.color) { entry.head.strokeColor = runner.color; entry.color = runner.color; }
-      if (entry.width !== width) { entry.head.strokeWidth = Math.max(10, width * 1.6); entry.width = width; }
+      const headColor = traceHeadColor(api.getProject(), runner.color);
+      if (entry.headColor !== headColor) { entry.head.strokeColor = headColor; entry.headColor = headColor; }
+      const headMetrics = traceHeadMetrics(api.getProject(), cameraRange, width);
+      if (entry.headWidth !== headMetrics.strokeWidth) { entry.head.strokeWidth = headMetrics.strokeWidth; entry.headWidth = headMetrics.strokeWidth; }
       const now = performance.now();
-      if (!visible) entry.progressive.hide();
+      if (!visible || resolvedTraceStyle(api.getProject(), runner.id) !== 'classic') entry.progressive.hide();
       else if (!entry.line.isConnected || !api.isPlaying() || !entry.lastUpdate || now - entry.lastUpdate >= 50) {
         entry.progressive.update(runner.coordinates, distance, {full, optimize: api.getProject().route.longTraceOptimization !== false, altitude: 2 + index * .4, style: {strokeColor: runner.color, strokeWidth: width, outerWidth: 0, zIndex: 4}});
         entry.lastUpdate = now;
@@ -328,7 +332,7 @@ export function createRaceMode(api) {
       const showHead = !!position && state.started;
       adapter.setOverlayAttached(entry.head, showHead);
       if (showHead) {
-        const radius = clamp((cameraRange || 1800) * .003, 3, 22);
+        const radius = headMetrics.radiusM;
         if (entry.headLat !== position.lat || entry.headLng !== position.lng || entry.headRadius !== radius) {
           entry.head.path = api.headCircle(position, radius);
           entry.headLat = position.lat; entry.headLng = position.lng; entry.headRadius = radius;

@@ -82,6 +82,7 @@ class Settings(BaseSettings):
     GPS_ORGANIZER_ADMIN_EMAIL: str | None = Field(default=None)
     TURNSTILE_SITE_KEY: str | None = Field(default=None)
     TURNSTILE_SECRET_KEY: str | None = Field(default=None)
+    TURNSTILE_HOSTNAMES: str | None = Field(default=None)
     ORGANIZER_ACCOUNTS_ENABLED: bool = Field(default=False)
     ROUTE_GENERATOR_REQUEST_BUDGET: int = Field(default=20, ge=1, le=20)
     ROUTE_GENERATOR_REQUEST_INTERVAL: float = Field(default=1.0, ge=1, le=60)

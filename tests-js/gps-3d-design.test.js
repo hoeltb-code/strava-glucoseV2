@@ -157,3 +157,56 @@ test('KM tags stay smaller than POIs and use their route color for both fill and
     }
   }
 });
+
+test('canvas service labels sit above the POI at its left edge in the name font, without affecting KM tags', () => {
+  function render(theme, serviceLabel, kind = 'poi') {
+    const texts = [], boxes = [];
+    const context = new Proxy({globalAlpha: 1, measureText: text => ({width: text.length * 8}),
+      roundRect(...box) {boxes.push(box);},
+      fillText(text, x, y) {texts.push({text, x, y, font: this.font, color: this.fillStyle, align: this.textAlign, baseline: this.textBaseline});}},
+    {get: (target, key) => key in target ? target[key] : () => {}});
+    const drawn = drawStudioMapBadge(context, {design: {theme}, x: 150, y: 120, lines: ['COL DES TESTS'], color: '#abc123', kind, fontSize: 24, serviceLabel});
+    return {drawn, texts, box: boxes[0]};
+  }
+  for (const [theme, spec] of Object.entries(STUDIO_THEMES)) {
+    if (!spec.marker) {assert.equal(render(theme, 'Base vie').drawn, false); continue;}
+    const standard = render(theme, ''), service = render(theme, 'Ravitaillement');
+    assert.deepEqual(service.box, standard.box, `${theme}: an external label must not resize the rectangle`);
+    const label = service.texts.find(text => text.text === 'Ravitaillement');
+    assert.equal(label.x, service.box[0]); assert.ok(label.y < service.box[1]);
+    assert.equal(label.align, 'left'); assert.equal(label.baseline, 'bottom'); assert.equal(label.color, '#fff');
+    assert.equal(label.font, `${spec.marker.fontStyle} ${spec.marker.fontWeight} ${24 * .55}px ${spec.marker.fontFamily}`);
+    assert.deepEqual(render(theme, 'Base vie', 'km').texts.map(text => text.text), ['COL DES TESTS']);
+  }
+});
+
+test('SVG service labels reserve space above the rectangle without clipping and respect the global font scale', () => {
+  const oldDocument = globalThis.document;
+  const element = tag => ({tag, attributes: {}, children: [], content: {append() {}},
+    setAttribute(name, value) {this.attributes[name] = value;}, append(...nodes) {this.children.push(...nodes);}});
+  globalThis.document = {createElementNS: (_, tag) => element(tag), createElement: element};
+  try {
+    for (const theme of Object.keys(STUDIO_THEMES)) for (const [serviceType, label] of [['base-vie', 'Base vie'], ['ravitaillement', 'Ravitaillement']]) for (const poiName of ['<refuge & col>', 'O']) for (const scale of [.5, 1, 2.5]) {
+      const poi = {name: poiName, serviceType};
+      const standard = createPoiPanelSvg({name: poi.name}, '#abc123', 15, {theme}).svg;
+      const svg = createPoiPanelSvg(poi, '#abc123', 15, {theme}, scale).svg;
+      const rect = svg.children[0], category = svg.children.find(node => node.textContent === label), name = svg.children.at(-1);
+      assert.equal(category.tag, 'text'); assert.equal(category.attributes.fill, '#fff');
+      assert.equal(category.attributes.x, rect.attributes.x); assert.equal(category.attributes['text-anchor'], 'start');
+      for (const key of ['font-family', 'font-weight', 'font-style']) assert.equal(category.attributes[key], name.attributes[key]);
+      assert.equal(Number(category.attributes['font-size']), Number(name.attributes['font-size']) * .55 * scale);
+      assert.ok(Number(category.attributes.y) < Number(rect.attributes.y));
+      assert.ok(Number(category.attributes.y) - Number(category.attributes['font-size']) >= 0, `${theme}: category ascenders fit inside the SVG`);
+      assert.ok(Number(rect.attributes.width) >= Number(standard.children[0].attributes.width));
+      assert.equal(rect.attributes.height, standard.children[0].attributes.height);
+      assert.ok(Number(svg.attributes.width) >= Number(standard.attributes.width));
+      assert.ok(Number(svg.attributes.height) > Number(standard.attributes.height));
+      assert.equal(Number(rect.attributes.y) + Number(rect.attributes.height), Number(svg.attributes.height) - Number(rect.attributes.x));
+      assert.equal(name.textContent, poi.name);
+    }
+    const plain = createPoiPanelSvg({name: 'Col'}, '#abc123', 15, {}).svg;
+    for (const serviceType of ['standard', 'unknown', '<script>']) {
+      assert.equal(JSON.stringify(createPoiPanelSvg({name: 'Col', serviceType}, '#abc123', 15, {}).svg), JSON.stringify(plain));
+    }
+  } finally {globalThis.document = oldDocument;}
+});

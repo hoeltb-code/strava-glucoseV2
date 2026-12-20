@@ -139,7 +139,7 @@
   border-right:1px solid var(--design-edge);border-bottom:1px solid var(--design-edge);
   transform:translateX(-50%) rotate(45deg);
 }
-.gps-studio[data-studio-skin="panel"] :is(.gps-poi-map-text,.gps-poi-map-text>span,.gps-km-text){
+.gps-studio[data-studio-skin="panel"] :is(.gps-poi-map-text,.gps-poi-map-text>span,.gps-poi-service-label,.gps-km-text){
   font-family:var(--design-font)!important;
   font-style:var(--design-font-style)!important;
   font-weight:var(--design-weight)!important;letter-spacing:-.02em;color:#fff;

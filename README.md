@@ -249,15 +249,28 @@ L'envoi du formulaire nécessite Cloudflare Turnstile : configurer
 `TURNSTILE_SITE_KEY` et `TURNSTILE_SECRET_KEY` dans l'environnement, avec les
 domaines autorisés dans le tableau de bord Cloudflare. La clé secrète reste
 côté serveur ; chaque jeton est vérifié avec l'action `organizer_quote` et
-le domaine de `APP_BASE_URL` (ou celui de la requête en développement).
+les domaines de `TURNSTILE_HOSTNAMES` (liste séparée par des virgules), ou le
+domaine de `APP_BASE_URL` si cette liste est absente. En production, utiliser
+`TURNSTILE_HOSTNAMES=www.runningdataplan.com`, sans domaine local.
 Sans configuration ou si la vérification échoue, aucun e-mail n'est envoyé.
 Le destinataire et le SMTP utilisent la configuration Organizer existante.
+Voir [la configuration et la validation Turnstile](docs/turnstile.md).
 
 La page `/ui/gps-3d-studio` permet d'importer une trace GPX, KML ou GeoJSON,
 de synchroniser sa progression et des POI sur une timeline, d'ajouter une voix
 off et de sauvegarder le projet en JSON. Le format **9:16 (vertical)** est
 sélectionné à l'ouverture du Studio ; le **16:9 (horizontal)** reste disponible
 au-dessus de l'aperçu. Un projet JSON retrouve le format qui y est enregistré.
+
+Dans **Caméra**, dépliez **Réglage global vidéo** : « Gauche / droite » décale l’angle
+de suivi sur toute la vidéo, points caméra compris. Les angles des points sont
+réglés avant ce décalage. Le réglage est sauvegardé dans le projet JSON.
+Les options d’oscillation font alterner l’angle choisi, ou varier l’altitude
+et l’inclinaison entre leurs limites, avec une durée d’aller-retour réglable.
+Des curseurs permettent d’ajuster ces limites et durées.
+Ces options sont activées pour les nouveaux projets et sauvegardées dans le JSON.
+Les anciens projets conservent leurs réglages. Les points caméra restent
+prioritaires sur ces mouvements automatiques.
 
 Dans **Habillage & HUD → Taille des POI et des bornes km**, deux curseurs
 indépendants ajustent les libellés existants et futurs. À 100 %, les tailles

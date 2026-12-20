@@ -2,6 +2,7 @@
 
 from typing import Optional
 import hmac
+import logging
 import secrets
 from urllib.parse import urlencode, urlsplit
 
@@ -19,28 +20,112 @@ router = APIRouter(tags=["auth-strava"])
 templates = Jinja2Templates(directory="templates")
 _STATE_SERIALIZER = URLSafeTimedSerializer(settings.SECRET_KEY, salt="strava-oauth-state")
 OAUTH_STATE_MAX_AGE_SECONDS = 600
+MAX_PENDING_STATES = 5
+logger = logging.getLogger(__name__)
+
+
+class OAuthStateError(HTTPException):
+    def __init__(self, reason: str):
+        super().__init__(400, "Invalid or expired OAuth state returned by Strava")
+        self.reason = reason
+
+
+def _pending_nonces(session: dict) -> list[str]:
+    pending = session.get("strava_oauth_nonces", [])
+    nonces = [value for value in pending if isinstance(value, str) and value] if isinstance(pending, list) else []
+    legacy = session.get("strava_oauth_nonce")
+    if isinstance(legacy, str) and legacy and legacy not in nonces:
+        nonces.append(legacy)
+    return nonces[-MAX_PENDING_STATES:]
+
+
+def _consume_nonce(session: dict, nonce: str) -> None:
+    remaining = [value for value in _pending_nonces(session) if not hmac.compare_digest(value, nonce)]
+    if remaining:
+        session["strava_oauth_nonces"] = remaining
+        session["strava_oauth_nonce"] = remaining[-1]
+    else:
+        session.pop("strava_oauth_nonces", None)
+        session.pop("strava_oauth_nonce", None)
 
 
 def _encode_state(user_id: int, next_path: Optional[str], nonce: str) -> str:
     return _STATE_SERIALIZER.dumps({"user_id": user_id, "next": next_path, "nonce": nonce})
 
 
-def _decode_state(state: Optional[str], session_nonce: Optional[str]) -> tuple[int, Optional[str]]:
+def _validated_state(state: Optional[str], session_nonce) -> tuple[int, Optional[str], str]:
+    if not state:
+        raise OAuthStateError("missing_state")
     try:
-        if not state or not isinstance(session_nonce, str) or not session_nonce:
-            raise BadSignature("missing OAuth state")
         data = _STATE_SERIALIZER.loads(state, max_age=OAUTH_STATE_MAX_AGE_SECONDS)
-        if not hmac.compare_digest(str(data.get("nonce", "")), session_nonce):
-            raise BadSignature("OAuth state does not match the session")
+    except SignatureExpired:
+        raise OAuthStateError("expired_state") from None
+    except (BadSignature, TypeError, ValueError):
+        raise OAuthStateError("invalid_state") from None
+    if not isinstance(data, dict):
+        raise OAuthStateError("invalid_state")
+    nonce = data.get("nonce")
+    if not isinstance(nonce, str) or not nonce:
+        raise OAuthStateError("invalid_state")
+    candidates = [session_nonce] if isinstance(session_nonce, str) else session_nonce if isinstance(session_nonce, list) else []
+    candidates = [value for value in candidates if isinstance(value, str) and value]
+    if not candidates:
+        raise OAuthStateError("missing_session")
+    if not any(hmac.compare_digest(nonce, value) for value in candidates):
+        raise OAuthStateError("session_mismatch")
+    try:
         user_id = int(data["user_id"])
         next_path = data.get("next")
         if next_path:
             parsed = urlsplit(next_path)
             if not next_path.startswith("/") or next_path.startswith("//") or parsed.netloc or parsed.scheme:
                 next_path = None
-        return user_id, next_path
-    except (BadSignature, SignatureExpired, KeyError, TypeError, ValueError):
-        raise HTTPException(400, "Invalid or expired OAuth state returned by Strava")
+        return user_id, next_path, nonce
+    except (KeyError, TypeError, ValueError):
+        raise OAuthStateError("invalid_state") from None
+
+
+def _decode_state(state: Optional[str], session_nonce) -> tuple[int, Optional[str]]:
+    user_id, next_path, _ = _validated_state(state, session_nonce)
+    return user_id, next_path
+
+
+def _callback_origin_matches(request: Request) -> bool:
+    callback = urlsplit(settings.STRAVA_REDIRECT_URI)
+    public = urlsplit((getattr(settings, "APP_BASE_URL", None) or settings.STRAVA_REDIRECT_URI).strip())
+    return (
+        callback.scheme in {"http", "https"}
+        and bool(callback.hostname)
+        and (public.scheme.lower(), public.netloc.lower()) == (callback.scheme.lower(), callback.netloc.lower())
+        and request.url.hostname == callback.hostname
+    )
+
+
+def _state_error_response(request: Request, reason: str):
+    try:
+        user_id = int(request.session.get("user_id"))
+    except (TypeError, ValueError):
+        user_id = None
+    logger.warning(
+        "[STRAVA OAUTH] reason=%s session_present=%s pending_requests=%s callback_host=%s configured_callback_host=%s",
+        reason, user_id is not None, len(_pending_nonces(request.session)),
+        request.url.hostname, urlsplit(settings.STRAVA_REDIRECT_URI).hostname,
+    )
+    messages = {
+        "configuration_mismatch": "La connexion Strava est temporairement indisponible : l’adresse de retour doit utiliser le même domaine que le site. La configuration du serveur doit être corrigée.",
+        "expired_state": "La demande de connexion à Strava a expiré après 10 minutes. Si tu viens de créer ton compte Strava, relance maintenant la connexion depuis Running Data Plan.",
+        "missing_session": "La session n’a pas été retrouvée au retour de Strava. Reconnecte-toi à Running Data Plan et relance la connexion Strava dans le même navigateur et sur la même adresse du site.",
+        "session_mismatch": "Cette demande de connexion ne correspond plus à celles en cours. Relance la connexion Strava depuis Running Data Plan, dans ce navigateur.",
+        "missing_state": "Le retour de Strava ne contient pas la demande de connexion attendue. Relance la connexion depuis Running Data Plan.",
+        "invalid_state": "Cette demande de connexion Strava n’est plus valide. Relance la connexion depuis Running Data Plan.",
+    }
+    return templates.TemplateResponse(
+        request=request,
+        name="auth_strava_error.html",
+        context={"message": messages[reason], "user_id": user_id, "configuration_error": reason == "configuration_mismatch"},
+        status_code=503 if reason == "configuration_mismatch" else 400,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.get("/auth/strava")
@@ -52,10 +137,8 @@ def auth_strava(
     """
     Démarre le flux OAuth Strava pour un utilisateur donné (user_id).
 
-    En pratique :
-      1) Tu fais /auth/login → tu récupères user_id dans la réponse
-      2) Tu appelles /auth/strava?user_id=CE_ID
-    Le user_id est passé à Strava via le paramètre 'state'.
+    L'utilisateur doit déjà être connecté à Running Data Plan dans ce navigateur.
+    Le state signé lie la demande à ce compte et à la session pendant 10 minutes.
     """
     try:
         session_user_id = int(request.session.get("user_id"))
@@ -63,8 +146,11 @@ def auth_strava(
         session_user_id = None
     if session_user_id != user_id:
         raise HTTPException(status_code=403, detail="Authenticated user does not match Strava account")
+    if not _callback_origin_matches(request):
+        return _state_error_response(request, "configuration_mismatch")
     next_path = next if next and next.startswith("/") and not next.startswith("//") else None
     nonce = secrets.token_urlsafe(32)
+    request.session["strava_oauth_nonces"] = (_pending_nonces(request.session) + [nonce])[-MAX_PENDING_STATES:]
     request.session["strava_oauth_nonce"] = nonce
     state = _encode_state(user_id, next_path, nonce)
     scopes = "activity:read_all,activity:write"
@@ -78,7 +164,7 @@ def auth_strava(
             "state": state,
         }
     )
-    return RedirectResponse(url)
+    return RedirectResponse(url, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/auth/callback", response_class=HTMLResponse)
@@ -89,17 +175,17 @@ async def auth_callback(
     state: Optional[str] = Query(default=None),
 ):
     """
-    Callback Strava : reçoit le code d'autorisation + le state (ici user_id).
+    Callback Strava : reçoit le code d'autorisation et vérifie le state signé.
     Enregistre les tokens Strava en base, puis affiche une page
     qui redirige vers le dashboard utilisateur.
     """
     if error:
         raise HTTPException(400, f"OAuth error: {error}")
 
-    user_id, next_path = _decode_state(
-        state,
-        request.session.pop("strava_oauth_nonce", None),
-    )
+    try:
+        user_id, next_path, nonce = _validated_state(state, _pending_nonces(request.session))
+    except OAuthStateError as exc:
+        return _state_error_response(request, exc.reason)
     try:
         callback_session_user_id = int(request.session.get("user_id"))
     except (TypeError, ValueError):
@@ -107,6 +193,7 @@ async def auth_callback(
     if callback_session_user_id != user_id:
         raise HTTPException(status_code=403, detail="Authenticated user does not match OAuth state")
 
+    _consume_nonce(request.session, nonce)
     cli = StravaClient(user_id=user_id)
     data = await cli.exchange_code_payload(code)
 
@@ -173,7 +260,7 @@ async def auth_callback(
     )
 
     if next_path and next_path.startswith("/"):
-        return RedirectResponse(url=next_path)
+        return RedirectResponse(url=next_path, headers={"Cache-Control": "no-store"})
 
     return templates.TemplateResponse(
         "auth_strava_callback.html",
@@ -181,4 +268,5 @@ async def auth_callback(
             "request": request,
             "user_id": user_id,
         },
+        headers={"Cache-Control": "no-store"},
     )

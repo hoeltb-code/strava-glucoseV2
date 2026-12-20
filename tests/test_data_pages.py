@@ -232,6 +232,18 @@ class DataPagesTests(unittest.TestCase):
                     self.assertFalse(any('activity_stream_points' in q for q in self.statements))
                     self.assertLessEqual(len(self.statements),4)
 
+    def test_activity_glucose_curve_preserves_estimation_metadata(self):
+        import json
+
+        response = self.client.get('/ui/user/10/activity/100')
+        self.assertEqual(response.status_code, 200)
+        payload = response.text.split('id="activity-glucose-series">', 1)[1].split('</script>', 1)[0]
+        points = json.loads(payload)
+        self.assertTrue(any(point['estimated'] for point in points))
+        self.assertTrue(any(not point['estimated'] for point in points))
+        self.assertTrue(all(point['y'] is not None for point in points))
+        self.assertIn('Courbe reconstituée · points intermédiaires estimés', response.text)
+
     def test_cardiac_drift_respects_selected_period(self):
         with self.factory() as db:
             db.add(Activity(id=101,user_id=10,athlete_id=10,strava_activity_id=9900101,name='Ancienne sortie',sport='run',activity_type='Run',start_date=dt.datetime.utcnow()-dt.timedelta(days=400),elapsed_time=3600,distance=10000))

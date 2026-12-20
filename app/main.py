@@ -186,8 +186,9 @@ from .pace_reference import MIN_COHORT_RUNNERS, reference_model
 from .pace_trend import fit as fit_pace_trend, evaluate as evaluate_pace_trend
 from .runner_map import training_map, community_pace
 from .energy import activity_energy, strava_energy_block
-from .strava_report import REPORT_START, REPORT_END, glucose_report
+from .strava_report import REPORT_START, REPORT_END, glucose_report, glucose_report_omission_reason
 from .glucose_metrics import summarize as summarize_glucose, chart_series as glucose_chart_series, zone_index as glucose_zone_index
+from .glucose_metrics import MAX_SAMPLE_GAP_SECONDS, reconstructed_summary
 from .settings import settings
 from .strava_client import StravaClient, StravaRateLimitError
 from .clubs import build_club_payload, get_available_clubs, get_club_by_slug
@@ -2555,6 +2556,11 @@ ENRICHMENT_MAX_ATTEMPTS = max(
     1, int(os.getenv("ACTIVITY_ENRICHMENT_MAX_ATTEMPTS", "6") or "6")
 )
 ENRICHMENT_RETRYABLE_REASONS = {
+    "glucose_data_pending",
+    "libre_no_points",
+    "dexcom_no_points",
+    "carelink_no_points",
+    "nightscout_no_points",
     "libre_cooldown",
     "libre_rate_limited",
     "libre_error",
@@ -3254,6 +3260,12 @@ async def process_activity_core(
                 end_aw,
                 max_delta_sec=CGM_MATCH_MAX_DELTA_SEC,
             )
+            # Matching the two endpoints does not prove that observations
+            # between them are sufficient to publish the glucose section.
+            if not needs_live_fetch and elapsed >= 300:
+                needs_live_fetch = glucose_report_omission_reason(
+                    summarize_glucose(graph_db, start_aw, end_aw)
+                ) is not None
 
         # Fallback : si la couverture est insuffisante, on lit “live”, on insère, puis on recharge DB
         if needs_live_fetch:
@@ -3351,6 +3363,13 @@ async def process_activity_core(
 
         # Native sensor timestamps preserve sampling gaps; mapped streams are a legacy fallback.
         samples = select_window(graph_db, start_aw, end_aw, buffer_min=0) or aligned_samples
+        # Keep the native CGM neighbors outside the activity: summarize clips
+        # their intervals to the activity, independently of Strava's sampling.
+        glucose_report_samples = graph_db
+        glucose_report_metrics = reconstructed_summary(glucose_report_samples, start_aw, end_aw)
+        glucose_data_reason = glucose_report_omission_reason(
+            glucose_report_metrics
+        )
 
         stats = compute_stats(
             samples,
@@ -3451,6 +3470,12 @@ async def process_activity_core(
             and not (report_job and report_job.strava_report_suppressed)
         )
         full_block = ""
+        glucose_report_included = False
+        glucose_report_reason = (
+            "glucose_publication_disabled" if not auto_block_enabled
+            else "glucose_consent_missing" if not glucose_report_allowed
+            else glucose_data_reason
+        )
 
         if auto_block_enabled:
             time_stream_full = streams.get("time", {}).get("data") or []
@@ -3526,12 +3551,14 @@ async def process_activity_core(
             user = db.query(User).get(user_id)
             if glucose_report_allowed:
                 glucose_block = glucose_report(
-                    samples, start_aw, end_aw, time_stream_full, hr_stream_full,
+                    glucose_report_samples, start_aw, end_aw, time_stream_full, hr_stream_full,
                     (streams.get("grade_smooth", {}).get("data") or []) if getattr(settings, "report_include_terrain", True) else [],
                     user.max_heartrate if user else None,
+                    metrics=glucose_report_metrics,
                 )
                 if glucose_block:
                     blocks_ordered.append(glucose_block)
+                    glucose_report_included = True
 
             activity_parts = []
             if total_distance_m and float(total_distance_m) > 0:
@@ -3763,6 +3790,13 @@ async def process_activity_core(
                 )
                 full_block = f"{REPORT_START}\n{normalize_summary_block_layout(chr(10).join(blocks_ordered))}\n{REPORT_END}"
 
+        if update_strava_description:
+            logger.info(
+                "[STRAVA GLUCOSE] user_id=%s activity_id=%s included=%s reason=%s provider_reason=%s",
+                user_id, activity_id, glucose_report_included,
+                glucose_report_reason or "ok", live_fetch_reason or "none",
+            )
+
         # 7) Mise à jour Strava + persistance du block (optionnel)
         if auto_block_enabled and full_block and update_strava_description and cli is not None and activity_id is not None:
             existing_desc = act.get("description") or ""
@@ -3807,6 +3841,9 @@ async def process_activity_core(
             "strava_description_updated": strava_description_updated,
             "full_block_built": bool(full_block),
             "glucose_report_enabled": bool(auto_block_enabled and glucose_report_allowed),
+            "glucose_report_included": glucose_report_included,
+            "glucose_report_reason": glucose_report_reason,
+            "glucose_report_estimated": glucose_report_metrics["estimated"],
             "trigger_source": trigger_source,
         }
 
@@ -3893,7 +3930,26 @@ async def _perform_strava_activity_enrichment(
     full_block_built = bool(result.get("full_block_built"))
     retryable = _is_retryable_enrichment_reason(live_fetch_reason)
 
-    if retryable and result.get("glucose_report_enabled") and not result.get("has_glucose_coverage"):
+    glucose_missing = result.get("glucose_report_enabled") and not result.get(
+        "glucose_report_included", result.get("has_glucose_coverage")
+    )
+    if (
+        glucose_missing
+        and result.get("glucose_report_reason") != "glucose_activity_too_short"
+        and (live_fetch_reason is None or retryable)
+    ):
+        # A successful sports-only update is not a completed glucose export.
+        # Reuse the bounded job backoff until observations become available.
+        result["status"] = "deferred"
+        result["retryable"] = True
+        result["reason"] = live_fetch_reason or "glucose_data_pending"
+        return result
+
+    if (
+        retryable and result.get("glucose_report_enabled")
+        and not result.get("has_glucose_coverage")
+        and result.get("glucose_report_reason") != "glucose_activity_too_short"
+    ):
         result["status"] = "deferred"
         result["retryable"] = True
         result["reason"] = live_fetch_reason
@@ -3902,7 +3958,10 @@ async def _perform_strava_activity_enrichment(
     if full_block_built and result.get("strava_description_updated"):
         result["status"] = "succeeded"
         result["retryable"] = False
-        result["reason"] = None
+        result["reason"] = (
+            live_fetch_reason if glucose_missing and live_fetch_reason
+            else result.get("glucose_report_reason")
+        )
         return result
 
     if full_block_built:
@@ -3987,7 +4046,7 @@ async def _process_enrichment_job(job_id: int, *, trigger_source: str | None = N
             return result
 
         if result.get("status") == "succeeded":
-            _mark_enrichment_job_success(job, trigger_source=effective_trigger)
+            _mark_enrichment_job_success(job, reason=result.get("reason"), trigger_source=effective_trigger)
         elif result.get("status") == "completed_without_update":
             _mark_enrichment_job_success(job, trigger_source=effective_trigger)
             job.last_reason = result.get("reason")
@@ -4561,7 +4620,7 @@ def debug_db_activities(
 # --- Helper : lecture glycémie depuis la base ---
 #-----------------------------------------------------------------------------
 CGM_MATCH_MAX_DELTA_SEC = int(os.getenv("CGM_MATCH_MAX_DELTA_SEC", "900") or "900")
-CGM_MATCH_MARGIN_MIN = max(10, math.ceil(CGM_MATCH_MAX_DELTA_SEC / 60))
+CGM_MATCH_MARGIN_MIN = math.ceil(max(CGM_MATCH_MAX_DELTA_SEC, MAX_SAMPLE_GAP_SECONDS) / 60)
 
 
 def load_glucose_graph_from_db(db, user_id: int, start: dt.datetime, end: dt.datetime, margin_min: int = 10):
@@ -13055,7 +13114,7 @@ def ui_user_activity_detail(user_id: int, activity_id: int, request: Request):
         analysis_start = _safe_dt(activity.start_date)
         analysis_end = analysis_start + dt.timedelta(seconds=activity.elapsed_time or 0)
         surrounding_glucose = load_glucose_graph_from_db(db,user_id,analysis_start-dt.timedelta(minutes=30),analysis_end+dt.timedelta(hours=2),margin_min=0)
-        analysis_samples = surrounding_glucose or [{"ts":analysis_start+dt.timedelta(seconds=p.elapsed_time),"mgdl":p.glucose_mgdl} for p in points if p.elapsed_time is not None and p.glucose_mgdl is not None]
+        analysis_samples = surrounding_glucose or [{"ts":analysis_start+dt.timedelta(seconds=p.elapsed_time),"mgdl":p.glucose_mgdl,"estimated":True} for p in points if p.elapsed_time is not None and p.glucose_mgdl is not None]
         glucose_analysis = summarize_glucose(analysis_samples,analysis_start,analysis_end)
         glucose_analysis["source"] = "sensor" if surrounding_glucose else "activity_stream"
         activity_analytics = activity.analytics_summary or build_activity_analytics(activity,user,points,analysis_samples)
@@ -13065,7 +13124,7 @@ def ui_user_activity_detail(user_id: int, activity_id: int, request: Request):
         energy_sport = raw_energy_sport if raw_energy_sport in {"walk", "hike"} else activity.sport or "unknown"
         activity_analytics["energy"] = activity_energy(points, user.weight_kg, sport=energy_sport, max_hr=user.max_heartrate, duration_seconds=activity.elapsed_time, terrain_threshold=5)
         activity_analytics["glycemia"] = {key:value for key,value in glucose_analysis.items() if key != "intervals"}
-        activity_analytics["glucose_chart"] = downsample([{ "x":(p["x"]-analysis_start.timestamp())/60,"y":p["y"]} for p in glucose_chart_series(analysis_samples,analysis_start,analysis_end)])
+        activity_analytics["glucose_chart"] = downsample([{**p, "x":(p["x"]-analysis_start.timestamp())/60} for p in glucose_chart_series(analysis_samples,analysis_start,analysis_end)])
         activity_analytics["glucose_intervals"] = [{"start":(v["start"]-analysis_start.timestamp())/60,"end":(v["end"]-analysis_start.timestamp())/60,"mgdl":v["mgdl"]} for v in glucose_analysis["intervals"]]
         phase_glucose = [
             {"label":label, **summarize_glucose(surrounding_glucose,a,b)}

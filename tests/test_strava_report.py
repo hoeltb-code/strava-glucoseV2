@@ -11,7 +11,7 @@ from tests.test_data_pages import make_fixture
 
 
 class StravaReportTests(unittest.TestCase):
-    def test_glucose_crossings_are_time_weighted_and_respect_gaps(self):
+    def test_reconstructed_glucose_crossings_are_time_weighted_and_identified(self):
         start = dt.datetime(2025, 1, 1, tzinfo=dt.timezone.utc)
         end = start + dt.timedelta(seconds=1200)
         samples = [{"ts": start + dt.timedelta(seconds=t), "mgdl": value}
@@ -20,11 +20,13 @@ class StravaReportTests(unittest.TestCase):
         heart_rates = [120 if t < 600 else 160 for t in times]
         grades = [6 if t < 600 else -6 for t in times]
         report = glucose_report(samples, start, end, times, heart_rates, grades, 200)
-        self.assertIn("moyenne 135 mg/dL", report)
-        self.assertIn("Z2 130 mg/dL", report)
-        self.assertIn("Z4 140 mg/dL", report)
-        self.assertIn("montée 130 mg/dL", report)
-        self.assertIn("descente 140 mg/dL", report)
+        self.assertIn("Glycémie estimée", report)
+        self.assertIn("moyenne 139 mg/dL", report)
+        self.assertIn("Z2 149 mg/dL", report)
+        self.assertIn("Z4 130 mg/dL", report)
+        self.assertIn("montée 149 mg/dL", report)
+        self.assertIn("descente 130 mg/dL", report)
+        self.assertIn("Valeurs intermédiaires estimées", report)
         self.assertNotIn("Capteur", report)
         self.assertEqual(glucose_report(samples[:2], start, end, times, heart_rates, grades, 200), "")
 

@@ -20,7 +20,7 @@ class DataAnalyticsTests(unittest.TestCase):
         self.assertEqual(result['pct_in_range'],80)
         self.assertAlmostEqual(result['avg'],118)
         self.assertEqual(result['missing_seconds'],1020)
-        self.assertTrue(any(p['y'] is None for p in chart_series(samples,0,1320)))
+        self.assertTrue(any(p['y'] is None for p in chart_series(samples,0,1320,reconstruct=False)))
 
     def test_empty_single_duplicate_and_nonfinite(self):
         self.assertIsNone(summarize([],0,100)['pct_in_range'])

@@ -55,13 +55,79 @@ l'abonnement webhook existant.
   la file des activités et les raisons d'échec.
 
 L'affichage de cet avertissement ne modifie aucun consentement utilisateur et
-ne déclenche aucune publication. Les contrôles de consentement, de qualité des
-mesures et de validation de l'abonnement ne sont pas retirés.
+ne déclenche aucune publication. Les contrôles de consentement et de validation
+de l'abonnement restent en place ; les estimations sont identifiées séparément
+des mesures enregistrées.
+
+## Rapport présent, glycémie absente
+
+Un envoi du rapport sportif ne termine plus un export glycémique dont les
+mesures sont encore attendues. Les réponses sans points des quatre fournisseurs
+CGM et les mesures reçues mais insuffisantes déclenchent les reprises existantes
+(six tentatives par défaut, avec délai croissant). Un simple point au début et
+un autre à la fin ne suffisent plus à éviter une récupération des données lorsque
+les observations intermédiaires manquent.
+
+La glycémie reste publiée uniquement avec le consentement enregistré, au moins
+cinq minutes couvertes par la courbe et une couverture d’au moins 50 % de la
+séance entre les mesures encadrantes. Une activité de moins
+de cinq minutes n’attend pas inutilement davantage de mesures. Une source absente
+ou des identifiants manquants ne sont pas traités comme un retard du capteur.
+
+Ces cinq minutes sont une durée reconstituée entre les horodatages CGM, pas cinq
+mesures rapprochées. Des points espacés de quinze minutes ou de trois minutes
+peuvent couvrir l’activité, indépendamment de la fréquence des points Strava.
+Les mesures juste avant et juste après l’activité restent disponibles pour
+calculer la partie de leurs intervalles qui recouvre la séance. Les valeurs
+glycémiques proviennent uniquement du CGM ; les flux Strava servent à situer
+l’effort et, lorsqu’ils existent, à croiser cardio et terrain avec la glycémie.
+
+La courbe affichée et le rapport utilisent une interpolation cubique continue
+entre les mesures, même lorsqu’un intervalle est long. Des points estimés sont
+créés toutes les trente secondes, en conservant les horodatages et valeurs des
+mesures enregistrées. La série est plafonnée pour les périodes très longues.
+La méthode suit les tendances voisines, sans dépasser les valeurs des deux
+points encadrants. Avec seulement deux mesures, une transition cubique douce
+est utilisée. Il n’y a aucune extrapolation avant la première mesure ou après
+la dernière ; un point isolé ne permet pas de reconstituer une durée.
+
+Les valeurs reconstituées portent `estimated=true` ; `gap_filled=true` identifie
+les trous plus longs que le pas habituel du capteur. Le graphique indique
+« Courbe reconstituée » et les infobulles distinguent les estimations des
+mesures enregistrées. Le rapport Strava utilise « Glycémie estimée » et annonce
+que ses chiffres reposent sur la courbe reconstituée, avec une intégration
+pondérée par le temps. Les statistiques de mesures et la couverture native
+restent distinctes : aucun point estimé n’est inséré dans `glucose_points`.
+
+Pour cette couverture native uniquement, l’écart accepté s’adapte au pas médian
+des mesures (facteur 1,5, plafond de 22,5 minutes). Les longues périodes sans
+mesure restent ainsi identifiables, même lorsque leur courbe est reconstituée.
+
+Référence de la méthode à partir de trois points :
+[interpolation PCHIP](https://docs.scipy.org/doc/scipy/reference/generated/scipy.interpolate.PchipInterpolator.html).
+
+Les journaux `[STRAVA GLUCOSE]` indiquent l’inclusion ou la raison d’omission,
+sans valeur glycémique ni secret. Dans **Admin → Synchronisation**, la colonne
+de raison conserve notamment `glucose_data_pending`, `libre_no_points` (ou son
+équivalent fournisseur), `glucose_consent_missing` ou
+`glucose_activity_too_short`. Une reprise réussie remplace le bloc existant sans
+dupliquer le rapport ni supprimer le texte personnel de la description.
+
+Après déploiement, les anciens traitements déjà marqués terminés ne sont pas
+automatiquement relancés en masse. Pour vérifier une activité concernée, ouvrir
+**Admin → Synchronisation**, retrouver son traitement et cliquer sur **Relancer**.
+Cette action peut mettre à jour sa description Strava selon les préférences
+actuelles de son propriétaire. Les nouveaux traitements utilisent directement
+la logique corrigée. Aucun changement de variable Render n’est requis par ce
+correctif si le rapport sportif est déjà publié normalement.
 
 ## Validation
 
-25 tests ciblés passent sur les notifications, les préférences, la publication
+Les tests ciblés couvrent les notifications, les préférences, la publication
 simulée, les reprises, le mode de lecture seule des abonnements et le profil.
+Les régressions de glycémie sont reproduites avec une base isolée : données
+absentes au premier envoi puis disponibles à la reprise, trou au milieu des
+mesures, retrait du consentement et arrêt à la limite des tentatives.
 Aucun rapport réel ni aucune donnée de glycémie n'a été envoyé à Strava pendant
-ces vérifications. Le changement de configuration de production reste à effectuer
-par l'administrateur après vérification de ses valeurs.
+ces vérifications. Le déploiement et la vérification d’une activité réelle
+restent à effectuer sur le serveur de production.

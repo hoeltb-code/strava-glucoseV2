@@ -1146,10 +1146,10 @@
       {% if activity_analytics.glucose_chart|length > 1 %}
       <div class="card activity-slope-profile-card" style="margin-top:16px; padding:16px;">
         <h3 style="margin:0 0 10px; font-size:.95rem;">Glycémie pendant l’activité</h3>
-        <div class="glucose-simple-key"><span><i></i>Plage 70–180 mg/dL</span><span>Survole pour lire les valeurs</span></div>
+        <div class="glucose-simple-key"><span><i></i>Plage 70–180 mg/dL</span><span>Courbe reconstituée · points intermédiaires estimés</span></div>
         <div style="height:260px;"><canvas id="glucoseActivityChart" role="img" aria-label="Glycémie en mg/dL selon les minutes depuis le départ, avec repères 70 et 180"></canvas></div>
         <script type="application/json" id="activity-glucose-series">{{ activity_analytics.glucose_chart|tojson }}</script>
-        <script src="/static/js/activity-glucose.js?v=3" defer></script>
+        <script src="/static/js/activity-glucose.js?v=4" defer></script>
       </div>
       {% endif %}
 

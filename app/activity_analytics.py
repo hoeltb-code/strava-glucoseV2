@@ -42,12 +42,12 @@ def build_summary(activity, user, points, samples=None):
     end = start + dt.timedelta(seconds=activity.elapsed_time or 0)
     source="sensor" if samples is not None else "activity_stream"
     if samples is None:
-        samples = [{"ts": start+dt.timedelta(seconds=p.elapsed_time), "mgdl":p.glucose_mgdl}
+        samples = [{"ts": start+dt.timedelta(seconds=p.elapsed_time), "mgdl":p.glucose_mgdl, "estimated":True}
                    for p in points if p.elapsed_time is not None and p.glucose_mgdl is not None]
     glucose = summarize(samples,start,end)
     glucose["source"] = source
     glucose.pop("intervals", None)
-    glucose_chart = [{"x":(p["x"]-start.timestamp())/60,"y":p["y"]} for p in chart_series(samples,start,end)]
+    glucose_chart = [{**p, "x":(p["x"]-start.timestamp())/60} for p in chart_series(samples,start,end)]
     effort = []
     gain = loss = 0.
     previous_alt = None

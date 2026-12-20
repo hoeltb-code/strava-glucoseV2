@@ -1,4 +1,4 @@
-/* An in-place activity chart: actual measurements, explicit missing intervals. */
+/* Continuous reconstructed curve, with recorded and estimated values identified. */
 (() => {
   const canvas = document.getElementById('glucoseActivityChart');
   const source = document.getElementById('activity-glucose-series');
@@ -26,7 +26,8 @@
     data: {datasets: [{
       label: 'Glycémie', data: points, parsing: false,
       borderColor: '#388873', borderWidth: 2.5,
-      pointRadius: 0, pointHoverRadius: 4, pointHitRadius: 12,
+      pointRadius: context => context.raw?.estimated === false ? 2 : 0,
+      pointHoverRadius: 4, pointHitRadius: 12,
       spanGaps: false, tension: 0, fill: false,
     }]},
     options: {
@@ -34,7 +35,7 @@
       interaction: {mode: 'nearest', axis: 'x', intersect: false},
       plugins: {legend: {display: false}, tooltip: {callbacks: {
         title: items => `${items[0].parsed.x.toFixed(1)} min depuis le départ`,
-        label: item => `${Math.round(item.parsed.y)} mg/dL`,
+        label: item => `${Math.round(item.parsed.y)} mg/dL · ${item.raw.estimated ? 'Estimation' : 'Mesure enregistrée'}`,
       }}},
       scales: {
         x: {type: 'linear', title: {display: true, text: 'Temps · min'}, grid: {display: false}, ticks: {maxTicksLimit: 7}},

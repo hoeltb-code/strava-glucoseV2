@@ -1,24 +1,38 @@
 """Formatting and time-aligned observations for Strava descriptions."""
 import math
 
-from .glucose_metrics import summarize
+from .glucose_metrics import reconstructed_summary
 from .logic import _build_bar
 
 REPORT_START = "━━ RUNNING DATA REPORT ━━"
 REPORT_END = "━━ FIN DATA REPORT ━━"
 
 
-def glucose_report(samples, start, end, times, heart_rates, grades, max_hr):
-    metrics = summarize(samples, start, end)
-    if not metrics["available"] or metrics["observed_seconds"] < 300:
-        return ""
+def glucose_report_omission_reason(metrics):
+    """Share publication requirements with collection/retry decisions."""
+    if metrics["duration_seconds"] < 300:
+        return "glucose_activity_too_short"
+    if not metrics["available"]:
+        return "glucose_no_observations"
+    if metrics["observed_seconds"] < 300:
+        return "glucose_insufficient_observations"
     if (metrics["coverage_percent"] or 0) < 50:
+        return "glucose_insufficient_coverage"
+    return None
+
+
+def glucose_report(samples, start, end, times, heart_rates, grades, max_hr, *, metrics=None):
+    metrics = metrics if metrics is not None else reconstructed_summary(samples, start, end)
+    if glucose_report_omission_reason(metrics):
         return ""
     lines = [
-        f"🔬 Glycémie · moyenne {round(metrics['avg'])} mg/dL",
+        f"🔬 Glycémie{' estimée' if metrics.get('estimated') else ''} · moyenne {round(metrics['avg'])} mg/dL",
         f"{_build_bar(metrics['pct_hypo'], metrics['pct_in_range'], metrics['pct_hyper'])} "
-        f"{round(metrics['pct_in_range'])} % entre 70–180 mg/dL (temps observé)",
+        f"{round(metrics['pct_in_range'])} % entre 70–180 mg/dL "
+        f"({'courbe reconstituée' if metrics.get('estimated') else 'temps observé'})",
     ]
+    if metrics.get("estimated"):
+        lines.append("Valeurs intermédiaires estimées entre les mesures du capteur.")
     if (metrics["coverage_percent"] or 0) < 90:
         lines.append("Données glycémiques partielles.")
 

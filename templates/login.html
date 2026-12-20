@@ -22,34 +22,22 @@
 <section class="login-cycle"><span class="login-step">Un système vivant</span><h2>Chaque course prépare mieux la suivante</h2><p class="login-cycle-intro">Ton historique construit progressivement une référence personnelle selon le terrain, la durée et l’intensité.</p><div class="login-cycle-grid"><div class="login-cycle-item"><b>01</b><span>Je cours et j’enregistre</span></div><div class="login-cycle-item"><b>02</b><span>Ma séance est analysée</span></div><div class="login-cycle-item"><b>03</b><span>Mon historique s’enrichit</span></div><div class="login-cycle-item"><b>04</b><span>Mon plan devient personnel</span></div><div class="login-cycle-item"><b>05</b><span>Je compare prévu et réalisé</span></div></div></section>
 <section class="login-faq"><div><span class="login-step">Questions</span><h2>Avant de commencer</h2></div><div><details open><summary>Est-ce adapté à mon niveau ?</summary><p>Oui. Les repères se construisent depuis ton propre historique.</p></details><details><summary>Que deviennent mes données ?</summary><p>Elles servent à produire tes analyses. Tu peux déconnecter les services liés depuis tes réglages.</p></details><details><summary>Le capteur de glycémie est-il obligatoire ?</summary><p>Non. L’analyse sportive et les plans fonctionnent sans CGM.</p></details><details><summary>Que se passe-t-il après l’inscription ?</summary><p>Tu peux connecter Strava, importer tes activités et construire progressivement ton profil.</p></details></div></section>
 {% else %}
-<section class="login-choice">
- <picture>
-  <source type="image/webp" srcset="/static/images/login-running-data-technician.webp">
-  <img class="login-choice-technician" src="/static/images/login-running-data-technician.png" width="384" height="384" alt="">
- </picture>
- <div class="login-choice-intro">
-  <span class="login-slash">Running Data Plan</span>
-  <h1>Un espace pour chaque passion du sport</h1>
-  <p>Analysez vos performances ou donnez vie au parcours de votre événement en vidéo 3D.</p>
- </div>
- <div class="login-choice-grid">
-  <a class="login-choice-card" href="/ui/login?espace=sportif">
-   <strong>Je suis sportif</strong>
-   <p>Comprenez vos efforts et préparez vos prochaines courses grâce à vos données.</p>
-   <ul class="login-choice-features" aria-label="Fonctionnalités pour les sportifs">
-    <li>Strava</li><li>Analyse des données</li><li>Plan de course</li><li>Glycémie en option</li>
-   </ul>
-   <span class="login-choice-action">Découvrir mon espace <span aria-hidden="true">→</span></span>
-  </a>
-  <a class="login-choice-card" href="/ui/gps-3d-studio-organizer">
-   <strong>Je suis organisateur</strong>
-   <p>Faites découvrir votre événement avec une vidéo immersive de votre parcours.</p>
-   <ul class="login-choice-features" aria-label="Fonctionnalités pour les organisateurs">
-    <li>Parcours 3D</li><li>Réseaux sociaux</li><li>Formats 9:16 et 16:9</li><li>Vidéo sur mesure</li>
-   </ul>
-   <span class="login-choice-action">Découvrir les vidéos de course <span aria-hidden="true">→</span></span>
-  </a>
- </div>
+<section class="gateway" aria-labelledby="gateway-title">
+ <h1 id="gateway-title">Choisissez votre espace</h1>
+ <a href="/ui/login?espace=sportif">
+  <div>
+   <h2>Je suis sportif</h2>
+   <p>Analysez vos sorties et préparez votre prochaine course à partir de vos activités Strava ou de vos fichiers GPS.</p>
+  </div>
+  <span>Accéder à mon espace</span>
+ </a>
+ <a href="/ui/gps-3d-studio-organizer">
+  <div>
+   <h2>Je suis organisateur</h2>
+   <p>Présentez votre parcours aux participants avec une vidéo 3D adaptée à votre site et à vos réseaux sociaux.</p>
+  </div>
+  <span>Découvrir les vidéos 3D</span>
+ </a>
 </section>
 {% endif %}
 </main>

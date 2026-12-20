@@ -212,43 +212,42 @@ body > header .header-logout:hover { text-decoration:underline; }
 .login-page .login-angle.login-angle-secondary {
   clip-path:none; border-radius:12px; color:#203aad; background:var(--rdp-mist); font-style:normal;
 }
-.login-page:has(.gateway) { margin:auto; max-width:1040px; }
-.gateway { padding:clamp(16px,3vw,44px) 0; font-family:Manrope,system-ui,sans-serif; }
+body:has(.gateway) { background:#fff; }
+body:has(.gateway) > header { box-shadow:none; }
+.login-page:has(.gateway) { margin:auto; max-width:930px; }
+.gateway {
+  padding:clamp(20px,5vw,76px) 0;
+  color:var(--rdp-night);
+  font-family:Manrope,system-ui,sans-serif;
+}
 .gateway h1 {
-  margin:0 auto clamp(26px,3vw,44px); font:800 clamp(2.15rem,4.7vw,4.1rem)/1.08 Manrope,system-ui,sans-serif;
-  text-align:center; text-wrap:balance; letter-spacing:-.055em; color:var(--rdp-night);
+  margin:0 0 clamp(28px,4vw,48px);
+  font:800 clamp(2rem,4vw,3.35rem)/1.12 Manrope,system-ui,sans-serif;
+  letter-spacing:-.045em;
+  color:inherit;
+  text-wrap:balance;
 }
-.gateway h1 em { font-style:normal; color:var(--rdp-blue); }
-.gateway-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:22px; }
-.gateway .gateway-link {
-  display:flex; flex-direction:column; overflow:hidden; background:white;
-  border:1px solid #dfe5f0; border-radius:22px; color:var(--rdp-night); text-decoration:none;
-  box-shadow:0 10px 30px #152b540a;
+.gateway > a {
+  display:grid; grid-template-columns:1fr 225px; gap:32px; align-items:center;
+  padding:clamp(28px,3vw,42px) 0;
+  border-top:1px solid #d6dce6;
+  color:inherit; text-decoration:none;
 }
-.gateway-art { display:block; width:100%; height:auto; background:#101e3b; }
-.gateway-studio .gateway-art { background:#304fe0; }
-.gateway-copy { flex:1; display:flex; flex-direction:column; padding:clamp(22px,2.4vw,36px); gap:14px; }
-.gateway-copy strong { font-size:clamp(1.45rem,2.25vw,1.95rem); letter-spacing:-.04em; line-height:1.15; font-weight:800; }
-.gateway-copy p { margin:0; color:#43536c; font-size:1rem; line-height:1.6; }
-.gateway-meta { margin-bottom:auto; font-size:.8rem; color:#53637c; font-weight:600; }
-.gateway-action {
-  margin-top:12px; padding:12px 18px; min-height:50px; display:flex; align-items:center;
-  justify-content:space-between; gap:10px; font-size:.95rem; font-weight:800;
-  border-radius:12px; color:white; background:var(--rdp-blue);
+.gateway > a:last-child { border-bottom:1px solid #d6dce6; }
+.gateway h2 {
+  margin:0 0 9px; color:inherit;
+  font:750 clamp(1.35rem,2vw,1.65rem)/1.25 Manrope,system-ui,sans-serif;
+  letter-spacing:-.025em;
 }
-.gateway-studio .gateway-action { background:var(--rdp-night); }
-.gateway-action span { font:1.5rem/1 system-ui; }
-.gateway .gateway-link:is(:hover,:focus-visible) { border-color:var(--rdp-blue); box-shadow:0 14px 36px #152b5417; }
-.gateway-link:is(:hover,:focus-visible) .gateway-action span { transform:translateX(4px); }
-.gateway .gateway-link:focus-visible { outline:3px solid var(--rdp-blue); outline-offset:4px; }
-@media(prefers-reduced-motion:no-preference) {
-  .gateway-link,.gateway-action span { transition:transform .18s ease, box-shadow .18s ease, border-color .18s ease; }
+.gateway p { margin:0; max-width:54ch; color:#4e5d73; font-size:1rem; line-height:1.6; }
+.gateway > a > span {
+  display:flex; align-items:center; justify-content:center;
+  min-height:48px; padding:12px 14px; border-radius:8px;
+  background:var(--rdp-blue); color:white; font-size:.92rem; font-weight:700;
 }
-@media(max-width:740px) {
-  .gateway-grid { grid-template-columns:1fr; gap:16px; max-width:500px; margin:auto; }
-  .gateway h1 { max-width:14ch; }
-  .gateway-copy { padding:20px; gap:10px; }
-  .gateway-copy p { font-size:.93rem; }
-  .gateway-action { margin-top:4px; }
-  .gateway-meta { font-size:.75rem; }
+.gateway > a:is(:hover,:focus-visible) > span { background:var(--rdp-night); }
+.gateway > a:focus-visible { outline:3px solid var(--rdp-blue); outline-offset:5px; }
+@media(max-width:700px) {
+  .gateway > a { grid-template-columns:1fr; gap:18px; }
+  .gateway p { font-size:.95rem; }
 }

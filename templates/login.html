@@ -23,48 +23,21 @@
 <section class="login-faq"><div><span class="login-step">Questions</span><h2>Avant de commencer</h2></div><div><details open><summary>Est-ce adapté à mon niveau ?</summary><p>Oui. Les repères se construisent depuis ton propre historique.</p></details><details><summary>Que deviennent mes données ?</summary><p>Elles servent à produire tes analyses. Tu peux déconnecter les services liés depuis tes réglages.</p></details><details><summary>Le capteur de glycémie est-il obligatoire ?</summary><p>Non. L’analyse sportive et les plans fonctionnent sans CGM.</p></details><details><summary>Que se passe-t-il après l’inscription ?</summary><p>Tu peux connecter Strava, importer tes activités et construire progressivement ton profil.</p></details></div></section>
 {% else %}
 <section class="gateway" aria-labelledby="gateway-title">
- <h1 id="gateway-title">La course sous <em>deux angles.</em></h1>
- <div class="gateway-grid">
-  <a class="gateway-link" href="/ui/login?espace=sportif">
-   <svg class="gateway-art" viewBox="0 0 480 150" aria-hidden="true">
-    <defs>
-     <pattern id="split-grid" width="40" height="30" patternUnits="userSpaceOnUse"><path d="M40 0H0V30" fill="none" stroke="#fff" opacity=".14"/></pattern>
-     <linearGradient id="split-fill" x2="0" y2="1"><stop stop-color="#a1baff" stop-opacity=".85"/><stop offset="1" stop-color="#4569ff" stop-opacity="0"/></linearGradient>
-     <path id="split-line" d="M0 123L18 114 28 116 49 90 60 95 78 71 87 76 101 58 112 74 119 72 146 99 161 91 172 95 198 65 211 71 227 44 235 47 254 18 273 46 281 45 310 87 326 76 342 98 363 80 372 83 389 54 407 70 416 68 440 101 450 95 480 113"/>
-    </defs>
-    <path fill="url(#split-grid)" d="M0 0H480V150H0Z"/>
-    <use href="#split-line" fill="none" stroke="#a4bdff" stroke-width="2"/>
-    <path fill="url(#split-fill)" d="M0 123L18 114 28 116 49 90 60 95 78 71 87 76 101 58 112 74 119 72 146 99 161 91 172 95 198 65 211 71 227 44 235 47 254 18 273 46 281 45 310 87 326 76 342 98 363 80 372 83 389 54 407 70 416 68 440 101 450 95 480 113V150H0Z"/>
-    <path d="M0 113 Q18 114 33 104 T66 90 T105 76 T153 85 T202 79 T254 51 T296 70 T342 90 T390 75 T430 89 T480 99" stroke="#c3ff65" stroke-width="3" fill="none"/>
-    <path d="M254 0V150" stroke="white" stroke-dasharray="3 5" opacity=".6"/>
-    <circle cx="254" cy="51" r="6" fill="#c3ff65" stroke="#102042" stroke-width="3"/>
-   </svg>
-   <div class="gateway-copy">
-    <strong>Je suis sportif</strong>
-    <p>Relie ton allure, ta fréquence cardiaque et le dénivelé pour comprendre tes efforts et préparer ta prochaine course.</p>
-    <span class="gateway-meta">Strava · Fichiers GPS · Glycémie en option</span>
-    <span class="gateway-action">Accéder à mon espace <span aria-hidden="true">→</span></span>
-   </div>
-  </a>
-  <a class="gateway-link gateway-studio" href="/ui/gps-3d-studio-organizer">
-   <svg class="gateway-art" viewBox="0 0 480 150" aria-hidden="true">
-    <defs>
-     <path id="ridge" d="M-20 62C84 157 128 -49 248 49S399 -58 510 27"/>
-    </defs>
-    <g fill="none" stroke="#fff" opacity=".36" transform="rotate(-9 240 75)">
-     {% for step in range(-9, 18) %}<use href="#ridge" y="{{ step * 9 }}"/>{% endfor %}
-    </g>
-    <path d="M63 113C99 112 103 64 145 79S181 119 208 92S186 56 216 50S274 83 304 61S302 22 343 33L409 57" fill="none" stroke="#c3ff65" stroke-width="4" stroke-linecap="round"/>
-    <g fill="#132449" stroke="white" stroke-width="3"><circle cx="63" cy="113" r="6"/><circle cx="409" cy="57" r="6"/></g>
-   </svg>
-   <div class="gateway-copy">
-    <strong>Je suis organisateur</strong>
-    <p>Fais découvrir les cols, les ravitaillements et les passages clés de ton parcours avec une vidéo 3D sur mesure.</p>
-    <span class="gateway-meta">Réseaux sociaux · Formats 9:16 et 16:9</span>
-    <span class="gateway-action">Découvrir les vidéos 3D <span aria-hidden="true">→</span></span>
-   </div>
-  </a>
- </div>
+ <h1 id="gateway-title">Choisissez votre espace</h1>
+ <a href="/ui/login?espace=sportif">
+  <div>
+   <h2>Je suis sportif</h2>
+   <p>Analysez vos sorties et préparez votre prochaine course à partir de vos activités Strava ou de vos fichiers GPS.</p>
+  </div>
+  <span>Accéder à mon espace</span>
+ </a>
+ <a href="/ui/gps-3d-studio-organizer">
+  <div>
+   <h2>Je suis organisateur</h2>
+   <p>Présentez votre parcours aux participants avec une vidéo 3D adaptée à votre site et à vos réseaux sociaux.</p>
+  </div>
+  <span>Découvrir les vidéos 3D</span>
+ </a>
 </section>
 {% endif %}
 </main>

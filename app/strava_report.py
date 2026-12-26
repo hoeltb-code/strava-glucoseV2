@@ -2,10 +2,12 @@
 import math
 
 from .glucose_metrics import reconstructed_summary
-from .logic import _build_bar
-
-REPORT_START = "━━ RUNNING DATA REPORT ━━"
-REPORT_END = "━━ FIN DATA REPORT ━━"
+from .logic import (
+    STRAVA_REPORT_START as REPORT_START,
+    STRAVA_REPORT_END as REPORT_END,
+    STRAVA_REPORT_START_MARKERS as REPORT_START_MARKERS,
+    _build_bar,
+)
 
 
 def glucose_report_omission_reason(metrics):
@@ -26,13 +28,10 @@ def glucose_report(samples, start, end, times, heart_rates, grades, max_hr, *, m
     if glucose_report_omission_reason(metrics):
         return ""
     lines = [
-        f"🔬 Glycémie{' estimée' if metrics.get('estimated') else ''} · moyenne {round(metrics['avg'])} mg/dL",
+        f"🔬 Glycémie · moyenne {round(metrics['avg'])} mg/dL",
         f"{_build_bar(metrics['pct_hypo'], metrics['pct_in_range'], metrics['pct_hyper'])} "
-        f"{round(metrics['pct_in_range'])} % entre 70–180 mg/dL "
-        f"({'courbe reconstituée' if metrics.get('estimated') else 'temps observé'})",
+        f"{round(metrics['pct_in_range'])} % entre 70–180 mg/dL",
     ]
-    if metrics.get("estimated"):
-        lines.append("Valeurs intermédiaires estimées entre les mesures du capteur.")
     if (metrics["coverage_percent"] or 0) < 90:
         lines.append("Données glycémiques partielles.")
 

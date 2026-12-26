@@ -186,7 +186,7 @@ from .pace_reference import MIN_COHORT_RUNNERS, reference_model
 from .pace_trend import fit as fit_pace_trend, evaluate as evaluate_pace_trend
 from .runner_map import training_map, community_pace
 from .energy import activity_energy, strava_energy_block
-from .strava_report import REPORT_START, REPORT_END, glucose_report, glucose_report_omission_reason
+from .strava_report import REPORT_START, REPORT_END, REPORT_START_MARKERS, glucose_report, glucose_report_omission_reason
 from .glucose_metrics import summarize as summarize_glucose, chart_series as glucose_chart_series, zone_index as glucose_zone_index
 from .glucose_metrics import MAX_SAMPLE_GAP_SECONDS, reconstructed_summary
 from .settings import settings
@@ -3811,7 +3811,7 @@ async def process_activity_core(
         # 7) Mise à jour Strava + persistance du block (optionnel)
         if auto_block_enabled and full_block and update_strava_description and cli is not None and activity_id is not None:
             existing_desc = act.get("description") or ""
-            if previous_report and "Pour tous les fans de data" in previous_report and REPORT_START not in previous_report and existing_desc.count(previous_report) == 1:
+            if previous_report and "Pour tous les fans de data" in previous_report and not any(marker in previous_report for marker in REPORT_START_MARKERS) and existing_desc.count(previous_report) == 1:
                 existing_desc = existing_desc.replace(previous_report, "", 1)
             new_desc = merge_desc(existing_desc, full_block)
             if new_desc != (act.get("description") or ""):
@@ -14662,7 +14662,7 @@ async def ui_user_activity_remove_strava_report(request: Request, user_id: int, 
         try:
             strava_activity = await client.get_activity(activity.strava_activity_id)
             description = strava_activity.get("description") or ""
-            if REPORT_START in description or REPORT_END in description:
+            if any(marker in description for marker in REPORT_START_MARKERS) or REPORT_END in description:
                 cleaned = merge_desc(description, "")
             elif activity.glucose_summary_block and "Pour tous les fans de data" in activity.glucose_summary_block and description.count(activity.glucose_summary_block) == 1:
                 cleaned = description.replace(activity.glucose_summary_block, "", 1).strip()

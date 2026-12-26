@@ -20,13 +20,15 @@ class StravaReportTests(unittest.TestCase):
         heart_rates = [120 if t < 600 else 160 for t in times]
         grades = [6 if t < 600 else -6 for t in times]
         report = glucose_report(samples, start, end, times, heart_rates, grades, 200)
-        self.assertIn("Glycémie estimée", report)
+        self.assertTrue(report.startswith("🔬 Glycémie · moyenne 139 mg/dL\n"))
+        self.assertNotIn("Glycémie estimée", report)
         self.assertIn("moyenne 139 mg/dL", report)
         self.assertIn("Z2 149 mg/dL", report)
         self.assertIn("Z4 130 mg/dL", report)
         self.assertIn("montée 149 mg/dL", report)
         self.assertIn("descente 130 mg/dL", report)
-        self.assertIn("Valeurs intermédiaires estimées", report)
+        self.assertNotIn("Valeurs intermédiaires estimées", report)
+        self.assertNotIn("courbe reconstituée", report)
         self.assertNotIn("Capteur", report)
         self.assertEqual(glucose_report(samples[:2], start, end, times, heart_rates, grades, 200), "")
 
@@ -217,7 +219,7 @@ class ReportPublicationTests(unittest.IsolatedAsyncioTestCase):
                     from app.models import RunnerProfileActivityContribution
                     self.assertEqual(db.query(RunnerProfileActivityContribution).filter_by(
                         user_id=10, strava_activity_id=9900100, metric_scope="archive_pending").count(), 0)
-                self.assertTrue(published.startswith("Mon texte\n\n━━ RUNNING DATA REPORT ━━\n🔬"))
+                self.assertTrue(published.startswith("Mon texte\n\n━━ DATA REPORT ━━\n🔬"))
                 self.assertNotIn("Capteur :", published)
                 self.assertIn("↔ Cardio × glycémie", published)
                 self.assertIn("🏁 Activité : 10.80 km", published)
@@ -230,7 +232,8 @@ class ReportPublicationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("🔬", updated)
                 self.assertNotIn("× glycémie", updated)
                 self.assertIn("Autre service", updated)
-                self.assertEqual(updated.count("━━ RUNNING DATA REPORT ━━"), 1)
+                self.assertEqual(updated.count("━━ DATA REPORT ━━"), 1)
+                self.assertNotIn("RUNNING DATA REPORT", updated)
                 with factory() as db:
                     db.add(ActivityEnrichmentJob(user_id=10, strava_activity_id=9900100, status="succeeded", strava_report_suppressed=True))
                     db.commit()

@@ -94,9 +94,11 @@ la dernière ; un point isolé ne permet pas de reconstituer une durée.
 Les valeurs reconstituées portent `estimated=true` ; `gap_filled=true` identifie
 les trous plus longs que le pas habituel du capteur. Le graphique indique
 « Courbe reconstituée » et les infobulles distinguent les estimations des
-mesures enregistrées. Le rapport Strava utilise « Glycémie estimée » et annonce
-que ses chiffres reposent sur la courbe reconstituée, avec une intégration
-pondérée par le temps. Les statistiques de mesures et la couverture native
+mesures enregistrées. Le rapport Strava utilise « Glycémie · moyenne … mg/dL » ; ses
+chiffres reposent sur une intégration pondérée par le temps. Les mentions
+« (courbe reconstituée) » et « Valeurs intermédiaires estimées entre les mesures
+du capteur. » ne sont pas incluses dans les descriptions envoyées à Strava.
+Les statistiques de mesures et la couverture native
 restent distinctes : aucun point estimé n’est inséré dans `glucose_points`.
 
 Pour cette couverture native uniquement, l’écart accepté s’adapte au pas médian
@@ -112,6 +114,12 @@ de raison conserve notamment `glucose_data_pending`, `libre_no_points` (ou son
 équivalent fournisseur), `glucose_consent_missing` ou
 `glucose_activity_too_short`. Une reprise réussie remplace le bloc existant sans
 dupliquer le rapport ni supprimer le texte personnel de la description.
+
+Le bloc publié porte le titre **DATA REPORT**, quel que soit le sport. Les anciens
+blocs **RUNNING DATA REPORT** restent reconnus : une prochaine mise à jour les
+remplace par le nouveau format, sans ajouter un deuxième rapport. Leur suppression
+manuelle depuis l’application reste possible. Aucun ancien rapport n’est réécrit
+en masse lors du déploiement.
 
 Après déploiement, les anciens traitements déjà marqués terminés ne sont pas
 automatiquement relancés en masse. Pour vérifier une activité concernée, ouvrir

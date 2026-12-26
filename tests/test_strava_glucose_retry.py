@@ -107,7 +107,41 @@ class GlucoseArrivalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(db.query(ActivityEnrichmentJob).one().status, 'succeeded')
         self.assertIn('🔬 Glycémie', self.act['description'])
         self.assertTrue(self.act['description'].startswith('Mon texte\n\n'))
-        self.assertEqual(self.act['description'].count('━━ RUNNING DATA REPORT ━━'), 1)
+        self.assertEqual(self.act['description'].count('━━ DATA REPORT ━━'), 1)
+
+    async def test_all_sports_publish_data_report_and_replace_legacy_wording(self):
+        with self.factory() as db:
+            for minute in (0, 60):
+                db.add(GlucosePoint(user_id=10, ts=self.start + dt.timedelta(minutes=minute),
+                                    mgdl=120, source='test'))
+            db.commit()
+        legacy = ("━━ RUNNING DATA REPORT ━━\n"
+                  "80 % entre 70–180 mg/dL (courbe reconstituée)\n"
+                  "Valeurs intermédiaires estimées entre les mesures du capteur.\n"
+                  "Pour tous les fans de data —> Join us : https://example.test/\n"
+                  "━━ FIN DATA REPORT ━━")
+        for sport in ('Run', 'TrailRun', 'Walk', 'Hike', 'Ride', 'VirtualRide',
+                      'Swim', 'Workout', 'WeightTraining'):
+            with self.subTest(sport=sport):
+                self.act.update(type=sport, sport_type=sport,
+                                description='Mon texte\n\n' + legacy + '\n\nAutre service')
+                with self.factory() as db:
+                    db.get(Activity, 100).glucose_summary_block = legacy
+                    db.commit()
+                with patch.object(main, 'get_cgm_graph_for_user', return_value=([], None, {'reason': 'no_data'})):
+                    await main.process_activity_core(self.act, self.streams, user_id=10,
+                                                     activity_id=9900100, cli=self.client,
+                                                     update_strava_description=True)
+                description = self.act['description']
+                self.assertTrue(description.startswith('Mon texte\n\nAutre service\n\n━━ DATA REPORT ━━\n'))
+                self.assertEqual(description.count('━━ DATA REPORT ━━'), 1)
+                self.assertIn('🔬 Glycémie · moyenne 120 mg/dL', description)
+                self.assertNotIn('Glycémie estimée', description)
+                self.assertNotIn('RUNNING DATA REPORT', description)
+                self.assertNotIn('courbe reconstituée', description)
+                self.assertNotIn('Valeurs intermédiaires estimées', description)
+                with self.factory() as db:
+                    self.assertTrue(db.get(Activity, 100).glucose_summary_block.startswith('━━ DATA REPORT ━━\n'))
 
     async def test_withdrawing_consent_stops_a_pending_glucose_export(self):
         with patch.object(main, 'get_cgm_graph_for_user', return_value=([], 'libre', {'reason': 'libre_no_points'})):
@@ -141,7 +175,7 @@ class GlucoseArrivalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(job.last_reason, 'libre_no_points')
             self.assertIsNone(job.next_retry_at)
 
-    async def test_two_edge_points_generate_an_explicitly_estimated_report(self):
+    async def test_two_edge_points_keep_internal_estimate_flag_without_display_qualifier(self):
         with self.factory() as db:
             for minute in (0, 60):
                 db.add(GlucosePoint(user_id=10, ts=self.start + dt.timedelta(minutes=minute),
@@ -152,8 +186,9 @@ class GlucoseArrivalTests(unittest.IsolatedAsyncioTestCase):
         fetch.assert_called_once()
         self.assertEqual(result['status'], 'succeeded')
         self.assertTrue(result['glucose_report_estimated'])
-        self.assertIn('🔬 Glycémie estimée', self.act['description'])
-        self.assertIn('Valeurs intermédiaires estimées', self.act['description'])
+        self.assertIn('🔬 Glycémie · moyenne 120 mg/dL', self.act['description'])
+        self.assertNotIn('Glycémie estimée', self.act['description'])
+        self.assertNotIn('Valeurs intermédiaires estimées', self.act['description'])
         with self.factory() as db:
             self.assertEqual(db.query(GlucosePoint).filter_by(user_id=10).count(), 2)
 

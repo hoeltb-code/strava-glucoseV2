@@ -713,6 +713,13 @@ class DataPagesTests(unittest.TestCase):
             'report_include_terrain': '1', 'report_include_pace': '1',
         }, follow_redirects=False)
         self.assertEqual(response.status_code, 302)
+        profile = self.client.get(url)
+        self.assertIn('━━ DATA REPORT ━━', profile.text)
+        self.assertIn('🔬 Glycémie · moyenne 128 mg/dL', profile.text)
+        self.assertNotIn('Glycémie estimée', profile.text)
+        self.assertNotIn('━━ RUNNING DATA REPORT ━━', profile.text)
+        self.assertNotIn('(courbe reconstituée)', profile.text)
+        self.assertNotIn('Valeurs intermédiaires estimées entre les mesures du capteur.', profile.text)
         with self.factory() as db:
             settings = db.query(UserSettings).filter_by(user_id=10).one()
             self.assertFalse(settings.report_include_glucose)

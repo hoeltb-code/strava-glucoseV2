@@ -1079,6 +1079,11 @@ def compute_hr_zones(
 # Fusion de la description Strava avec le bloc glycémie
 #---------------------------------------------------------------------------
 
+STRAVA_REPORT_START = "━━ DATA REPORT ━━"
+STRAVA_REPORT_END = "━━ FIN DATA REPORT ━━"
+STRAVA_REPORT_START_MARKERS = (STRAVA_REPORT_START, "━━ RUNNING DATA REPORT ━━")
+
+
 class StravaDescriptionError(ValueError):
     """A description cannot be safely changed."""
 
@@ -1087,11 +1092,12 @@ def merge_desc(existing: str, block: str) -> str:
     """Replace a delimited report, preserving text outside it."""
     existing = (existing or "").strip()
 
-    start_marker = "━━ RUNNING DATA REPORT ━━"
-    end_marker = "━━ FIN DATA REPORT ━━"
-    if start_marker in existing or end_marker in existing:
-        if existing.count(start_marker) != 1 or existing.count(end_marker) != 1:
+    end_marker = STRAVA_REPORT_END
+    start_count = sum(existing.count(marker) for marker in STRAVA_REPORT_START_MARKERS)
+    if start_count or end_marker in existing:
+        if start_count != 1 or existing.count(end_marker) != 1:
             raise StravaDescriptionError("Marqueurs Data Report incomplets ou multiples ; description inchangée.")
+        start_marker = next(marker for marker in STRAVA_REPORT_START_MARKERS if marker in existing)
         start = existing.index(start_marker)
         end = existing.index(end_marker)
         if end < start or (start and existing[start - 1] != "\n") or (

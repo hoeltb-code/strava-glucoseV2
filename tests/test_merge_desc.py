@@ -48,10 +48,32 @@ class MergeDescriptionTests(unittest.TestCase):
         )
 
     def test_incomplete_markers_and_overflow_are_rejected(self):
-        with self.assertRaises(ValueError):
-            merge_desc("Mon texte\n━━ RUNNING DATA REPORT ━━", "nouveau")
+        for marker in ("━━ DATA REPORT ━━", "━━ RUNNING DATA REPORT ━━"):
+            with self.subTest(marker=marker), self.assertRaises(ValueError):
+                merge_desc("Mon texte\n" + marker, "nouveau")
         with self.assertRaises(ValueError):
             merge_desc("x" * 1795, "rapport")
+
+    def test_legacy_and_current_reports_are_replaced_without_duplicates(self):
+        current = "━━ DATA REPORT ━━\nRapport actualisé\n━━ FIN DATA REPORT ━━"
+        for marker in ("━━ DATA REPORT ━━", "━━ RUNNING DATA REPORT ━━"):
+            with self.subTest(marker=marker):
+                existing = (f"Mon texte\n\n{marker}\n"
+                            "80 % entre 70–180 mg/dL (courbe reconstituée)\n"
+                            "Valeurs intermédiaires estimées entre les mesures du capteur.\n"
+                            "━━ FIN DATA REPORT ━━\n\nAutre service")
+                result = merge_desc(existing, current)
+                self.assertEqual(result, "Mon texte\n\nAutre service\n\n" + current)
+                self.assertEqual(merge_desc(result, current), result)
+                self.assertNotIn("RUNNING DATA REPORT", result)
+                self.assertNotIn("courbe reconstituée", result)
+                self.assertNotIn("Valeurs intermédiaires estimées", result)
+
+    def test_mixed_legacy_and_current_reports_are_ambiguous(self):
+        existing = ("━━ RUNNING DATA REPORT ━━\nAncien\n━━ FIN DATA REPORT ━━\n"
+                    "━━ DATA REPORT ━━\nNouveau\n━━ FIN DATA REPORT ━━")
+        with self.assertRaises(ValueError):
+            merge_desc(existing, "nouveau")
 
     def test_unmarked_legacy_text_is_not_guessed(self):
         text = "Mon texte\n⛰️ VAM : 600 m/h\nPour tous les fans de data —> Join us : https://example.com/"

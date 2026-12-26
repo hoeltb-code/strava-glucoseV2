@@ -156,10 +156,9 @@
           <label style="display:block;margin:12px 0"><input type="checkbox" name="desc_include_energy" value="1" {% if energy_enabled %}checked{% endif %}> Ajouter l’énergie estimée aux prochaines descriptions</label>
           <p class="data-note">Les points intermédiaires de glycémie sont estimés entre les mesures enregistrées. Le rapport identifie les chiffres issus de cette courbe reconstituée.</p>
           <label for="profile-energy-format">Présentation énergie</label><select id="profile-energy-format" name="desc_format"><option value="compact" {% if energy_format != 'terrain' %}selected{% endif %}>Flash · une ligne kcal + couverture</option><option value="terrain" {% if energy_format == 'terrain' %}selected{% endif %}>Terrain · pente, allure, cardio et kcal</option></select>
-          <details><summary>Voir un exemple de Data Report</summary><pre class="data-description-preview">━━ RUNNING DATA REPORT ━━
-🔬 Glycémie estimée · moyenne 128 mg/dL
-🟩🟩🟩🟩🟩🟩🟩🟩🟨🟥 80 % entre 70–180 mg/dL (courbe reconstituée)
-Valeurs intermédiaires estimées entre les mesures du capteur.
+          <details><summary>Voir un exemple de Data Report</summary><pre class="data-description-preview">━━ DATA REPORT ━━
+🔬 Glycémie · moyenne 128 mg/dL
+🟩🟩🟩🟩🟩🟩🟩🟩🟨🟥 80 % entre 70–180 mg/dL
 ↔ Cardio × glycémie : Z2 125 mg/dL · Z3 135 mg/dL
 ↔ Terrain × glycémie : montée 132 mg/dL · descente 120 mg/dL
 

@@ -55,6 +55,7 @@ class StravaOAuthFlowTests(unittest.TestCase):
         self.client = TestClient(app, base_url="https://app.example.test")
         self.addCleanup(self.client.close)
         self.strava = Mock()
+        self.strava._prepare_athlete_replacement = AsyncMock()
         self.strava.exchange_code_payload = AsyncMock(return_value={
             "access_token": "synthetic-access", "refresh_token": "synthetic-refresh",
             "expires_at": 0, "athlete": {},

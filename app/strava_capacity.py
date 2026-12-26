@@ -11,19 +11,23 @@ import uuid
 from collections import defaultdict
 from datetime import datetime, time, timedelta, timezone
 
-from sqlalchemy import func
+from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
 
 from app.models import (
     ConnectionDailySnapshot, StravaCapacityCheckpoint, StravaCleanupRun, StravaConnectionState,
     StravaConnectionEvent, StravaToken, StravaWebhookEvent, User,
+    StravaCapacityAudit, StravaRevocationJob,
 )
+from app.strava_capacity_queries import ACCOUNT_POPULATION, CAUSE_LABELS, validate_audit
 
 CAPACITY = 999
 PERIODS = (30, 90, 180)
 EVENT_TYPES = frozenset({
     "oauth_started", "connected", "disconnected", "webhook_deauthorized",
     "oauth_failed", "local_authorization_lost",
+    "revocation_requested", "revocation_succeeded", "revocation_failed",
+    "revocation_skipped", "authorization_orphaned", "revocation_cancelled", "account_deleted",
 })
 REASONS = frozenset({
     "capacity_reached", "access_denied", "invalid_client", "invalid_grant",
@@ -31,8 +35,13 @@ REASONS = frozenset({
     "account_conflict", "reauthorized", "missing_state", "expired_state",
     "invalid_state", "missing_session", "session_mismatch",
     "configuration_mismatch", "session_user_mismatch", "missing_code",
+    "account_delete", "user_disconnect", "unauthorized", "athlete_replacement", "cleanup",
+    "no_local_token", "provider_acknowledged", "network_error", "invalid_credential",
+    "client_mismatch", "new_authorization", "identity_unresolved", "retry_exhausted",
+    "revocation_deferred", "webhook_confirmed",
+    "oauth_persistence_failure", "local_persistence_failure",
 })
-SOURCES = frozenset({"oauth", "user", "webhook", "api", "token_date", "state_date", "cleanup"})
+SOURCES = frozenset({"oauth", "user", "webhook", "api", "token_date", "state_date", "cleanup", "revocation"})
 
 
 def utcnow():
@@ -168,6 +177,11 @@ def initialize_history(db, *, now=None):
                 metric="connected_athletes", source="daily_snapshot", quality="measured",
                 precision="instant", deduplication_key=key,
             ))
+    if "revocation-protections-v1" not in checkpoint_keys:
+        db.add(StravaCapacityCheckpoint(
+            observed_at=now, count=0, metric="revocation_protections", source="deployment",
+            quality="measured", precision="instant", deduplication_key="revocation-protections-v1",
+        ))
     db.flush()
     return db.query(StravaConnectionEvent).count() - before
 
@@ -232,6 +246,10 @@ def build_report(db, *, days=90, now=None, webhooks_available=True):
     local_count = len({t.athlete_id for t in tokens if t.athlete_id is not None})
     token_users = {t.user_id for t in tokens}
     users = db.query(User.id, User.created_at).all()
+    population = dict(db.execute(text(ACCOUNT_POPULATION)).mappings().one())
+    jobs = db.query(StravaRevocationJob.status, StravaRevocationJob.requested_at,
+                    StravaRevocationJob.succeeded_at, StravaRevocationJob.completed_at,
+                    StravaRevocationJob.potentially_orphaned).all()
     measured = [(e, d) for e, d in effects if e.quality == "measured"]
 
     def stock_at(at, *, inclusive=False):
@@ -316,6 +334,18 @@ def build_report(db, *, days=90, now=None, webhooks_available=True):
         "latest_reported_usage_percent": round(latest_declared.count / latest_declared.capacity * 100, 2) if latest_declared else None,
         "reported_inventory_difference": latest_declared.count - local_count if latest_declared else None,
         "registered_users": len(users), "registered_without_strava": sum(u.id not in token_users for u in users),
+        **population,
+        "dashboard_inventory_gap": latest_declared.count - latest_declared.local_count
+            if latest_declared and latest_declared.local_count is not None else None,
+        "revocations_acknowledged": sum(j.status == "succeeded" and j.succeeded_at is not None and start_at <= j.succeeded_at <= now for j in jobs),
+        "revocations_resolved_by_webhook": sum(j.status == "resolved_webhook" and j.succeeded_at is not None and start_at <= j.succeeded_at <= now for j in jobs),
+        "revocation_failure_attempts": sum(e.event_type == "revocation_failed" for e in period_events),
+        "revocations_failed": sum(j.status == "failed" and j.completed_at is not None and start_at <= j.completed_at <= now for j in jobs),
+        "revocation_queue_current": sum(j.status in {"pending", "retry", "processing"} for j in jobs),
+        "revocation_queue_created_in_period": sum(j.status in {"pending", "retry", "processing"} and start_at <= j.requested_at <= now for j in jobs),
+        "potential_orphans_current": sum(j.potentially_orphaned and j.status not in {"succeeded", "resolved_webhook"} for j in jobs),
+        "revocations_blocked_missing_token": sum(j.status in {"blocked_missing_token", "blocked_identity"} for j in jobs),
+        "revocations_not_performed_no_token": sum(e.event_type == "revocation_skipped" and e.reason_code == "no_local_token" for e in period_events),
         "registrations": sum(bool(u.created_at and start_at <= u.created_at <= now) for u in users),
         "tokens_without_athlete_id": sum(t.athlete_id is None for t in tokens),
         **{key: sum(r[key] for r in daily) for key in flow_fields},
@@ -336,15 +366,30 @@ def build_report(db, *, days=90, now=None, webhooks_available=True):
     # Explicit aggregate allowlist: never serialize ORM instances.
     observations = [{"observed_at": p.observed_at.isoformat() + "Z", "metric": p.metric,
                      "count": p.count, "capacity": p.capacity, "source": p.source,
-                     "quality": p.quality, "precision": p.precision}
-                    for p in checkpoints if p.source == "manual" or p.observed_at >= start_at]
+                     "quality": p.quality, "precision": p.precision,
+                     "local_count": p.local_count, "without_credentials_count": p.without_credentials_count}
+                    for p in checkpoints if p.metric in {"connected_athletes", "registrations"}
+                    and (p.source == "manual" or p.observed_at >= start_at)]
+    corrections = [{"enabled_at": p.observed_at.isoformat() + "Z", "version": "revocation-protections-v1"}
+                   for p in checkpoints if p.metric == "revocation_protections"]
+    audit = db.query(StravaCapacityAudit).filter(StravaCapacityAudit.observed_at <= now).order_by(
+        StravaCapacityAudit.observed_at.desc(), StravaCapacityAudit.id.desc()).first()
+    safe_audit = None
+    if audit:
+        try:
+            at, counts = validate_audit({"observed_at": audit.observed_at.isoformat(), **audit.aggregate_counts})
+            safe_audit = {"observed_at": at.isoformat() + "Z", "quality": "imported_aggregates", **counts}
+        except (ValueError, TypeError, AttributeError):
+            warnings.append("Un rapport importé invalide a été ignoré ; seuls des compteurs agrégés contrôlés sont affichés.")
     report = {
-        "schema_version": 1, "timezone": "UTC", "stock_basis": "local_authorizations", "period_days": days,
+        "schema_version": 2, "timezone": "UTC", "stock_basis": "local_authorizations", "period_days": days,
         "period_start": start_date.isoformat(), "period_end": now.date().isoformat(),
         "generated_at": now.isoformat() + "Z", "measurement_started_at": baseline.observed_at.isoformat() + "Z" if baseline else None,
         "coverage_complete": complete_period, "inventory_reconciled": reconciled,
         "webhooks_available": webhooks_available, "warnings": warnings,
         "totals": totals, "daily": daily, "weekly": weekly, "observations": observations,
+        "corrections": corrections,
+        "reconciliation_audit": safe_audit,
     }
     report["summary_text"] = summary_text(report)
     return report
@@ -371,6 +416,14 @@ def summary_text(report):
         f"OAuth attempts without a terminal callback after 10 minutes: {t['oauth_attempts_without_return']}; their failure reason is unknown.",
         f"Currently registered accounts without local Strava credentials: {t['registered_without_strava']}. "
         f"Account creations in the selected period, among accounts still present: {t['registrations']}.",
+        f"Among accounts without local credentials: {t['previous_connection_evidence']} have prior-connection evidence; "
+        f"{t['failure_without_connection_evidence']} have an OAuth failure but no prior-connection evidence; "
+        f"{t['no_connection_or_failure_evidence']} have neither trace. These populations are mutually exclusive; no trace does not prove never connected.",
+        f"Revocations in the selected period: {t['revocations_acknowledged']} acknowledged by the provider, "
+        f"{t['revocations_resolved_by_webhook']} resolved by webhook, {t['revocation_failure_attempts']} failed attempts "
+        f"and {t['revocations_failed']} exhausted or blocked failures. Current automatic retry queue: {t['revocation_queue_current']}; "
+        f"requests blocked without usable credentials or identity: {t['revocations_blocked_missing_token']}.",
+        "A revocation acknowledgement does not prove the provider found the credential or that a capacity slot was released.",
     ]
     declared = [p for p in report["observations"] if p["source"] == "manual"]
     counts = [p for p in declared if p["metric"] == "connected_athletes"]
@@ -379,6 +432,10 @@ def summary_text(report):
         description = "connected athletes" if p["metric"] == "connected_athletes" else "account registrations (whole month)"
         outside = " (outside the selected period)" if p["observed_at"][:10] < report["period_start"] else ""
         lines.append(f"Developer-reported observation, {label}: {p['count']:,} {description}{outside}; declared, not independently verified.")
+        if p["metric"] == "connected_athletes" and p.get("local_count") is not None:
+            lines.append(f"Paired developer-reported snapshot, {label}: Strava dashboard {p['count']:,}, local inventory {p['local_count']:,}; "
+                         f"net discrepancy {p['count'] - p['local_count']:+d}. "
+                         + (f"Accounts without local Strava credentials: {p['without_credentials_count']}." if p.get("without_credentials_count") is not None else ""))
     if len(counts) >= 2 and counts[0]["count"]:
         old, new = counts[0], counts[-1]
         growth = new["count"] - old["count"]
@@ -386,6 +443,16 @@ def summary_text(report):
                      f"{growth:+d} athletes ({growth / old['count'] * 100:+.1f}%). "
                      f"Latest reported capacity usage: {new['count']}/{new['capacity']} ({new['count'] / new['capacity'] * 100:.1f}%). "
                      "This comparison is separate from the selected-period measured growth.")
+    for correction in report.get("corrections", []):
+        lines.append(f"Revocation leakage protections enabled at {correction['enabled_at']} (deployment timestamp). Historical authorizations were not bulk-revoked.")
+    audit = report.get("reconciliation_audit")
+    if audit:
+        lines.append(f"Read-only production audit imported for {audit['observed_at']}: {audit['candidate_union']} distinct candidates with historical evidence and no local credential or known later revocation.")
+        for key, label in CAUSE_LABELS.items():
+            lines.append(f"Primary candidate evidence — {label}: {audit['cause_counts'][key]}.")
+        lines.append("Candidate populations are assigned once with a documented priority. Their union is counted independently; they are not added to explain the discrepancy. Current remote authorization is unverified, so no candidate count is subtracted from the net discrepancy.")
+    else:
+        lines.append("Historical cause counts have not yet been quantified from a reviewed production SELECT audit.")
     lines.append("Historical estimates, missing callbacks and accounts without Strava credentials do not establish capacity refusals. No athlete identifiers, credentials or health data are included.")
     return "\n".join(lines)
 
@@ -394,7 +461,7 @@ def export_csv(report):
     output = io.StringIO(newline="")
     fields = ["record_type", "date", "period_end", "metric", "value", "quality", "source", "coverage_complete",
               "stock_close", "observed_peak", "connections", "disconnections", "user_disconnects",
-              "webhook_deauthorizations", "capacity_failure_attempts", "precision"]
+              "webhook_deauthorizations", "capacity_failure_attempts", "precision", "local_count", "without_credentials_count"]
     writer = csv.DictWriter(output, fieldnames=fields, extrasaction="ignore")
     writer.writeheader()
     writer.writerow({"record_type": "metadata", "metric": "timezone", "value": "UTC", "date": report["period_start"],
@@ -413,4 +480,13 @@ def export_csv(report):
         writer.writerow({"record_type": "weekly", **row, "date": row["period_start"]})
     for row in report["observations"]:
         writer.writerow({"record_type": "observation", **row, "date": row["observed_at"], "value": row["count"]})
+    for correction in report.get("corrections", []):
+        writer.writerow({"record_type": "correction", "date": correction["enabled_at"], "metric": correction["version"], "quality": "measured"})
+    audit = report.get("reconciliation_audit")
+    if audit:
+        for key, value in audit.items():
+            if type(value) is int:
+                writer.writerow({"record_type": "production_audit", "date": audit["observed_at"], "metric": key, "value": value, "quality": "imported_aggregates"})
+        for key, value in audit["cause_counts"].items():
+            writer.writerow({"record_type": "candidate_evidence", "date": audit["observed_at"], "metric": key, "value": value, "quality": "candidate_only"})
     return output.getvalue()

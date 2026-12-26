@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Confirmer les révocations Strava · Administration{% endblock %}
+{% block content %}
+<section class="card" style="max-width:680px;margin:30px auto;padding:24px;">
+  <h1>Autorisation séparée des révocations Strava</h1>
+  <p>La sélection contient {{ account_count }} comptes à supprimer et {{ revocation_count }} identifiants Strava locaux à traiter. Les autorisations associées seront révoquées avant la suppression des comptes.</p>
+  <p>Si Strava ne confirme pas une révocation, le compte concerné sera conservé et la demande de révocation sera reprise avec un nombre limité de tentatives.</p>
+  <form method="post" action="/admin/users/bulk-delete">
+    {% for user_id in selected_user_ids %}<input type="hidden" name="selected_user_ids" value="{{ user_id }}">{% endfor %}
+    <input type="hidden" name="revocation_confirmation" value="{{ confirmation }}">
+    <label><input type="checkbox" name="approve_strava_revocations" value="yes" required> J’autorise explicitement ces {{ revocation_count }} révocations, puis la suppression des comptes concernés.</label>
+    <p><button type="submit">Confirmer cette sélection</button></p>
+  </form>
+  <a href="/ui?view=users">Annuler et revenir aux utilisateurs</a>
+</section>
+{% endblock %}

@@ -18,6 +18,10 @@ from app.models import StravaConnectionState, StravaToken, User
 from app.settings import settings
 from app.strava_client import StravaClient
 from app.strava_capacity import add_event, oauth_failure_reason
+from app.strava_revocations import delay_for_oauth
+from app.strava_privacy import install_strava_privacy_filters
+
+install_strava_privacy_filters()
 
 router = APIRouter(tags=["auth-strava"])
 templates = Jinja2Templates(directory="templates")
@@ -35,6 +39,8 @@ def _record_oauth(event_type, user_id=None, *, attempt_id=None, reason=None, htt
             reason_code=reason, provider_error_code=reason, http_status=http_status,
             deduplication_key=f"oauth-{'start' if event_type == 'oauth_started' else 'failed'}:{attempt_id or uuid.uuid4().hex}",
         )
+        if event_type == "oauth_started":
+            delay_for_oauth(db, user_id)
         db.commit()
     except Exception:
         db.rollback()
@@ -250,6 +256,17 @@ async def auth_callback(
     if not code:
         _record_oauth("oauth_failed", user_id, attempt_id=attempt_id, reason="missing_code")
         raise HTTPException(400, "Missing Strava authorization code")
+    db = SessionLocal()
+    try:
+        account_exists = db.query(User.id).filter(User.id == user_id).first() is not None
+    except Exception:
+        _record_oauth("oauth_failed", user_id, attempt_id=attempt_id, reason="local_persistence_failure")
+        raise HTTPException(503, "La connexion Strava est temporairement indisponible. Réessaie plus tard.") from None
+    finally:
+        db.close()
+    if not account_exists:
+        _record_oauth("oauth_failed", user_id, attempt_id=attempt_id, reason="local_persistence_failure")
+        raise HTTPException(404, "Compte introuvable. Reconnecte-toi avant de lier Strava.")
     cli = StravaClient(user_id=user_id)
     try:
         data = await cli.exchange_code_payload(code)
@@ -268,6 +285,8 @@ async def auth_callback(
         raise HTTPException(502, "Strava OAuth: network_error") from None
 
     athlete_id = data.get("athlete", {}).get("id")
+    if athlete_id is not None:
+        cli._record_received_authorization(data, attempt_id)
     db = SessionLocal()
     try:
         existing_token = None
@@ -293,27 +312,38 @@ async def auth_callback(
         )
         if existing_owner_id is not None:
             _record_oauth("oauth_failed", user_id, attempt_id=attempt_id, reason="account_conflict", http_status=409)
-            existing_user = db.query(User).filter(User.id == existing_owner_id).first()
-            existing_email = existing_user.email if existing_user else "un autre compte"
+            if existing_token is not None:
+                # Preserve the established owner and its newly rotated credentials.
+                # Do not revoke an authorization already retained by another account.
+                StravaClient(user_id=existing_owner_id)._save_tokens(db, data["access_token"],
+                    data["refresh_token"], data["expires_at"], athlete_id, data.get("scope"))
+            else:
+                await cli._recover_unpersisted_authorization(data, attempt_id)
             return templates.TemplateResponse(
                 "error.html",
                 {
                     "request": request,
                     "title": "Compte Strava déjà rattaché",
                     "message": (
-                        "Ce compte Strava est déjà attaché au compte "
-                        f"{existing_email}. Déconnecte d'abord Strava de ce compte "
+                        "Ce compte Strava est déjà attaché à un autre compte Running Data Plan. Déconnecte d'abord Strava de ce compte "
                         "avant de l'associer à un nouvel utilisateur."
                     ),
                     "back_url": next_path or f"/ui/user/{user_id}/welcome",
                 },
                 status_code=409,
             )
+    except Exception:
+        db.rollback()
+        _record_oauth("oauth_failed", user_id, attempt_id=attempt_id, reason="local_persistence_failure")
+        if existing_token is None:
+            await cli._recover_unpersisted_authorization(data, attempt_id)
+        raise HTTPException(502, "La connexion Strava n’a pas pu être enregistrée. Réessaie plus tard.") from None
     finally:
         db.close()
 
     db = SessionLocal()
     try:
+        await cli._prepare_athlete_replacement(athlete_id)
         cli._save_tokens(
             db,
             data["access_token"],
@@ -323,13 +353,15 @@ async def auth_callback(
             data.get("scope"),
             oauth_attempt_id=attempt_id,
         )
+    except Exception:
+        db.rollback()
+        _record_oauth("oauth_failed", user_id, attempt_id=attempt_id, reason="local_persistence_failure")
+        await cli._recover_unpersisted_authorization(data, attempt_id)
+        raise HTTPException(502, "La connexion Strava n’a pas pu être enregistrée. Réessaie plus tard.") from None
     finally:
         db.close()
 
-    print(
-        "✅ Strava tokens enregistrés en base pour :",
-        {"user_id": user_id, "athlete_id": athlete_id},
-    )
+    logger.info("Strava OAuth authorization saved")
 
     if next_path and next_path.startswith("/"):
         return RedirectResponse(url=next_path, headers={"Cache-Control": "no-store"})

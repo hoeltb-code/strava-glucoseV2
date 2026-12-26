@@ -13,7 +13,7 @@ if DATABASE_URL.startswith("postgresql://"):
 
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
 
-engine = create_engine(DATABASE_URL, connect_args=connect_args)
+engine = create_engine(DATABASE_URL, connect_args=connect_args, hide_parameters=True)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
@@ -32,6 +32,12 @@ def _ensure_column(table_name: str, column_name: str, ddl: str):
 def _run_local_schema_fixes():
     is_sqlite = DATABASE_URL.startswith("sqlite")
     strava_lock_datetime_type = "DATETIME" if is_sqlite else "TIMESTAMP"
+    _ensure_column("strava_capacity_checkpoints", "local_count", "local_count INTEGER")
+    _ensure_column("strava_capacity_checkpoints", "without_credentials_count", "without_credentials_count INTEGER")
+    _ensure_column("strava_revocation_jobs", "captured_at", f"captured_at {strava_lock_datetime_type}")
+    if "strava_revocation_jobs" in inspect(engine).get_table_names():
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE strava_revocation_jobs SET captured_at = requested_at WHERE captured_at IS NULL"))
     _ensure_column("organizer_accounts", "phone", "phone VARCHAR(30) NOT NULL DEFAULT ''")
     _ensure_column("activities", "analytics_summary", "analytics_summary JSON")
     _ensure_column("strava_tokens", "refresh_lock_owner", "refresh_lock_owner VARCHAR(64)")

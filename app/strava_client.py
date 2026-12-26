@@ -1,4 +1,5 @@
 import asyncio
+import hmac
 import logging
 import math
 import threading
@@ -16,6 +17,11 @@ from app.models import StravaApiRequestMetric, StravaConnectionState, StravaToke
 from app.secrets import decrypt_secret, encrypt_secret
 from app.settings import settings
 from app.strava_capacity import add_event
+from app.strava_revocations import (
+    cancel_for_new_authorization, protect_local_removal, retire_unauthorized,
+    revoke_snapshots, revoke_user, snapshot_of, snapshots,
+    AuthorizationSnapshot,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +117,10 @@ class StravaClient:
     ) -> StravaToken:
         token = self._get_token_record(db)
         already_authorized = bool(token and token.athlete_id == athlete_id)
+        if token and athlete_id is not None and token.athlete_id != athlete_id:
+            protect_local_removal(db, [token], purpose="athlete_replacement")
+        if oauth_attempt_id and athlete_id is not None:
+            cancel_for_new_authorization(db, athlete_id=athlete_id)
         if token:
             token.access_token = _store_strava_token(access_token)
             token.refresh_token = _store_strava_token(refresh_token)
@@ -167,11 +177,11 @@ class StravaClient:
             .filter(StravaToken.user_id == self.user_id)
             .all()
         )
+        protect_local_removal(db, token_records, purpose="unauthorized")
         athlete_ids = {token.athlete_id for token in token_records if token.athlete_id is not None}
         for athlete_id in athlete_ids:
             add_event(
-                db, event_type="disconnected" if connection_status == "disconnected" else "local_authorization_lost",
-                source="user" if connection_status == "disconnected" else "api",
+                db, event_type="local_authorization_lost", source="api",
                 user_id=self.user_id, athlete_id=athlete_id,
             )
         db.query(StravaToken).filter(StravaToken.user_id == self.user_id).delete(
@@ -182,18 +192,78 @@ class StravaClient:
                 db.query(StravaConnectionState)
                 .filter(StravaConnectionState.athlete_id.in_(athlete_ids))
                 .update(
-                    {StravaConnectionState.connection_status: connection_status},
+                    {StravaConnectionState.connection_status: "reauth_required"},
                     synchronize_session=False,
                 )
             )
         db.commit()
 
-    def _delete_tokens_after_unauthorized(self) -> None:
+    def _request_authorization_snapshot(self, kwargs):
+        authorization = (kwargs.get("headers") or {}).get("Authorization", "")
+        if not authorization.startswith("Bearer "):
+            return None
         db = SessionLocal()
         try:
-            self._delete_tokens(db)
+            for row in db.query(StravaToken).filter_by(user_id=self.user_id).all():
+                if hmac.compare_digest(_read_strava_token(row.access_token), authorization[7:]):
+                    return snapshot_of(db, row)
         finally:
             db.close()
+        return None
+
+    async def _delete_tokens_after_unauthorized(self, snapshot=None) -> None:
+        await retire_unauthorized(snapshot, user_id=self.user_id, session_factory=SessionLocal)
+
+    async def _prepare_athlete_replacement(self, athlete_id):
+        if athlete_id is None:
+            return
+        db = SessionLocal()
+        try:
+            items = snapshots(db, self.user_id, excluding_athlete=athlete_id)
+        finally:
+            db.close()
+        if items:
+            await revoke_snapshots(items, purpose="athlete_replacement", session_factory=SessionLocal, allow_orphan=True)
+
+    def _record_received_authorization(self, data, attempt_id):
+        athlete_id = data.get("athlete", {}).get("id")
+        if athlete_id is None:
+            return
+        db = SessionLocal()
+        try:
+            known = db.query(StravaToken.id).filter_by(athlete_id=athlete_id).first() is not None
+            cancel_for_new_authorization(db, athlete_id=athlete_id)
+            add_event(db, event_type="connected", source="oauth", user_id=self.user_id, athlete_id=athlete_id,
+                      reason_code="reauthorized" if known else None,
+                      deduplication_key=f"oauth-connected:{attempt_id}")
+            db.commit()
+        except Exception:
+            db.rollback()
+            logger.error("Received OAuth grant accounting unavailable; details withheld")
+        finally:
+            db.close()
+
+    async def _recover_unpersisted_authorization(self, data, attempt_id):
+        credential = data.get("refresh_token") or data.get("access_token")
+        if not credential:
+            return
+        item = AuthorizationSnapshot(self.user_id, data.get("athlete", {}).get("id"), None, None,
+                                     _utcnow_naive(), credential,
+                                     "refresh_token" if data.get("refresh_token") else "access_token")
+        try:
+            await revoke_snapshots([item], purpose="oauth_persistence_failure", session_factory=SessionLocal, allow_orphan=True)
+        except Exception:
+            # A database outage must not prevent the immediate best-effort revoke.
+            # Never include the in-memory credential or provider body in a log.
+            try:
+                async with httpx.AsyncClient() as client:
+                    result = await client.post(STRAVA_OAUTH_REVOKE_URL,
+                        auth=(str(STRAVA_CLIENT_ID), str(STRAVA_CLIENT_SECRET)),
+                        data={"token": credential, "token_type_hint": item.credential_kind}, timeout=15.0)
+                if result.status_code != 200:
+                    logger.error("Unpersisted OAuth grant may be orphaned; durable recovery unavailable")
+            except Exception:
+                logger.error("Unpersisted OAuth grant may be orphaned; durable recovery unavailable")
 
     def _record_refresh_failure(self, error: Exception) -> None:
         db = SessionLocal()
@@ -210,7 +280,7 @@ class StravaClient:
                 db.commit()
         except Exception:
             db.rollback()
-            logger.exception("Could not persist Strava token refresh failure")
+            logger.error("Could not persist Strava refresh failure; details withheld")
         finally:
             db.close()
 
@@ -248,7 +318,7 @@ class StravaClient:
             db.commit()
         except Exception:
             db.rollback()
-            logger.exception("Could not persist Strava API request metric")
+            logger.error("Could not persist Strava API metric; details withheld")
         finally:
             db.close()
 
@@ -261,6 +331,7 @@ class StravaClient:
         track_metric: bool = True,
         **kwargs,
     ) -> httpx.Response:
+        authorization_snapshot = self._request_authorization_snapshot(kwargs) if url.startswith(STRAVA_BASE_URL) else None
         await asyncio.to_thread(STRAVA_REQUEST_SEMAPHORE.acquire)
         started = time.monotonic()
         response = None
@@ -272,7 +343,7 @@ class StravaClient:
                 error = StravaRateLimitError(response)
                 raise error
             if response.status_code == 401 and url.startswith(STRAVA_BASE_URL):
-                self._delete_tokens_after_unauthorized()
+                await self._delete_tokens_after_unauthorized(authorization_snapshot)
             response.raise_for_status()
             return response
         except Exception as exc:
@@ -346,57 +417,21 @@ class StravaClient:
             db.commit()
         except Exception:
             db.rollback()
-            logger.exception("Could not release Strava token refresh lease")
+            logger.error("Could not release Strava refresh lease; details withheld")
         finally:
             db.close()
 
-    async def revoke_authorization(self) -> bool:
-        """Révoque l'autorisation chez Strava, puis supprime les tokens locaux."""
-        db = SessionLocal()
-        try:
-            token = self._get_token_record(db)
-            if not token:
-                return False
-        finally:
-            db.close()
-
-        lease_owner = uuid.uuid4().hex
-        await self._acquire_refresh_lease(lease_owner)
-        try:
-            db = SessionLocal()
-            try:
-                token = self._get_token_record(db)
-                if not token:
-                    return False
-                refresh_token = _read_strava_token(token.refresh_token)
-            finally:
-                db.close()
-
-            response = await self._request(
-                "POST",
-                STRAVA_OAUTH_REVOKE_URL,
-                path="/oauth/revoke",
-                track_metric=False,
-                auth=(str(STRAVA_CLIENT_ID), str(STRAVA_CLIENT_SECRET)),
-                data={"token": refresh_token, "token_type_hint": "refresh_token"},
-                timeout=15.0,
-            )
-            response.raise_for_status()
-
-            db = SessionLocal()
-            try:
-                self._delete_tokens(db, connection_status="disconnected")
-            finally:
-                db.close()
-            return True
-        finally:
-            self._release_refresh_lease(lease_owner)
+    async def revoke_authorization(self, *, purpose="user_disconnect") -> bool:
+        return await revoke_user(self.user_id, purpose=purpose, session_factory=SessionLocal)
 
     async def exchange_code(self, code: str) -> Dict[str, Any]:
         """Échange le code OAuth Strava et enregistre les tokens en base."""
         data = await self.exchange_code_payload(code)
+        attempt_id = uuid.uuid4().hex
+        self._record_received_authorization(data, attempt_id)
         db = SessionLocal()
         try:
+            await self._prepare_athlete_replacement(data.get("athlete", {}).get("id"))
             self._save_tokens(
                 db,
                 data["access_token"],
@@ -404,11 +439,15 @@ class StravaClient:
                 data["expires_at"],
                 data.get("athlete", {}).get("id"),
                 data.get("scope"),
-                oauth_attempt_id=uuid.uuid4().hex,
+                oauth_attempt_id=attempt_id,
             )
+        except Exception:
+            db.rollback()
+            await self._recover_unpersisted_authorization(data, attempt_id)
+            raise RuntimeError("Strava authorization could not be persisted; recovery recorded when available") from None
         finally:
             db.close()
-        logger.info("Strava OAuth tokens saved for user_id=%s", self.user_id)
+        logger.info("Strava OAuth authorization saved")
         return data
 
     async def exchange_code_payload(self, code: str) -> Dict[str, Any]:
@@ -452,6 +491,7 @@ class StravaClient:
                     return _read_strava_token(token.access_token)
 
                 try:
+                    authorization_snapshot = snapshot_of(db, token)
                     response = await self._request(
                         "POST",
                         STRAVA_OAUTH_TOKEN_URL,
@@ -467,7 +507,7 @@ class StravaClient:
                     )
                 except httpx.HTTPStatusError as exc:
                     if exc.response.status_code == 401:
-                        self._delete_tokens(db)
+                        await self._delete_tokens_after_unauthorized(authorization_snapshot)
                     self._record_refresh_failure(exc)
                     raise
                 except Exception as exc:
@@ -483,7 +523,7 @@ class StravaClient:
                     data["expires_at"],
                     data.get("athlete", {}).get("id", token.athlete_id),
                 )
-                logger.info("Strava token refreshed for user_id=%s", self.user_id)
+                logger.info("Strava authorization refreshed")
                 return _read_strava_token(token.access_token)
             finally:
                 db.close()

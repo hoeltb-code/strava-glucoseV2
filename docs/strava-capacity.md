@@ -11,7 +11,11 @@ Redémarrer l’application avec la procédure habituelle. Le démarrage existan
 le relevé de référence et la reconstruction additive. Aucune table existante
 n’est supprimée ou vidée. Aucun appel à Strava n’est nécessaire pour ce démarrage.
 
-Tables ajoutées : `strava_connection_events`, `strava_capacity_checkpoints`.
+Tables du suivi initial : `strava_connection_events`, `strava_capacity_checkpoints`.
+Le correctif de révocation ajoute `strava_revocation_jobs`, `strava_capacity_audits`
+et les compteurs locaux associés aux relevés datés. Toutes les évolutions sont
+additives. Les détails et les garanties de reprise figurent dans
+[strava-revocations.md](strava-revocations.md).
 Le bouton « Reconstruire les traces disponibles » peut relancer l’import sans
 doublons. Il est réservé à l’administrateur et protégé par un jeton CSRF.
 Les clés uniques assurent l’idempotence des callbacks et des webhooks ; les
@@ -37,8 +41,10 @@ et les exports signalent la couverture incomplète.
   de quelques secondes la confirmation de révocation, la sortie est attribuée
   à l’utilisateur lorsqu’elle est corroborée dans les cinq minutes, sans
   reconnexion intermédiaire.
-- **Perte locale d’autorisation** : une erreur 401 et la suppression de tokens
-  sont consignées sans présumer une libération de capacité chez Strava.
+- **Perte locale d’autorisation** : après un 401, la révocation est tentée avant
+  l’effacement. Un échec conserve un justificatif chiffré dans la file et signale
+  une autorisation potentiellement orpheline. Aucun effacement local seul ne
+  prouve qu’une place a été libérée chez Strava.
 - **Pic capturé et seuils** : calculés sur les événements intrajournaliers et
   les relevés ponctuels disponibles. Un passage à 999 suivi d’une clôture à
   994 compte comme un jour à capacité. « Au-dessus de 990 » signifie strictement
@@ -101,6 +107,12 @@ Utiliser le formulaire « Ajouter un relevé déclaré » :
 | Athlètes connectés | Jour | `2026-12-26` | 994 |
 | Inscriptions du mois | Mois | `2026-11` | 32 |
 
+Pour le relevé du 26/12/2026, les champs associés permettent de saisir
+`731` athlètes dans l’inventaire local et `465` comptes sans identifiants : l’écart
+daté est alors **994 − 731 = 263**. Les trois populations des comptes sans
+identifiants sont calculées sur la base de production, sans double comptage.
+Ces valeurs ne sont pas injectées automatiquement dans une base locale.
+
 Ces valeurs fournies par le propriétaire ne sont pas injectées automatiquement
 dans une base locale ou de production. Une nouvelle saisie identique est ignorée.
 Le relevé d’août est présenté comme un contexte extérieur à la fenêtre actuelle
@@ -134,7 +146,7 @@ champs Strava des anciens instantanés sont repris.
 Depuis la racine du projet :
 
 ```bash
-.venv/bin/python -m unittest tests.test_strava_capacity tests.test_auth_strava_state tests.test_strava_client tests.test_webhooks tests.test_admin_configuration tests.test_strava_cleanup tests.test_account_erasure tests.test_personal_data_export -q
+.venv/bin/python -m unittest tests.test_strava_revocations tests.test_strava_capacity_audit tests.test_strava_capacity tests.test_auth_strava_state tests.test_strava_client tests.test_webhooks tests.test_admin_configuration tests.test_strava_cleanup tests.test_account_erasure tests.test_personal_data_export -q
 ```
 
 Les nouveaux tests utilisent uniquement des bases SQLite en mémoire et des

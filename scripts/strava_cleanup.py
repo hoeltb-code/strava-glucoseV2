@@ -1,6 +1,9 @@
 """Report or explicitly remove app-stored Strava-derived data for disconnected athletes."""
 
 import argparse
+import asyncio
+import hashlib
+import hmac
 import json
 import sys
 import time
@@ -8,7 +11,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import func, or_
 
-from app.database import SessionLocal, init_db
+from app.database import SessionLocal
 from app.models import (
     Activity,
     ActivityEnrichmentJob,
@@ -24,6 +27,7 @@ from app.models import (
     UserVamPR,
 )
 from app.settings import settings
+from app.strava_revocations import protect_local_removal, revoke_snapshots, snapshots
 
 CONFIRMATION_PHRASE = "DELETE_STRAVA_DERIVED_DATA"
 CLEANUP_STATUSES = ("deauthorized", "disconnected", "reauth_required")
@@ -135,6 +139,7 @@ def _candidate_report(db, state: StravaConnectionState) -> dict:
 def _execute_cleanup(db, state: StravaConnectionState, report: dict) -> None:
     from app.logic import delete_activity_live_data, lock_runner_archive, remove_archived_activity_contributions
 
+    protect_local_removal(db, db.query(StravaToken).filter_by(user_id=state.user_id).all(), purpose="cleanup")
     lock_runner_archive(db, state.user_id)
     live_activities = (
         db.query(Activity)
@@ -174,23 +179,16 @@ def _execute_cleanup(db, state: StravaConnectionState, report: dict) -> None:
     db.commit()
 
 
-def run_cleanup(*, execute: bool = False, confirmation_phrase: str = "") -> int:
+def run_cleanup(*, execute: bool = False, confirmation_phrase: str = "",
+                approve_existing_authorizations: bool = False, expected_athletes: int | None = None,
+                expected_requests: int | None = None, review_digest: str = "") -> int:
     if execute:
         if not settings.STRAVA_CLEANUP_EXECUTE:
             raise RuntimeError("Set STRAVA_CLEANUP_EXECUTE=true before authorizing cleanup execution.")
         if confirmation_phrase != CONFIRMATION_PHRASE:
             raise RuntimeError(f"Execution requires confirmation phrase {CONFIRMATION_PHRASE}.")
 
-    init_db()
     db = SessionLocal()
-    run = StravaCleanupRun(
-        mode="execute" if execute else "dry_run",
-        started_at=_utcnow_naive(),
-    )
-    db.add(run)
-    db.commit()
-    db.refresh(run)
-
     try:
         states = (
             db.query(StravaConnectionState)
@@ -198,35 +196,43 @@ def run_cleanup(*, execute: bool = False, confirmation_phrase: str = "") -> int:
             .order_by(StravaConnectionState.user_id.asc())
             .all()
         )
-        run.athletes_examined = len(states)
+        reports = [_candidate_report(db, state) for state in states]
+        preview = {
+            "mode": "execute" if execute else "dry_run", "athletes_examined": len(states),
+            "authorization_requests": sum(len(snapshots(db, state.user_id)) for state in states),
+            "by_status": {status: sum(state.connection_status == status for state in states) for status in CLEANUP_STATUSES},
+            "activities_examined": sum(report["activity_count"] for report in reports),
+            "derived_records_examined": sum(report["derived_count"] for report in reports),
+            "expired_access_tokens": sum(report["expired_access_tokens"] for report in reports),
+        }
+        selection = [(state.user_id, state.athlete_id, state.connection_status,
+                      [(item.token_id, item.athlete_id, item.token_created_at, item.authorization_at)
+                       for item in snapshots(db, state.user_id)]) for state in states]
+        # Whole-selection approval proof, not an athlete identifier or credential.
+        proof = hmac.new(settings.SECRET_KEY.encode(), json.dumps(selection, default=str).encode(), hashlib.sha256).hexdigest()
+        preview["review_digest"] = proof
+        print(json.dumps(preview, sort_keys=True))
+        if not execute:
+            # No schema initialization, audit inserts, commits, revocations or deletes.
+            return 0
+        if (not approve_existing_authorizations or expected_athletes != len(states)
+                or expected_requests != preview["authorization_requests"] or not hmac.compare_digest(review_digest, proof)):
+            raise RuntimeError("Execution requires separate approval, exact reviewed counts and the unchanged preview proof.")
+        run = StravaCleanupRun(mode="execute", started_at=_utcnow_naive(), athletes_examined=len(states))
+        db.add(run)
+        db.commit()
         for state in states:
             report = _candidate_report(db, state)
-            if execute:
-                try:
-                    _execute_cleanup(db, state, report)
-                    run.accounts_cleaned += 1
-                except Exception as exc:
-                    db.rollback()
-                    run.errors += 1
-                    run.last_error = type(exc).__name__[:64]
-                    print(
-                        f"Cleanup failed for user_id={state.user_id}: {type(exc).__name__}",
-                        file=sys.stderr,
-                    )
-            else:
-                print(
-                    json.dumps(
-                        {
-                            "user_id": state.user_id,
-                            "athlete_id": state.athlete_id,
-                            "connection_status": state.connection_status,
-                            "activities": report["activity_count"],
-                            "derived_records": report["derived_count"],
-                            "expired_access_tokens": report["expired_access_tokens"],
-                        },
-                        sort_keys=True,
-                    )
-                )
+            try:
+                asyncio.run(revoke_snapshots(snapshots(db, state.user_id), purpose="cleanup",
+                                             session_factory=SessionLocal, allow_orphan=True))
+                _execute_cleanup(db, state, report)
+                run.accounts_cleaned += 1
+            except Exception as exc:
+                db.rollback()
+                run.errors += 1
+                run.last_error = type(exc).__name__[:64]
+                print("Cleanup failed; details withheld", file=sys.stderr)
             run.inactive_athletes += 1
             run.expired_access_tokens += report["expired_access_tokens"]
             run.activities_examined += report["activity_count"]
@@ -238,7 +244,6 @@ def run_cleanup(*, execute: bool = False, confirmation_phrase: str = "") -> int:
         print(
             json.dumps(
                 {
-                    "run_id": run.id,
                     "mode": run.mode,
                     "athletes_examined": run.athletes_examined,
                     "inactive_athletes": run.inactive_athletes,
@@ -260,6 +265,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--execute", action="store_true", help="Delete Strava-derived data for disconnected athletes.")
     parser.add_argument("--confirm", default="", help=f"Must equal {CONFIRMATION_PHRASE} with --execute.")
+    parser.add_argument("--approve-existing-authorizations", action="store_true", help="Separate explicit approval of the previewed existing authorizations.")
+    parser.add_argument("--expected-athletes", type=int, help="Exact athlete count from the reviewed dry-run.")
+    parser.add_argument("--expected-requests", type=int, help="Exact authorization request count from the reviewed dry-run.")
+    parser.add_argument("--review-digest", default="", help="Whole-selection proof from the reviewed dry-run.")
     args = parser.parse_args()
     if args.execute and args.confirm != CONFIRMATION_PHRASE:
         parser.error(f"--execute requires --confirm {CONFIRMATION_PHRASE}")
@@ -267,9 +276,13 @@ def main() -> int:
         return run_cleanup(
             execute=args.execute,
             confirmation_phrase=args.confirm,
+            approve_existing_authorizations=args.approve_existing_authorizations,
+            expected_athletes=args.expected_athletes,
+            expected_requests=args.expected_requests,
+            review_digest=args.review_digest,
         )
     except Exception as exc:
-        print(f"Strava cleanup stopped: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(f"Strava cleanup stopped: {type(exc).__name__}; details withheld", file=sys.stderr)
         return 1
 
 

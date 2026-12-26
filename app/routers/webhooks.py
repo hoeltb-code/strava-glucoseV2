@@ -24,6 +24,7 @@ from app.models import (
 )
 from app.settings import settings
 from app.strava_capacity import add_event
+from app.strava_revocations import resolve_from_webhook
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["webhooks"])
@@ -192,6 +193,8 @@ async def _process_event(event_id: int) -> None:
         event = db.query(StravaWebhookEvent).filter(StravaWebhookEvent.id == event_id).first()
         if not event:
             return
+        if event.status == "processed":
+            return
 
         token = (
             db.query(StravaToken)
@@ -210,9 +213,9 @@ async def _process_event(event_id: int) -> None:
             _record_capacity_deauthorization(db, event, user_id)
             # A delayed notification must not revoke a newer authorization.
             if state and state.connection_status == "connected" and event.event_time < int(state.connected_at.replace(tzinfo=timezone.utc).timestamp()):
-                db.commit()
                 _finish_event(db, event_id)
                 return
+            resolve_from_webhook(db, event.owner_id)
             if user_id is not None:
                 db.query(StravaToken).filter(
                     StravaToken.athlete_id == event.owner_id
@@ -229,24 +232,23 @@ async def _process_event(event_id: int) -> None:
                     )
                     db.add(state)
                 now = _utcnow_naive()
-                db.add(
-                    StravaCleanupRun(
+                pending_cleanup = db.query(StravaCleanupRun.id).filter_by(
+                    athlete_id=event.owner_id, reason="deauthorization", mode="pending",
+                ).first()
+                if pending_cleanup is None:
+                    db.add(StravaCleanupRun(
                         user_id=user_id,
                         athlete_id=event.owner_id,
                         reason="deauthorization",
                         mode="pending",
                         started_at=now,
-                    )
-                )
-                db.commit()
-                logger.info("Processed Strava deauthorization for user_id=%s", user_id)
-            else:
-                db.commit()
+                    ))
+                logger.info("Processed Strava deauthorization")
             _finish_event(db, event_id)
             return
 
         if user_id is None:
-            logger.info("Ignoring webhook for unknown Strava athlete_id=%s", event.owner_id)
+            logger.info("Ignoring webhook for an unknown authorization")
             _finish_event(db, event_id)
             return
 
@@ -378,7 +380,7 @@ async def process_pending_strava_webhooks_once(limit: int = 20) -> int:
             await _process_event(event_id)
             processed += 1
         except Exception as exc:
-            logger.exception("Could not process Strava webhook event_id=%s", event_id)
+            logger.error("Could not process Strava webhook; details withheld")
             db = SessionLocal()
             try:
                 event = (
@@ -408,6 +410,6 @@ def run_strava_webhook_worker() -> None:
             if processed:
                 logger.info("Processed %s Strava webhook event(s)", processed)
         except Exception:
-            logger.exception("Error in Strava webhook worker")
+            logger.error("Error in Strava webhook worker; details withheld")
         # Keep the worker cadence independent from activity enrichment retries.
         time.sleep(2)

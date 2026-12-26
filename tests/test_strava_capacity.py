@@ -154,7 +154,8 @@ class CapacityDatabaseTests(CapacityFixture):
         with self.factory.begin() as db:
             self.assertEqual(initialize_history(db, now=NOW), 2)
             self.assertEqual(initialize_history(db, now=NOW + timedelta(days=1)), 0)
-            self.assertEqual(db.query(models.StravaCapacityCheckpoint).count(), 2)
+            self.assertEqual(db.query(models.StravaCapacityCheckpoint).filter_by(metric="connected_athletes").count(), 2)
+            self.assertEqual(db.query(models.StravaCapacityCheckpoint).filter_by(metric="revocation_protections").count(), 1)
             self.assertEqual(db.query(models.StravaToken).count(), 1)
             self.assertEqual(db.query(models.User).count(), 2)
             self.assertIsNone(db.query(models.StravaConnectionEvent).filter_by(user_id=2).first())
@@ -440,7 +441,8 @@ class CapacityOAuthIntegrationTests(CapacityFixture):
             client._save_tokens(db, "new-access", "new-refresh", 9999999999, athlete_id=1, oauth_attempt_id="second")
             client._delete_tokens(db, connection_status="disconnected")
             effects = event_effects(db.query(models.StravaConnectionEvent).all())
-            self.assertEqual(sum(d for e, d in effects if e.quality == "measured"), -1)
+            self.assertEqual(sum(d for e, d in effects if e.quality == "measured"), 0)
+            self.assertGreater(db.query(models.StravaConnectionEvent).filter_by(event_type="authorization_orphaned").count(), 0)
 
     def test_webhook_is_durable_on_receipt_and_old_deauthorization_preserves_new_tokens(self):
         from app.routers import webhooks

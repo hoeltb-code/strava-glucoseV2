@@ -191,10 +191,56 @@ class StravaCapacityCheckpoint(Base):
     metric = Column(String(32), nullable=False, default="connected_athletes")
     count = Column(Integer, nullable=False)
     capacity = Column(Integer, nullable=False, default=999)
+    local_count = Column(Integer, nullable=True)
+    without_credentials_count = Column(Integer, nullable=True)
     source = Column(String(32), nullable=False)
     quality = Column(String(16), nullable=False)
     precision = Column(String(16), nullable=False, default="instant")
     deduplication_key = Column(String(128), nullable=False, unique=True)
+
+
+class StravaRevocationJob(Base):
+    """One explicitly requested authorization revocation. Never exported directly."""
+
+    __tablename__ = "strava_revocation_jobs"
+    __table_args__ = (Index("ix_strava_revocation_due", "status", "next_attempt_at"),)
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    active_key = Column(String(64), nullable=True, unique=True)
+    user_id = Column(Integer, nullable=True)
+    athlete_id = Column(BigInteger, nullable=True, index=True)
+    token_id = Column(Integer, nullable=True)
+    token_created_at = Column(DateTime, nullable=True)
+    authorization_at = Column(DateTime, nullable=True)
+    client_id = Column(String(64), nullable=False)
+    credential_encrypted = Column(Text, nullable=True)
+    credential_kind = Column(String(16), nullable=False, default="refresh_token")
+    purpose = Column(String(32), nullable=False)
+    status = Column(String(32), nullable=False, default="pending")
+    potentially_orphaned = Column(Boolean, nullable=False, default=False)
+    attempts = Column(Integer, nullable=False, default=0)
+    max_attempts = Column(Integer, nullable=False, default=5)
+    next_attempt_at = Column(DateTime, nullable=True)
+    lease_owner = Column(String(36), nullable=True)
+    lease_until = Column(DateTime, nullable=True)
+    last_http_status = Column(Integer, nullable=True)
+    last_reason = Column(String(64), nullable=True)
+    requested_at = Column(DateTime, nullable=False, default=_utcnow_naive)
+    captured_at = Column(DateTime, nullable=False, default=_utcnow_naive)
+    last_attempt_at = Column(DateTime, nullable=True)
+    succeeded_at = Column(DateTime, nullable=True)
+    completed_at = Column(DateTime, nullable=True)
+
+
+class StravaCapacityAudit(Base):
+    """Validated aggregate output of the reviewed, read-only production queries."""
+
+    __tablename__ = "strava_capacity_audits"
+    id = Column(Integer, primary_key=True)
+    observed_at = Column(DateTime, nullable=False)
+    recorded_at = Column(DateTime, nullable=False, default=_utcnow_naive)
+    aggregate_counts = Column(JSON, nullable=False)
+    source = Column(String(32), nullable=False, default="production_select")
 
 
 class StravaApiRequestMetric(Base):

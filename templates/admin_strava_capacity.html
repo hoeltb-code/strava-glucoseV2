@@ -32,6 +32,7 @@
   <div class="admin-overview-kpis">
     <div class="admin-kpi admin-kpi--gold"><strong>{{ t.current_connected }} / {{ t.capacity }}</strong>Athlètes distincts dans l’inventaire local · {{ t.usage_percent }} %</div>
     {% if t.latest_reported_connected is not none %}<div class="admin-kpi admin-kpi--gold"><strong>{{ t.latest_reported_connected }} / {{ t.capacity }}</strong>Dernier relevé Strava déclaré · {{ t.latest_reported_usage_percent }} % · voir sa date ci-dessous</div>{% endif %}
+    {% if t.dashboard_inventory_gap is not none %}<div class="admin-kpi admin-kpi--gold"><strong>{{ '%+d'|format(t.dashboard_inventory_gap) }}</strong>Écart Strava / inventaire local au relevé daté</div>{% endif %}
     <div class="admin-kpi"><strong>{{ t.tracked_connected if t.tracked_connected is not none else 'Inconnu' }}</strong>Stock suivi depuis le relevé de référence</div>
     <div class="admin-kpi"><strong>{{ t.connections }} / {{ t.disconnections }}</strong>Entrées / sorties mesurées et enregistrées</div>
     <div class="admin-kpi"><strong>{{ '%+d'|format(t.net_growth) if t.net_growth is not none else 'Inconnue' }}</strong>Croissance nette sur toute la période</div>
@@ -43,6 +44,34 @@
   <p>{{ t.fully_covered_days }} jours couverts depuis leur début sur {{ admin_days }} · {{ t.snapshot_days }} jours avec relevé ponctuel · {{ t.registrations }} inscriptions sur la période parmi les comptes encore présents.</p>
   <p>{{ t.oauth_attempts_without_return }} tentatives sans retour terminal après 10 minutes : motif inconnu. Un refus affiché uniquement chez Strava peut rester invisible ici. Un compte sans Strava ne constitue pas un refus de capacité.</p>
   {% if t.tokens_without_athlete_id %}<p class="capacity-note">{{ t.tokens_without_athlete_id }} lignes de tokens sans identifiant d’athlète : elles ne peuvent pas être incluses dans le compteur distinct.</p>{% endif %}
+</section>
+
+<section class="card admin-subcard" style="padding:18px; margin-top:14px;">
+  <h3>Comptes sans identifiants Strava</h3>
+  <p>Les trois populations ci-dessous sont exclusives et couvrent les {{ t.registered_without_strava }} comptes actuels sans identifiants locaux.</p>
+  <div class="admin-overview-kpis">
+    <div class="admin-kpi"><strong>{{ t.previous_connection_evidence }}</strong>Connexion antérieure attestée</div>
+    <div class="admin-kpi"><strong>{{ t.failure_without_connection_evidence }}</strong>Échec OAuth enregistré, sans connexion antérieure retrouvée</div>
+    <div class="admin-kpi"><strong>{{ t.no_connection_or_failure_evidence }}</strong>Aucune trace de connexion ni d’échec</div>
+  </div>
+  <p>« Aucune trace » ne signifie pas « jamais connecté » lorsque l’historique est incomplet. Les échecs après une connexion antérieure restent dans la première population.</p>
+</section>
+
+<section class="card admin-subcard" style="padding:18px; margin-top:14px;">
+  <h3>Révocations sur {{ admin_days }} jours</h3>
+  <div class="admin-overview-kpis">
+    <div class="admin-kpi"><strong>{{ t.revocations_acknowledged }}</strong>Révocations acquittées par Strava</div>
+    <div class="admin-kpi"><strong>{{ t.revocations_resolved_by_webhook }}</strong>Demandes résolues par désautorisation webhook</div>
+    <div class="admin-kpi"><strong>{{ t.revocation_failure_attempts }}</strong>Tentatives en échec</div>
+    <div class="admin-kpi"><strong>{{ t.revocations_failed }}</strong>Demandes arrêtées : tentatives épuisées ou justificatif inutilisable</div>
+    <div class="admin-kpi"><strong>{{ t.revocation_queue_current }}</strong>Demandes actuellement en reprise, dont {{ t.revocation_queue_created_in_period }} créées sur la période</div>
+    <div class="admin-kpi"><strong>{{ t.revocations_blocked_missing_token }}</strong>Demandes bloquées sans token ou sans identité résolue</div>
+    <div class="admin-kpi"><strong>{{ t.potential_orphans_current }}</strong>Autorisations potentiellement orphelines journalisées</div>
+    <div class="admin-kpi"><strong>{{ t.revocations_not_performed_no_token }}</strong>Révocations non effectuées : aucun token local</div>
+  </div>
+  <p>Chaque demande automatique est limitée à cinq tentatives. Une reconnexion neutralise les anciennes reprises pour cette autorisation. Un acquittement HTTP ne prouve pas qu’un token a été retrouvé par Strava ni qu’une place a été libérée.</p>
+  <p>Les autorisations historiques ne sont pas ajoutées automatiquement à la file. Les demandes bloquées sans justificatif ne déclenchent aucun appel de révocation.</p>
+  {% for correction in r.corrections %}<p>Protections activées le {{ correction.enabled_at }} (date de déploiement).</p>{% endfor %}
 </section>
 
 <section class="card admin-subcard" style="padding:18px; margin-top:14px;">
@@ -104,8 +133,8 @@
   <h3>Relevés de référence et contexte déclaré</h3>
   <p>Les relevés saisis depuis le tableau de bord Strava sont marqués « déclarés ». Ils ne remplacent pas l’inventaire local et ne comblent pas les jours manquants. Un relevé mensuel ne fixe pas une date de connexion précise.</p>
   <div class="admin-table-wrap"><table class="capacity-table">
-    <thead><tr><th>Date UTC / mois</th><th>Mesure</th><th>Nombre</th><th>Source</th><th>Qualité</th></tr></thead>
-    <tbody>{% for row in r.observations %}<tr><td>{{ row.observed_at[:7] if row.precision == 'month' else row.observed_at }}</td><td>{{ 'Athlètes connectés' if row.metric == 'connected_athletes' else 'Inscriptions du mois' }}</td><td>{{ row.count }}</td><td>{{ row.source }}</td><td>{{ row.quality }}</td></tr>{% else %}<tr><td colspan="5">Aucun relevé disponible.</td></tr>{% endfor %}</tbody>
+    <thead><tr><th>Date UTC / mois</th><th>Mesure</th><th>Nombre</th><th>Inventaire local associé</th><th>Source</th><th>Qualité</th></tr></thead>
+    <tbody>{% for row in r.observations %}<tr><td>{{ row.observed_at[:7] if row.precision == 'month' else row.observed_at }}</td><td>{{ 'Athlètes connectés' if row.metric == 'connected_athletes' else 'Inscriptions du mois' }}</td><td>{{ row.count }}</td><td>{{ row.local_count if row.local_count is not none else 'Non relevé' }}</td><td>{{ row.source }}</td><td>{{ row.quality }}</td></tr>{% else %}<tr><td colspan="6">Aucun relevé disponible.</td></tr>{% endfor %}</tbody>
   </table></div>
   <div class="capacity-grid">
     <form method="post" action="/admin/strava-capacity/checkpoints?days={{ admin_days }}" class="admin-filter-row">
@@ -114,6 +143,8 @@
       <label>Précision<select name="precision"><option value="day">Jour</option><option value="month">Mois</option></select></label>
       <label>Date ou mois<input name="observation_date" placeholder="2026-08 ou 2026-12-26" required maxlength="10"></label>
       <label>Nombre<input name="count" type="number" min="0" max="10000000" required></label>
+      <label>Inventaire local à la même date (facultatif)<input name="local_count" type="number" min="0" max="10000000" placeholder="Ex. 731"></label>
+      <label>Comptes sans identifiants à cette date (facultatif)<input name="without_credentials_count" type="number" min="0" max="10000000" placeholder="Ex. 465"></label>
       <button type="submit">Ajouter un relevé déclaré</button>
     </form>
     <form method="post" action="/admin/strava-capacity/backfill?days={{ admin_days }}" style="align-self:center;">
@@ -122,5 +153,24 @@
       <button type="submit">Reconstruire les traces disponibles</button>
     </form>
   </div>
+</section>
+
+<section class="card admin-subcard" style="padding:18px; margin-top:14px;">
+  <h3>Rapprochement de production en lecture seule</h3>
+  <p><a href="/admin/strava-capacity/queries">Lire chaque SELECT avant toute exécution</a>. Cette page n’exécute aucun audit de production et ne révoque aucune autorisation historique.</p>
+  {% if r.reconciliation_audit %}
+    {% set audit = r.reconciliation_audit %}
+    <p>Dernier rapport agrégé importé : {{ audit.observed_at }}. Population candidate distincte, comptée directement par union : <strong>{{ audit.candidate_union }}</strong>.</p>
+    <table class="capacity-table"><thead><tr><th>Indice principal attribué une seule fois</th><th>Candidats</th></tr></thead><tbody>
+      {% for key, label in [('missing_token_at_deletion','Suppression de compte sans identifiants'),('local_401_evidence','Perte locale après erreur d’autorisation'),('replacement_evidence','Remplacement du compte Strava lié'),('cleanup_evidence','Trace de nettoyage local'),('other_historical_trace','Autre trace historique')] %}<tr><td>{{ label }}</td><td>{{ audit.cause_counts[key] }}</td></tr>{% endfor %}
+    </tbody></table>
+    <p>Ces populations sont dédupliquées selon une priorité documentée. Elles ne sont pas additionnées pour expliquer l’écart : leur autorisation actuelle chez Strava reste à vérifier. Le nombre de candidats n’est jamais soustrait de l’écart constaté.</p>
+  {% else %}<p>Les causes historiques ne sont pas encore chiffrées par un audit de production importé. Aucun nombre n’est inventé pour répartir l’écart.</p>{% endif %}
+  <form method="post" action="/admin/strava-capacity/audits?days={{ admin_days }}">
+    <input type="hidden" name="csrf_token" value="{{ capacity_csrf }}">
+    <label for="capacity-audit-json">Résultat JSON agrégé du script d’audit</label>
+    <textarea id="capacity-audit-json" name="audit_json" rows="8" maxlength="5000" required style="width:100%;box-sizing:border-box;"></textarea>
+    <button type="submit">Importer les compteurs uniquement</button>
+  </form>
 </section>
 {% endblock %}

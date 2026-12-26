@@ -236,6 +236,7 @@ from app.models import (
     ConnectionDailySnapshot,
 )
 from app.secrets import encrypt_secret
+from app.strava_revocations import protect_local_removal, snapshots as strava_revocation_snapshots, run_worker as run_strava_revocation_worker
 from app.strava_capacity import (
     build_report as build_strava_capacity_report,
     export_csv as export_strava_capacity_csv,
@@ -2967,6 +2968,8 @@ def startup_event():
 
     enrichment_thread = threading.Thread(target=run_enrichment_retry_loop, daemon=True)
     enrichment_thread.start()
+    if settings.STRAVA_REVOCATION_RETRIES_ENABLED:
+        threading.Thread(target=run_strava_revocation_worker, daemon=True).start()
     print(
         f"[ENRICHMENT] Thread de reprise lancé "
         f"(scan toutes les {ENRICHMENT_WORKER_POLL_SECONDS}s)."
@@ -4933,12 +4936,17 @@ def admin_strava_capacity_checkpoint(
     request: Request, csrf_token: str = Form(""), count: int = Form(...),
     observation_date: str = Form(...), metric: str = Form("connected_athletes"),
     precision: str = Form("day"),
+    local_count: int | None = Form(None), without_credentials_count: int | None = Form(None),
 ):
     guard = _guard_admin(request)
     if guard:
         return guard
     _guard_strava_capacity_csrf(request, csrf_token)
     days = _strava_capacity_days(request)
+    local_count = local_count if type(local_count) is int else None
+    without_credentials_count = without_credentials_count if type(without_credentials_count) is int else None
+    if any(value is not None and not 0 <= value <= 10_000_000 for value in (local_count, without_credentials_count)):
+        raise HTTPException(400, "Compteurs agrégés invalides.")
     if not 0 <= count <= 10_000_000 or metric not in {"connected_athletes", "registrations"} or precision not in {"day", "month"}:
         raise HTTPException(400, "Relevé invalide.")
     if metric == "registrations" and precision != "month":
@@ -4951,13 +4959,56 @@ def admin_strava_capacity_checkpoint(
     if parsed.date() > now.date():
         raise HTTPException(400, "Un relevé ne peut pas être daté dans le futur.")
     observed_at = parsed if precision == "month" else min(parsed + dt.timedelta(days=1, microseconds=-1), now)
-    key = f"manual:{metric}:{precision}:{observation_date}:{count}"
     with SessionLocal() as db:
+        if metric == "connected_athletes" and precision == "day" and parsed.date() == now.date():
+            if local_count is None:
+                local_count = db.query(func.count(func.distinct(StravaToken.athlete_id))).scalar()
+            if without_credentials_count is None:
+                without_credentials_count = db.query(func.count(User.id)).filter(~db.query(StravaToken.id).filter(StravaToken.user_id == User.id).exists()).scalar()
+        key = f"manual:{metric}:{precision}:{observation_date}:{count}:{local_count}:{without_credentials_count}"
         if db.query(models.StravaCapacityCheckpoint.id).filter_by(deduplication_key=key).first() is None:
             db.add(models.StravaCapacityCheckpoint(
                 observed_at=observed_at, count=count, capacity=999, metric=metric,
                 source="manual", quality="declared", precision=precision, deduplication_key=key,
+                local_count=local_count, without_credentials_count=without_credentials_count,
             ))
+            db.commit()
+    return RedirectResponse(f"/ui?view=strava-capacity&days={days}", status_code=303)
+
+
+@app.get("/admin/strava-capacity/queries")
+def admin_strava_capacity_queries(request: Request):
+    guard = _guard_admin(request)
+    if guard:
+        return guard
+    from app.strava_capacity_queries import QUERIES
+    return Response("\n\n".join(f"-- {name}\n{sql};" for name, sql in QUERIES.items()),
+                    media_type="text/plain; charset=utf-8", headers={"Cache-Control": "private, no-store"})
+
+
+@app.post("/admin/strava-capacity/audits")
+def admin_strava_capacity_import_audit(request: Request, csrf_token: str = Form(""), audit_json: str = Form(...)):
+    guard = _guard_admin(request)
+    if guard:
+        return guard
+    _guard_strava_capacity_csrf(request, csrf_token)
+    days = _strava_capacity_days(request)
+    from app.strava_capacity_queries import validate_audit
+    try:
+        if len(audit_json) > 5000:
+            raise ValueError("Oversized aggregate audit")
+        payload = json.loads(audit_json)
+        if isinstance(payload, dict) and set(payload) == {"aggregate_audit"}:
+            payload = payload["aggregate_audit"]
+        observed_at, counts = validate_audit(payload)
+        if observed_at > dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) + dt.timedelta(minutes=5):
+            raise ValueError("Future audit")
+    except (ValueError, TypeError, AttributeError):
+        raise HTTPException(400, "Rapport invalide : seuls les compteurs agrégés issus des SELECT prévus sont acceptés.") from None
+    with SessionLocal() as db:
+        existing = db.query(models.StravaCapacityAudit).filter_by(observed_at=observed_at).all()
+        if not any(row.aggregate_counts == counts for row in existing):
+            db.add(models.StravaCapacityAudit(observed_at=observed_at, aggregate_counts=counts))
             db.commit()
     return RedirectResponse(f"/ui?view=strava-capacity&days={days}", status_code=303)
 
@@ -5595,6 +5646,38 @@ async def admin_bulk_delete_users(request: Request):
     db = SessionLocal()
     try:
         users = db.query(User).filter(User.id.in_(selected_user_ids)).order_by(User.id.asc()).all()
+        actionable_ids = [u.id for u in users if u.id != current_admin_id]
+        revocation_count = db.query(StravaToken.id).filter(StravaToken.user_id.in_(actionable_ids)).count()
+        if revocation_count > 1:
+            reviewed_selection = [
+                (item.user_id, item.athlete_id, item.token_id, item.token_created_at, item.authorization_at)
+                for uid in actionable_ids for item in strava_revocation_snapshots(db, uid)
+            ]
+            # The signed session retains only a digest, never athlete identifiers or credentials.
+            selection_digest = hashlib.sha256(json.dumps(reviewed_selection, default=str).encode()).hexdigest()
+            approved = (
+                form.get("approve_strava_revocations") == "yes"
+                and form.get("revocation_confirmation") == request.session.get("bulk_strava_revocations_csrf")
+                and request.session.get("bulk_strava_revocations_selection") == actionable_ids
+                and request.session.get("bulk_strava_revocations_count") == revocation_count
+                and request.session.get("bulk_strava_revocations_digest") == selection_digest
+            )
+            if not approved:
+                request.session["bulk_strava_revocations_csrf"] = secrets.token_urlsafe(32)
+                request.session["bulk_strava_revocations_selection"] = actionable_ids
+                request.session["bulk_strava_revocations_count"] = revocation_count
+                request.session["bulk_strava_revocations_digest"] = selection_digest
+                return templates.TemplateResponse(
+                    "admin_strava_bulk_delete_confirm.html",
+                    {"request": request, "account_count": len(actionable_ids), "revocation_count": revocation_count,
+                     "selected_user_ids": actionable_ids,
+                     "confirmation": request.session["bulk_strava_revocations_csrf"]},
+                    headers={"Cache-Control": "private, no-store"},
+                )
+            request.session.pop("bulk_strava_revocations_csrf", None)
+            request.session.pop("bulk_strava_revocations_selection", None)
+            request.session.pop("bulk_strava_revocations_count", None)
+            request.session.pop("bulk_strava_revocations_digest", None)
         deleted_count = 0
         skipped_admin = False
         revoke_failed_count = 0
@@ -5603,12 +5686,13 @@ async def admin_bulk_delete_users(request: Request):
                 skipped_admin = True
                 continue
             try:
-                await StravaClient(user_id=user.id).revoke_authorization()
+                await StravaClient(user_id=user.id).revoke_authorization(purpose="account_delete")
             except httpx.HTTPError:
-                logger.exception("[STRAVA] Révocation impossible avant suppression de user_id=%s", user.id)
+                logger.error("[STRAVA] Account deletion deferred: revocation pending")
                 revoke_failed_count += 1
                 continue
             _delete_user_account_data(db, user)
+            db.commit()
             deleted_count += 1
         db.commit()
     except Exception:
@@ -11685,6 +11769,9 @@ def _fulfill_paid_plan_attempt(db: Session, checkout_session_id: str) -> PlanPay
 
 
 def _delete_user_account_data(db: Session, user: User) -> None:
+    protect_local_removal(db, db.query(StravaToken).filter_by(user_id=user.id).all(), purpose="account_delete")
+    from app.strava_capacity import add_event as add_strava_capacity_event
+    add_strava_capacity_event(db, event_type="account_deleted", source="user", user_id=user.id, reason_code="account_delete")
     clear_auth_email_buckets(db, user.email)
     payment_attempts = db.query(PlanPaymentAttempt).filter(PlanPaymentAttempt.user_id == user.id).all()
     for attempt in payment_attempts:
@@ -14675,7 +14762,7 @@ async def ui_strava_disconnect(request: Request, user_id: int):
     try:
         await StravaClient(user_id=user_id).revoke_authorization()
     except httpx.HTTPError:
-        logger.exception("[STRAVA] Révocation impossible pour user_id=%s", user_id)
+        logger.error("[STRAVA] Disconnect deferred: revocation pending")
         return templates.TemplateResponse(
             "error.html",
             {
@@ -15324,15 +15411,15 @@ async def ui_user_delete_account(request: Request, user_id: int):
         )
 
     try:
-        await StravaClient(user_id=user_id).revoke_authorization()
+        await StravaClient(user_id=user_id).revoke_authorization(purpose="account_delete")
     except httpx.HTTPError:
-        logger.exception("[STRAVA] Révocation impossible avant suppression de user_id=%s", user_id)
+        logger.error("[STRAVA] Account deletion deferred: revocation pending")
         return templates.TemplateResponse(
             "error.html",
             {
                 "request": request,
                 "title": "Suppression temporairement impossible",
-                "message": "Strava n'a pas confirmé la révocation. Aucune donnée n'a été supprimée ; réessaie dans quelques instants.",
+                "message": "Ton compte est conservé. Strava n'a pas confirmé toutes les révocations ; les demandes en échec sont placées dans une file de reprise. Réessaie la suppression plus tard.",
                 "back_url": f"/ui/user/{user_id}/profile",
             },
             status_code=502,

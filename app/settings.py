@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     STRAVA_WEBHOOK_SUBSCRIPTION_ID: int | None = Field(default=None)
     STRAVA_WEBHOOKS_ENABLED: bool = Field(default=False)
     STRAVA_CLEANUP_EXECUTE: bool = Field(default=False)
+    STRAVA_REVOCATION_RETRIES_ENABLED: bool = Field(default=True)
 
     # === DATABASE ===
     DATABASE_URL: str = Field(default="sqlite:///./strava_glucose.db")

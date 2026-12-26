@@ -23,47 +23,29 @@ from app.strava_client import (
 
 class StravaClientTests(unittest.TestCase):
     def test_revoke_authorization_calls_strava_before_deleting_tokens(self):
-        token = SimpleNamespace(refresh_token="refresh-token")
-        lookup_db = MagicMock()
-        refresh_db = MagicMock()
-        delete_db = MagicMock()
-        response = MagicMock()
-
-        with patch("app.strava_client.STRAVA_CLIENT_ID", "test"), patch(
-            "app.strava_client.STRAVA_CLIENT_SECRET", "test"
-        ):
-            client = StravaClient(user_id=42)
-            client._get_token_record = MagicMock(return_value=token)
-            client._request = AsyncMock(return_value=response)
-            client._acquire_refresh_lease = AsyncMock()
-            client._release_refresh_lease = MagicMock()
-            with patch(
-                "app.strava_client.SessionLocal",
-                side_effect=[lookup_db, refresh_db, delete_db],
-            ):
-                revoked = asyncio.run(client.revoke_authorization())
-
-        self.assertTrue(revoked)
-        client._request.assert_awaited_once_with(
-            "POST",
-            STRAVA_OAUTH_REVOKE_URL,
-            path="/oauth/revoke",
-            track_metric=False,
-            auth=("test", "test"),
-            data={"token": "refresh-token", "token_type_hint": "refresh_token"},
-            timeout=15.0,
-        )
-        response.raise_for_status.assert_called_once_with()
-        delete_db.query.return_value.filter.return_value.all.assert_called_once_with()
-        delete_db.query.return_value.filter.return_value.delete.assert_called_once_with(
-            synchronize_session=False
-        )
-        delete_db.commit.assert_called_once_with()
-        lookup_db.close.assert_called_once_with()
-        refresh_db.close.assert_called_once_with()
-        delete_db.close.assert_called_once_with()
-        client._acquire_refresh_lease.assert_awaited_once()
-        client._release_refresh_lease.assert_called_once()
+        import httpx
+        from app.settings import settings
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        factory = sessionmaker(bind=engine, expire_on_commit=False)
+        with factory.begin() as db:
+            db.add(User(id=42, email="test@example.test", password_hash="unused"))
+            db.add(StravaToken(user_id=42, athlete_id=4242, access_token="access", refresh_token="refresh-token", expires_at=1))
+        fake = AsyncMock()
+        fake.__aenter__.return_value = fake
+        async def provider(*args, **kwargs):
+            with factory() as db:
+                self.assertEqual(db.query(StravaToken).count(), 1)
+            return httpx.Response(200)
+        fake.post = AsyncMock(side_effect=provider)
+        with patch("app.strava_client.SessionLocal", factory), patch("app.strava_revocations.httpx.AsyncClient", return_value=fake):
+            self.assertTrue(asyncio.run(StravaClient(user_id=42).revoke_authorization()))
+        fake.post.assert_awaited_once_with(STRAVA_OAUTH_REVOKE_URL,
+            auth=(str(settings.STRAVA_CLIENT_ID), str(settings.STRAVA_CLIENT_SECRET)),
+            data={"token": "refresh-token", "token_type_hint": "refresh_token"}, timeout=15.0)
+        with factory() as db:
+            self.assertEqual(db.query(StravaToken).count(), 0)
 
     def test_rate_limit_error_parses_retry_after_seconds(self):
         response = SimpleNamespace(

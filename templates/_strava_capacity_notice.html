@@ -1,0 +1,10 @@
+{% if not capacity_error|default(false) %}
+<details style="margin:12px 0;">
+  <summary>Strava indique que le nombre maximum d’utilisateurs est atteint ?</summary>
+  <p>Si Strava affiche « Limit of connected athletes exceeded », sa limite d’athlètes autorisés pour Running Data Plan est atteinte.</p>
+{% endif %}
+  <p>Le développement de Running Data Plan se poursuit. Nous préparons une demande d’augmentation de capacité auprès de Strava pour accueillir davantage d’utilisateurs.</p>
+  <p>Ton compte Running Data Plan reste conservé. Tu pourras réessayer la connexion Strava plus tard.</p>
+{% if not capacity_error|default(false) %}
+</details>
+{% endif %}

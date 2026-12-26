@@ -231,6 +231,7 @@ Dépense de locomotion estimée, pas un objectif d’apport alimentaire.
               </a>
             {% endif %}
           </div>
+          {% if not has_strava %}{% include "_strava_capacity_notice.html" %}{% endif %}
         </div>
       </div>
     </section>

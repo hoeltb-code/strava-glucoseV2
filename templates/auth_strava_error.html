@@ -1,15 +1,19 @@
 {% extends "base.html" %}
-{% block title %}Connexion Strava à recommencer · Running Data Plan{% endblock %}
+{% block title %}{% if capacity_error %}Capacité Strava atteinte{% else %}Connexion Strava à recommencer{% endif %} · Running Data Plan{% endblock %}
 {% block content %}
 <section class="card" style="max-width:600px;margin:36px auto;padding:28px">
-  <h1>{% if configuration_error %}Connexion Strava indisponible{% else %}Reprendre la connexion Strava{% endif %}</h1>
+  <h1>{% if capacity_error %}Limite de connexions Strava atteinte{% elif configuration_error %}Connexion Strava indisponible{% else %}Reprendre la connexion Strava{% endif %}</h1>
   <p>{{ message }}</p>
-  <p>Ton compte Running Data Plan reste conservé.</p>
-  {% if not configuration_error %}
+  {% if capacity_error %}
+    {% include "_strava_capacity_notice.html" %}
+  {% else %}
+    <p>Ton compte Running Data Plan reste conservé.</p>
+  {% endif %}
+  {% if not configuration_error and not capacity_error %}
   <p>Sur téléphone, utilise le même navigateur pour commencer et terminer la connexion. Si tu dois créer un compte Strava, termine cette inscription avant de relancer la liaison.</p>
   {% endif %}
   {% if user_id %}
-    {% if not configuration_error %}<a class="btn" href="/auth/strava?user_id={{ user_id }}">Recommencer la connexion Strava</a>{% endif %}
+    {% if not configuration_error and not capacity_error %}<a class="btn" href="/auth/strava?user_id={{ user_id }}">Recommencer la connexion Strava</a>{% endif %}
     <p><a href="/ui/user/{{ user_id }}/profile">Retour à mon compte</a></p>
   {% else %}
     <a class="btn" href="/ui/login?espace=sportif">Me reconnecter à Running Data Plan</a>

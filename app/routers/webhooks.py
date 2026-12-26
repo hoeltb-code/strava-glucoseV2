@@ -23,6 +23,7 @@ from app.models import (
     StravaWebhookEvent,
 )
 from app.settings import settings
+from app.strava_capacity import add_event
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["webhooks"])
@@ -143,6 +144,8 @@ async def webhook_event(body: StravaWebhookPayload = Body(...)):
     try:
         db.add(event)
         try:
+            if is_deauthorization:
+                _record_capacity_deauthorization(db, event)
             db.commit()
         except IntegrityError:
             db.rollback()
@@ -157,6 +160,20 @@ async def webhook_event(body: StravaWebhookPayload = Body(...)):
         return {"status": "queued"}
     finally:
         db.close()
+
+
+def _record_capacity_deauthorization(db, event, user_id=None):
+    try:
+        occurred_at = datetime.fromtimestamp(event.event_time, timezone.utc)
+    except (ValueError, OverflowError, OSError):
+        occurred_at = _utcnow_naive()
+    if user_id is None:
+        owner = db.query(StravaConnectionState.user_id).filter_by(athlete_id=event.owner_id).first()
+        if owner is None:
+            owner = db.query(StravaToken.user_id).filter_by(athlete_id=event.owner_id).first()
+        user_id = owner.user_id if owner else None
+    add_event(db, event_type="webhook_deauthorized", source="webhook", athlete_id=event.owner_id,
+              user_id=user_id, occurred_at=occurred_at, deduplication_key=f"webhook:{event.event_key}")
 
 
 def _finish_event(db, event_id: int) -> None:
@@ -190,6 +207,12 @@ async def _process_event(event_id: int) -> None:
         user_id = token.user_id if token else state.user_id if state else None
 
         if event.object_type == "athlete":
+            _record_capacity_deauthorization(db, event, user_id)
+            # A delayed notification must not revoke a newer authorization.
+            if state and state.connection_status == "connected" and event.event_time < int(state.connected_at.replace(tzinfo=timezone.utc).timestamp()):
+                db.commit()
+                _finish_event(db, event_id)
+                return
             if user_id is not None:
                 db.query(StravaToken).filter(
                     StravaToken.athlete_id == event.owner_id
@@ -217,6 +240,8 @@ async def _process_event(event_id: int) -> None:
                 )
                 db.commit()
                 logger.info("Processed Strava deauthorization for user_id=%s", user_id)
+            else:
+                db.commit()
             _finish_event(db, event_id)
             return
 

@@ -15,6 +15,7 @@ from app.database import SessionLocal
 from app.models import StravaApiRequestMetric, StravaConnectionState, StravaToken
 from app.secrets import decrypt_secret, encrypt_secret
 from app.settings import settings
+from app.strava_capacity import add_event
 
 logger = logging.getLogger(__name__)
 
@@ -105,8 +106,11 @@ class StravaClient:
         expires_at: int,
         athlete_id: Optional[int] = None,
         scopes: Any = None,
+        *,
+        oauth_attempt_id: Optional[str] = None,
     ) -> StravaToken:
         token = self._get_token_record(db)
+        already_authorized = bool(token and token.athlete_id == athlete_id)
         if token:
             token.access_token = _store_strava_token(access_token)
             token.refresh_token = _store_strava_token(refresh_token)
@@ -137,7 +141,7 @@ class StravaClient:
                     athlete_id=athlete_id,
                 )
                 db.add(state)
-            elif state.connection_status != "connected":
+            elif state.connection_status != "connected" or oauth_attempt_id:
                 state.connected_at = _utcnow_naive()
             state.athlete_id = athlete_id
             state.granted_scopes = self._normalized_scopes(scopes) or state.granted_scopes
@@ -146,6 +150,13 @@ class StravaClient:
             state.last_refresh_failure_at = None
             state.last_refresh_error = None
 
+        if oauth_attempt_id:
+            add_event(
+                db, event_type="connected", source="oauth", user_id=self.user_id,
+                athlete_id=athlete_id,
+                reason_code="reauthorized" if already_authorized else None,
+                deduplication_key=f"oauth-connected:{oauth_attempt_id}",
+            )
         db.commit()
         db.refresh(token)
         return token
@@ -157,6 +168,12 @@ class StravaClient:
             .all()
         )
         athlete_ids = {token.athlete_id for token in token_records if token.athlete_id is not None}
+        for athlete_id in athlete_ids:
+            add_event(
+                db, event_type="disconnected" if connection_status == "disconnected" else "local_authorization_lost",
+                source="user" if connection_status == "disconnected" else "api",
+                user_id=self.user_id, athlete_id=athlete_id,
+            )
         db.query(StravaToken).filter(StravaToken.user_id == self.user_id).delete(
             synchronize_session=False
         )
@@ -387,6 +404,7 @@ class StravaClient:
                 data["expires_at"],
                 data.get("athlete", {}).get("id"),
                 data.get("scope"),
+                oauth_attempt_id=uuid.uuid4().hex,
             )
         finally:
             db.close()

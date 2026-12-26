@@ -4,8 +4,10 @@ from typing import Optional
 import hmac
 import logging
 import secrets
+import uuid
 from urllib.parse import urlencode, urlsplit
 
+import httpx
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
@@ -15,6 +17,7 @@ from app.database import SessionLocal
 from app.models import StravaConnectionState, StravaToken, User
 from app.settings import settings
 from app.strava_client import StravaClient
+from app.strava_capacity import add_event, oauth_failure_reason
 
 router = APIRouter(tags=["auth-strava"])
 templates = Jinja2Templates(directory="templates")
@@ -22,6 +25,23 @@ _STATE_SERIALIZER = URLSafeTimedSerializer(settings.SECRET_KEY, salt="strava-oau
 OAUTH_STATE_MAX_AGE_SECONDS = 600
 MAX_PENDING_STATES = 5
 logger = logging.getLogger(__name__)
+
+
+def _record_oauth(event_type, user_id=None, *, attempt_id=None, reason=None, http_status=None):
+    db = SessionLocal()
+    try:
+        add_event(
+            db, event_type=event_type, source="oauth", user_id=user_id,
+            reason_code=reason, provider_error_code=reason, http_status=http_status,
+            deduplication_key=f"oauth-{'start' if event_type == 'oauth_started' else 'failed'}:{attempt_id or uuid.uuid4().hex}",
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        # Do not log exceptions or request URLs: they may carry OAuth secrets.
+        logger.error("[STRAVA CAPACITY] OAuth accounting could not be persisted")
+    finally:
+        db.close()
 
 
 class OAuthStateError(HTTPException):
@@ -106,6 +126,7 @@ def _state_error_response(request: Request, reason: str):
         user_id = int(request.session.get("user_id"))
     except (TypeError, ValueError):
         user_id = None
+    _record_oauth("oauth_failed", user_id, reason=reason)
     logger.warning(
         "[STRAVA OAUTH] reason=%s session_present=%s pending_requests=%s callback_host=%s configured_callback_host=%s",
         reason, user_id is not None, len(_pending_nonces(request.session)),
@@ -124,6 +145,24 @@ def _state_error_response(request: Request, reason: str):
         name="auth_strava_error.html",
         context={"message": messages[reason], "user_id": user_id, "configuration_error": reason == "configuration_mismatch"},
         status_code=503 if reason == "configuration_mismatch" else 400,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def _capacity_error_response(request: Request, user_id: int):
+    return templates.TemplateResponse(
+        request=request,
+        name="auth_strava_error.html",
+        context={
+            "message": (
+                "Strava a bloqué la connexion car le nombre maximum d’athlètes "
+                "autorisés pour Running Data Plan est atteint."
+            ),
+            "user_id": user_id,
+            "configuration_error": False,
+            "capacity_error": True,
+        },
+        status_code=400,
         headers={"Cache-Control": "no-store"},
     )
 
@@ -153,6 +192,12 @@ def auth_strava(
     request.session["strava_oauth_nonces"] = (_pending_nonces(request.session) + [nonce])[-MAX_PENDING_STATES:]
     request.session["strava_oauth_nonce"] = nonce
     state = _encode_state(user_id, next_path, nonce)
+    attempt_id = uuid.uuid4().hex
+    attempts = request.session.get("strava_oauth_attempts", {})
+    attempts = {key: value for key, value in attempts.items() if key in _pending_nonces(request.session)} if isinstance(attempts, dict) else {}
+    attempts[nonce] = attempt_id
+    request.session["strava_oauth_attempts"] = attempts
+    _record_oauth("oauth_started", user_id, attempt_id=attempt_id)
     scopes = "activity:read_all,activity:write"
     url = "https://www.strava.com/oauth/authorize?" + urlencode(
         {
@@ -179,9 +224,6 @@ async def auth_callback(
     Enregistre les tokens Strava en base, puis affiche une page
     qui redirige vers le dashboard utilisateur.
     """
-    if error:
-        raise HTTPException(400, f"OAuth error: {error}")
-
     try:
         user_id, next_path, nonce = _validated_state(state, _pending_nonces(request.session))
     except OAuthStateError as exc:
@@ -191,11 +233,39 @@ async def auth_callback(
     except (TypeError, ValueError):
         callback_session_user_id = None
     if callback_session_user_id != user_id:
+        _record_oauth("oauth_failed", reason="session_user_mismatch")
         raise HTTPException(status_code=403, detail="Authenticated user does not match OAuth state")
 
+    attempts = request.session.get("strava_oauth_attempts", {})
+    attempt_id = attempts.pop(nonce, None) if isinstance(attempts, dict) else None
+    request.session["strava_oauth_attempts"] = attempts if isinstance(attempts, dict) else {}
+    attempt_id = attempt_id or uuid.uuid4().hex
     _consume_nonce(request.session, nonce)
+    if error:
+        reason = oauth_failure_reason(error, {"error_description": request.query_params.get("error_description", "")})
+        _record_oauth("oauth_failed", user_id, attempt_id=attempt_id, reason=reason)
+        if reason == "capacity_reached":
+            return _capacity_error_response(request, user_id)
+        raise HTTPException(400, f"Strava OAuth: {reason}")
+    if not code:
+        _record_oauth("oauth_failed", user_id, attempt_id=attempt_id, reason="missing_code")
+        raise HTTPException(400, "Missing Strava authorization code")
     cli = StravaClient(user_id=user_id)
-    data = await cli.exchange_code_payload(code)
+    try:
+        data = await cli.exchange_code_payload(code)
+    except httpx.HTTPStatusError as exc:
+        try:
+            payload = exc.response.json()
+        except ValueError:
+            payload = None
+        reason = oauth_failure_reason(payload=payload, status=exc.response.status_code)
+        _record_oauth("oauth_failed", user_id, attempt_id=attempt_id, reason=reason, http_status=exc.response.status_code)
+        if reason == "capacity_reached":
+            return _capacity_error_response(request, user_id)
+        raise HTTPException(502, f"Strava OAuth: {reason}") from None
+    except httpx.HTTPError:
+        _record_oauth("oauth_failed", user_id, attempt_id=attempt_id, reason="network_error")
+        raise HTTPException(502, "Strava OAuth: network_error") from None
 
     athlete_id = data.get("athlete", {}).get("id")
     db = SessionLocal()
@@ -222,6 +292,7 @@ async def auth_callback(
             existing_state.user_id if existing_state else None
         )
         if existing_owner_id is not None:
+            _record_oauth("oauth_failed", user_id, attempt_id=attempt_id, reason="account_conflict", http_status=409)
             existing_user = db.query(User).filter(User.id == existing_owner_id).first()
             existing_email = existing_user.email if existing_user else "un autre compte"
             return templates.TemplateResponse(
@@ -250,6 +321,7 @@ async def auth_callback(
             data["expires_at"],
             athlete_id,
             data.get("scope"),
+            oauth_attempt_id=attempt_id,
         )
     finally:
         db.close()

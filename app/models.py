@@ -156,6 +156,47 @@ class StravaWebhookEvent(Base):
     last_error = Column(String(64), nullable=True)
 
 
+class StravaConnectionEvent(Base):
+    """Durable authorization ledger. Never store OAuth payloads or credentials here."""
+
+    __tablename__ = "strava_connection_events"
+    __table_args__ = (
+        Index("ix_strava_connection_event_time", "occurred_at", "id"),
+        Index("ix_strava_connection_event_athlete", "athlete_id", "occurred_at"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    # Deliberately independent of account deletion; exports never include these IDs.
+    user_id = Column(Integer, nullable=True)
+    athlete_id = Column(BigInteger, nullable=True)
+    event_type = Column(String(32), nullable=False)
+    occurred_at = Column(DateTime, nullable=False, default=_utcnow_naive)
+    recorded_at = Column(DateTime, nullable=False, default=_utcnow_naive)
+    reason_code = Column(String(64), nullable=True)
+    provider_error_code = Column(String(64), nullable=True)
+    http_status = Column(Integer, nullable=True)
+    source = Column(String(32), nullable=False)
+    quality = Column(String(16), nullable=False, default="measured")
+    deduplication_key = Column(String(128), nullable=False, unique=True)
+
+
+class StravaCapacityCheckpoint(Base):
+    """Aggregate observations, separate from credentials and health snapshots."""
+
+    __tablename__ = "strava_capacity_checkpoints"
+
+    id = Column(Integer, primary_key=True)
+    observed_at = Column(DateTime, nullable=False, index=True)
+    recorded_at = Column(DateTime, nullable=False, default=_utcnow_naive)
+    metric = Column(String(32), nullable=False, default="connected_athletes")
+    count = Column(Integer, nullable=False)
+    capacity = Column(Integer, nullable=False, default=999)
+    source = Column(String(32), nullable=False)
+    quality = Column(String(16), nullable=False)
+    precision = Column(String(16), nullable=False, default="instant")
+    deduplication_key = Column(String(128), nullable=False, unique=True)
+
+
 class StravaApiRequestMetric(Base):
     __tablename__ = "strava_api_request_metrics"
     __table_args__ = (Index("ix_strava_api_metric_occurred", "occurred_at"),)

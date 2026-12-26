@@ -1,0 +1,126 @@
+{% extends "home.html" %}
+{% block title %}Capacité Strava · Administration{% endblock %}
+{% block extra_head %}
+{{ super() }}
+<style>
+  .capacity-note { padding:12px 14px; border:1px solid #e8c67d; border-radius:10px; background:#fff8e9; margin:10px 0; }
+  .capacity-actions { display:flex; flex-wrap:wrap; gap:10px; margin:12px 0; }
+  .capacity-table { width:100%; border-collapse:collapse; text-align:left; font-size:.85rem; }
+  .capacity-table :is(td,th) { padding:9px; }
+  .capacity-summary { width:100%; min-height:310px; padding:12px; box-sizing:border-box; font:inherit; line-height:1.55; }
+  .capacity-chart { width:100%; height:auto; min-width:540px; }
+  .capacity-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr)); gap:14px; }
+</style>
+{% endblock %}
+{% block strava_capacity_content %}
+{% set r = capacity_report %}{% set t = r.totals %}
+<section class="card admin-subcard" style="padding:18px;">
+  <h2>Capacité Strava</h2>
+  <p>Stock d’athlètes autorisés, entrées et sorties. Jours et semaines en UTC ; la journée en cours est partielle.</p>
+  <form method="get" action="/ui" class="admin-filter-row">
+    <input type="hidden" name="view" value="strava-capacity">
+    <label>Période<select name="days">{% for days in [30,90,180] %}<option value="{{ days }}" {% if admin_days == days %}selected{% endif %}>{{ days }} jours</option>{% endfor %}</select></label>
+    <button type="submit">Appliquer</button>
+  </form>
+  <p>{{ r.period_start }} → {{ r.period_end }} · Journal continu depuis {{ r.measurement_started_at or 'non initialisé' }}.</p>
+  <div class="capacity-actions">
+    <a class="admin-action-link" href="/admin/strava-capacity/export?days={{ admin_days }}&amp;format=csv">Exporter CSV</a>
+    <a class="admin-action-link" href="/admin/strava-capacity/export?days={{ admin_days }}&amp;format=json">Exporter JSON</a>
+    <a class="admin-action-link" href="/admin/strava-capacity/export?days={{ admin_days }}&amp;format=txt">Résumé anglais (.txt)</a>
+  </div>
+  {% for warning in r.warnings %}<p class="capacity-note" role="status">{{ warning }}</p>{% endfor %}
+  <div class="admin-overview-kpis">
+    <div class="admin-kpi admin-kpi--gold"><strong>{{ t.current_connected }} / {{ t.capacity }}</strong>Athlètes distincts dans l’inventaire local · {{ t.usage_percent }} %</div>
+    {% if t.latest_reported_connected is not none %}<div class="admin-kpi admin-kpi--gold"><strong>{{ t.latest_reported_connected }} / {{ t.capacity }}</strong>Dernier relevé Strava déclaré · {{ t.latest_reported_usage_percent }} % · voir sa date ci-dessous</div>{% endif %}
+    <div class="admin-kpi"><strong>{{ t.tracked_connected if t.tracked_connected is not none else 'Inconnu' }}</strong>Stock suivi depuis le relevé de référence</div>
+    <div class="admin-kpi"><strong>{{ t.connections }} / {{ t.disconnections }}</strong>Entrées / sorties mesurées et enregistrées</div>
+    <div class="admin-kpi"><strong>{{ '%+d'|format(t.net_growth) if t.net_growth is not none else 'Inconnue' }}</strong>Croissance nette sur toute la période</div>
+    <div class="admin-kpi"><strong>{{ t.observed_peak if t.observed_peak is not none else 'Inconnu' }}</strong>Maximum local / suivi capturé</div>
+    <div class="admin-kpi"><strong>{{ t.days_above_990 }} / {{ t.days_at_capacity }}</strong>Jours observés au-dessus de 990 / à capacité</div>
+    <div class="admin-kpi"><strong>{{ t.registered_without_strava }}</strong>Comptes actuels sans identifiants Strava locaux</div>
+    <div class="admin-kpi"><strong>{{ t.capacity_failure_attempts }} / {{ t.capacity_failure_users }}</strong>Refus de capacité confirmés / utilisateurs distincts identifiés</div>
+  </div>
+  <p>{{ t.fully_covered_days }} jours couverts depuis leur début sur {{ admin_days }} · {{ t.snapshot_days }} jours avec relevé ponctuel · {{ t.registrations }} inscriptions sur la période parmi les comptes encore présents.</p>
+  <p>{{ t.oauth_attempts_without_return }} tentatives sans retour terminal après 10 minutes : motif inconnu. Un refus affiché uniquement chez Strava peut rester invisible ici. Un compte sans Strava ne constitue pas un refus de capacité.</p>
+  {% if t.tokens_without_athlete_id %}<p class="capacity-note">{{ t.tokens_without_athlete_id }} lignes de tokens sans identifiant d’athlète : elles ne peuvent pas être incluses dans le compteur distinct.</p>{% endif %}
+</section>
+
+<section class="card admin-subcard" style="padding:18px; margin-top:14px;">
+  <h3>Stock jour par jour</h3>
+  <p>Bleu : stock calculé sur un journal couvert. Pointillés ambre : estimation historique partielle. Points orange : maximum capturé dans la journée. Les seuils comptent un passage intrajournalier, même si le stock redescend ensuite.</p>
+  {% set scale = namespace(values=[999]) %}
+  {% for row in r.daily %}
+    {% if row.stock_close is not none %}{% set scale.values = scale.values + [row.stock_close] %}{% endif %}
+    {% if row.observed_peak is not none %}{% set scale.values = scale.values + [row.observed_peak] %}{% endif %}
+  {% endfor %}
+  {% set low = [0, (scale.values|min) - 10]|max %}{% set high = (scale.values|max) + 10 %}
+  <div class="admin-table-wrap">
+    <svg class="capacity-chart" viewBox="0 0 760 240" role="img" aria-label="Évolution du stock d’athlètes Strava sur {{ admin_days }} jours">
+      {% for value, label in [(low, low), (990, '990'), (999, '999'), (high, high)] %}
+      {% set y = 20 + (high - value) / (high - low) * 170 %}
+      <line x1="55" x2="742" y1="{{ y }}" y2="{{ y }}" stroke="{{ '#b04724' if value in [990,999] else '#dce3ed' }}" stroke-dasharray="4 4"/>
+      <text x="48" y="{{ y + 4 }}" text-anchor="end" font-size="11" fill="currentColor">{{ label }}</text>
+      {% endfor %}
+      {% for row in r.daily %}
+        {% set x = 58 + loop.index0 / (admin_days - 1) * 680 %}
+        {% if row.stock_close is not none %}
+          {% set y = 20 + (high - row.stock_close) / (high - low) * 170 %}
+          {% if not loop.first and r.daily[loop.index0 - 1].stock_close is not none %}
+            {% set prev = r.daily[loop.index0 - 1] %}
+            <line x1="{{ 58 + (loop.index0 - 1) / (admin_days - 1) * 680 }}" y1="{{ 20 + (high - prev.stock_close) / (high - low) * 170 }}" x2="{{ x }}" y2="{{ y }}" stroke="{{ '#4054db' if row.coverage_complete and prev.coverage_complete else '#a36a13' }}" stroke-width="2" {% if not (row.coverage_complete and prev.coverage_complete) %}stroke-dasharray="4 4"{% endif %}/>
+          {% endif %}
+          <circle cx="{{ x }}" cy="{{ y }}" r="2" fill="{{ '#4054db' if row.coverage_complete else '#a36a13' }}"><title>{{ row.date }} · clôture {{ row.stock_close }} · {{ row.stock_quality }}</title></circle>
+        {% endif %}
+        {% if row.observed_peak is not none %}<circle cx="{{ x }}" cy="{{ 20 + (high - row.observed_peak) / (high - low) * 170 }}" r="3" fill="#d86625"><title>{{ row.date }} · maximum capturé {{ row.observed_peak }}</title></circle>{% endif %}
+        {% if loop.first or loop.last or loop.index0 == admin_days // 2 %}<text x="{{ x }}" y="215" text-anchor="middle" font-size="11" fill="currentColor">{{ row.date }}</text>{% endif %}
+      {% endfor %}
+    </svg>
+  </div>
+  <p>Flux historique retrouvé : {{ t.reconstructed_connections }} entrées et {{ t.reconstructed_disconnections }} sorties reconstruites, distinctes des flux mesurés. {% if not r.coverage_complete %}L’absence d’événement ancien ne prouve pas l’absence de mouvement.{% endif %}</p>
+</section>
+
+<section class="card admin-subcard" style="padding:18px; margin-top:14px;">
+  <h3>Entrées et sorties par semaine</h3>
+  <p>Semaines ISO du lundi au dimanche, limitées aux dates sélectionnées. Les chiffres indiquent les transitions mesurées enregistrées ; « partiel » signale que le total réel est inconnu.</p>
+  <div class="admin-table-wrap"><table class="capacity-table">
+    <thead><tr><th>Période UTC</th><th>Entrées</th><th>Sorties</th><th>Dont utilisateur</th><th>Dont webhook</th><th>Refus de capacité</th><th>Couverture</th></tr></thead>
+    <tbody>{% for row in r.weekly %}<tr><td>{{ row.period_start }} → {{ row.period_end }}</td><td>{{ row.connections }}</td><td>{{ row.disconnections }}</td><td>{{ row.user_disconnects }}</td><td>{{ row.webhook_deauthorizations }}</td><td>{{ row.capacity_failure_attempts }}</td><td>{{ 'Couverte' if row.coverage_complete else 'Partielle' }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <details style="margin-top:16px;"><summary>Consulter les chiffres quotidiens</summary>
+    <div class="admin-table-wrap"><table class="capacity-table">
+      <thead><tr><th>Date UTC</th><th>Stock de clôture</th><th>Qualité</th><th>Pic capturé</th><th>Entrées</th><th>Sorties</th><th>Refus</th><th>Entrées / sorties reconstruites</th></tr></thead>
+      <tbody>{% for row in r.daily %}<tr><td>{{ row.date }}{% if row.day_in_progress %} (en cours){% endif %}</td><td>{{ row.stock_close if row.stock_close is not none else 'Inconnu' }}</td><td>{{ 'Journal couvert' if row.coverage_complete else 'Estimation partielle' if row.stock_close is not none else 'Inconnue' }}</td><td>{{ row.observed_peak if row.observed_peak is not none else 'Inconnu' }}</td><td>{{ row.connections }}</td><td>{{ row.disconnections }}</td><td>{{ row.capacity_failure_attempts }}</td><td>{{ row.reconstructed_connections }} / {{ row.reconstructed_disconnections }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+  </details>
+</section>
+
+<section class="card admin-subcard" style="padding:18px; margin-top:14px;">
+  <h3>Résumé pour le Strava Developer Program</h3>
+  <label for="capacity-summary">Texte en anglais, prêt à sélectionner et copier</label>
+  <textarea id="capacity-summary" class="capacity-summary" readonly spellcheck="false">{{ r.summary_text }}</textarea>
+</section>
+
+<section class="card admin-subcard" style="padding:18px; margin-top:14px;">
+  <h3>Relevés de référence et contexte déclaré</h3>
+  <p>Les relevés saisis depuis le tableau de bord Strava sont marqués « déclarés ». Ils ne remplacent pas l’inventaire local et ne comblent pas les jours manquants. Un relevé mensuel ne fixe pas une date de connexion précise.</p>
+  <div class="admin-table-wrap"><table class="capacity-table">
+    <thead><tr><th>Date UTC / mois</th><th>Mesure</th><th>Nombre</th><th>Source</th><th>Qualité</th></tr></thead>
+    <tbody>{% for row in r.observations %}<tr><td>{{ row.observed_at[:7] if row.precision == 'month' else row.observed_at }}</td><td>{{ 'Athlètes connectés' if row.metric == 'connected_athletes' else 'Inscriptions du mois' }}</td><td>{{ row.count }}</td><td>{{ row.source }}</td><td>{{ row.quality }}</td></tr>{% else %}<tr><td colspan="5">Aucun relevé disponible.</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <div class="capacity-grid">
+    <form method="post" action="/admin/strava-capacity/checkpoints?days={{ admin_days }}" class="admin-filter-row">
+      <input type="hidden" name="csrf_token" value="{{ capacity_csrf }}">
+      <label>Mesure<select name="metric"><option value="connected_athletes">Athlètes connectés</option><option value="registrations">Inscriptions du mois</option></select></label>
+      <label>Précision<select name="precision"><option value="day">Jour</option><option value="month">Mois</option></select></label>
+      <label>Date ou mois<input name="observation_date" placeholder="2026-08 ou 2026-12-26" required maxlength="10"></label>
+      <label>Nombre<input name="count" type="number" min="0" max="10000000" required></label>
+      <button type="submit">Ajouter un relevé déclaré</button>
+    </form>
+    <form method="post" action="/admin/strava-capacity/backfill?days={{ admin_days }}" style="align-self:center;">
+      <input type="hidden" name="csrf_token" value="{{ capacity_csrf }}">
+      <p>Reprendre les dates de tokens conservés, les désautorisations retrouvées et les anciens relevés. L’opération est additive et peut être relancée sans doublons.</p>
+      <button type="submit">Reconstruire les traces disponibles</button>
+    </form>
+  </div>
+</section>
+{% endblock %}

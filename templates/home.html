@@ -109,12 +109,17 @@
   <header class="admin-header">
     <h1>Administration</h1>
     <nav class="admin-nav" aria-label="Administration">
-      {% for key, label in [('overview','Vue d’ensemble'),('users','Utilisateurs'),('organizers','Organisateurs'),('sync','Synchronisations'),('plans','Plans et produits'),('settings','Paramètres')] %}
-      <a href="/ui?view={{ key }}&amp;days={{ admin_days }}" {% if admin_view == key %}aria-current="page"{% endif %}>{{ label }}</a>
+      {% for key, label in [('overview','Vue d’ensemble'),('users','Utilisateurs'),('organizers','Organisateurs'),('sync','Synchronisations'),('plans','Plans et produits'),('strava-capacity','Capacité Strava'),('settings','Paramètres')] %}
+      {% set link_days = (admin_days if admin_days in [30,90,180] else 90) if key == 'strava-capacity' else (admin_days if admin_days in [7,30,90] else 90) %}
+      <a href="/ui?view={{ key }}&amp;days={{ link_days }}" {% if admin_view == key %}aria-current="page"{% endif %}>{{ label }}</a>
       {% endfor %}
       <a href="/admin/glucose-dashboard">Tableau glycémie</a>
     </nav>
   </header>
+
+  {% if admin_view == 'strava-capacity' %}
+    {% block strava_capacity_content %}{% endblock %}
+  {% endif %}
 
     {% if admin_status and admin_message %}
       <div style="margin-top:12px; padding:10px 12px; border-radius:8px;

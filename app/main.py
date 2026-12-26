@@ -236,6 +236,11 @@ from app.models import (
     ConnectionDailySnapshot,
 )
 from app.secrets import encrypt_secret
+from app.strava_capacity import (
+    build_report as build_strava_capacity_report,
+    export_csv as export_strava_capacity_csv,
+    initialize_history as initialize_strava_capacity_history,
+)
 from app.seo_content import SEO_GUIDES
 from app.marathon_seo import MARATHONS, WORLD_MARATHONS, FRANCE_MARATHONS, EUROPE_MARATHONS, EUROPEAN_MAJORS
 
@@ -2936,6 +2941,9 @@ def _maybe_refresh_glucose_for_page_view(db, user: User, *, page_name: str) -> N
 def startup_event():
     # 1) Créer les tables si elles n'existent pas (dont glucose_points)
     init_db()
+    with SessionLocal() as db:
+        initialize_strava_capacity_history(db)
+        db.commit()
     print("[DB] Tables vérifiées/créées.")
     for issue in strava_automation_status(settings)["issues"]:
         logger.warning("[STRAVA CONFIG] %s", issue)
@@ -4849,6 +4857,111 @@ def ui_test_libre_credentials(request: Request, user_id: int):
 
 
 
+def _strava_capacity_days(request: Request) -> int:
+    days = _safe_positive_int(request.query_params.get("days"), 90)
+    if days not in {30, 90, 180}:
+        raise HTTPException(400, "La période doit être de 30, 90 ou 180 jours.")
+    return days
+
+
+def _strava_capacity_report(request: Request) -> dict:
+    with SessionLocal() as db:
+        return build_strava_capacity_report(
+            db, days=_strava_capacity_days(request),
+            webhooks_available=bool(settings.STRAVA_WEBHOOKS_ENABLED and settings.STRAVA_WEBHOOK_SUBSCRIPTION_ID),
+        )
+
+
+@app.get("/admin/strava-capacity", response_class=HTMLResponse)
+def admin_strava_capacity(request: Request):
+    guard = _guard_admin(request)
+    if guard:
+        return guard
+    if not request.session.get("strava_capacity_csrf"):
+        request.session["strava_capacity_csrf"] = secrets.token_urlsafe(32)
+    report = _strava_capacity_report(request)
+    return templates.TemplateResponse(
+        "admin_strava_capacity.html",
+        {"request": request, "admin_view": "strava-capacity", "admin_days": report["period_days"],
+         "capacity_report": report, "capacity_csrf": request.session["strava_capacity_csrf"]},
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+@app.get("/admin/strava-capacity/export")
+def admin_strava_capacity_export(request: Request):
+    guard = _guard_admin(request)
+    if guard:
+        return guard
+    report = _strava_capacity_report(request)
+    kind = request.query_params.get("format", "csv")
+    filename = f"strava-capacity-{report['period_days']}d"
+    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+    if kind == "json":
+        headers["Content-Disposition"] = f'attachment; filename="{filename}.json"'
+        return JSONResponse(report, headers=headers)
+    if kind == "csv":
+        headers["Content-Disposition"] = f'attachment; filename="{filename}.csv"'
+        return Response(export_strava_capacity_csv(report), media_type="text/csv; charset=utf-8", headers=headers)
+    if kind == "txt":
+        headers["Content-Disposition"] = f'attachment; filename="{filename}.txt"'
+        return Response(report["summary_text"], media_type="text/plain; charset=utf-8", headers=headers)
+    raise HTTPException(400, "Format attendu : csv, json ou txt.")
+
+
+def _guard_strava_capacity_csrf(request: Request, csrf_token: str):
+    expected = request.session.get("strava_capacity_csrf", "")
+    if not expected or not secrets.compare_digest(expected, csrf_token):
+        raise HTTPException(403, "Jeton de formulaire invalide.")
+
+
+@app.post("/admin/strava-capacity/backfill")
+def admin_strava_capacity_backfill(request: Request, csrf_token: str = Form("")):
+    guard = _guard_admin(request)
+    if guard:
+        return guard
+    _guard_strava_capacity_csrf(request, csrf_token)
+    days = _strava_capacity_days(request)
+    with SessionLocal() as db:
+        initialize_strava_capacity_history(db)
+        db.commit()
+    return RedirectResponse(f"/ui?view=strava-capacity&days={days}", status_code=303)
+
+
+@app.post("/admin/strava-capacity/checkpoints")
+def admin_strava_capacity_checkpoint(
+    request: Request, csrf_token: str = Form(""), count: int = Form(...),
+    observation_date: str = Form(...), metric: str = Form("connected_athletes"),
+    precision: str = Form("day"),
+):
+    guard = _guard_admin(request)
+    if guard:
+        return guard
+    _guard_strava_capacity_csrf(request, csrf_token)
+    days = _strava_capacity_days(request)
+    if not 0 <= count <= 10_000_000 or metric not in {"connected_athletes", "registrations"} or precision not in {"day", "month"}:
+        raise HTTPException(400, "Relevé invalide.")
+    if metric == "registrations" and precision != "month":
+        raise HTTPException(400, "Les inscriptions déclarées portent sur un mois complet.")
+    try:
+        parsed = dt.datetime.strptime(observation_date, "%Y-%m" if precision == "month" else "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(400, "Date attendue : AAAA-MM ou AAAA-MM-JJ.") from None
+    now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+    if parsed.date() > now.date():
+        raise HTTPException(400, "Un relevé ne peut pas être daté dans le futur.")
+    observed_at = parsed if precision == "month" else min(parsed + dt.timedelta(days=1, microseconds=-1), now)
+    key = f"manual:{metric}:{precision}:{observation_date}:{count}"
+    with SessionLocal() as db:
+        if db.query(models.StravaCapacityCheckpoint.id).filter_by(deduplication_key=key).first() is None:
+            db.add(models.StravaCapacityCheckpoint(
+                observed_at=observed_at, count=count, capacity=999, metric=metric,
+                source="manual", quality="declared", precision=precision, deduplication_key=key,
+            ))
+            db.commit()
+    return RedirectResponse(f"/ui?view=strava-capacity&days={days}", status_code=303)
+
+
 @app.get("/ui", response_class=HTMLResponse)
 def ui_home(request: Request):
     guard = _guard_admin(request)
@@ -4864,6 +4977,8 @@ def ui_home(request: Request):
             view = "plans"
         elif "activity_page" in params:
             view = "sync"
+    if view == "strava-capacity":
+        return admin_strava_capacity(request)
     if view not in {"overview", "users", "organizers", "sync", "plans", "settings"}:
         view = "overview"
     days = _safe_positive_int(params.get("days"), 30)

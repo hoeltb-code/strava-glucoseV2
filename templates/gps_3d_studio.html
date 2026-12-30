@@ -6,7 +6,7 @@
 <link rel="stylesheet" href="/static/css/gps-3d-studio.css?v=111">
 <link rel="stylesheet" href="/static/css/gps-3d-design.css?v=6">
 <link rel="stylesheet" href="/static/css/gps-3d-checkpoints.css?v=12">
-<link rel="stylesheet" href="/static/css/gps-3d-studio-layout.css?v=9">
+<link rel="stylesheet" href="/static/css/gps-3d-studio-layout.css?v=12">
 {% if google_maps_api_key %}<script async src="https://maps.googleapis.com/maps/api/js?loading=async&key={{ google_maps_api_key|urlencode }}&v=beta&libraries=maps3d"></script>{% endif %}
 {% endblock %}
 {% block content %}
@@ -24,8 +24,10 @@
       <span id="save-state" class="save-state">Projet vierge</span>
       <button id="load-project" type="button">Ouvrir JSON</button>
       <label class="render-quality-toggle">Qualité <select id="browser-render-quality" aria-label="Qualité du rendu Chrome"><option value="quality">Haute · PNG</option><option value="medium">Moyenne · ~10 i/s</option><option value="fast">Basse · ~20 i/s</option></select></label>
-      <label class="render-quality-toggle">Résolution <select id="browser-render-resolution" aria-label="Résolution du rendu Chrome"><option value="4k">4K</option><option value="2k">2K</option><option value="hd">HD</option></select></label>
-      <button id="browser-render" type="button" class="frame-render-button">▣ Captures Chrome 4K</button>
+      <label class="render-quality-toggle">Résolution <select id="browser-render-resolution" aria-label="Résolution du rendu Chrome"><option value="4k">4K</option><option value="2k">2K</option><option value="hd" selected>HD</option></select></label>
+      <label class="render-quality-toggle">Sortie <select id="browser-render-output" aria-label="Sortie du rendu" title="Le film intègre la voix off et la musique. Après validation, les images et copies audio sont supprimées ; le MP4 et les JSON sont conservés."><option value="mp4">Film MP4</option><option value="images">Images seules</option></select></label>
+      <label class="render-quality-toggle" title="Masque les centres d’intérêt, repères kilométriques, transitions et points de contrôle. Enregistre camera-tracking.json dans le dossier du rendu ; le projet et l’aperçu restent inchangés."><input id="browser-render-postproduction" type="checkbox"> Rendu sans POI + JSON caméra</label>
+      <button id="browser-render" type="button" class="frame-render-button">▣ Captures Chrome HD</button>
       <button id="save-project" type="button" class="primary">Sauvegarder</button>
       <button id="record-video" type="button" hidden>Enregistrer</button><button id="record-frames" type="button" hidden>Rendu PNG</button>
       <input id="project-file" type="file" accept="application/json,.json" hidden>
@@ -50,9 +52,9 @@
         </div>
 
         <div id="triathlon-route-import" class="triathlon-route-import" hidden>
-          <article class="tri-route-card" data-tri-segment="0"><div><strong>01 · Natation</strong><span class="trace-route-swatch tri-route-color" aria-hidden="true"></span></div><label class="tri-route-load">Charger le GPX natation<input class="tri-route-file" type="file" accept=".gpx,.kml,.geojson,.json" hidden></label><small class="tri-route-status">Aucun fichier</small><label>Distance de référence<input class="tri-route-reference" type="text" inputmode="decimal" placeholder="Distance GPX automatique"></label><div class="tri-route-settings"><label>Fin de la trace<input class="tri-route-finish" type="text" inputmode="decimal" value="00:12.6"></label><label>Repères km<input class="tri-route-km-interval" type="number" min="0.1" max="100" step="0.1" value="0.5"><span>km</span></label></div><div class="tri-camera-settings"><label>Altitude caméra<input class="tri-camera-range" type="number" min="0.2" max="3000" step="0.1" value="1.8"><span>km</span></label><label>Inclinaison<input class="tri-camera-tilt" type="number" min="20" max="85" step="1" value="68"><span>°</span></label></div><label class="tri-km-toggle"><input class="tri-route-km-enabled" type="checkbox" checked> Afficher les repères natation</label></article>
-          <article class="tri-route-card" data-tri-segment="1"><div><strong>02 · Vélo</strong><span class="trace-route-swatch tri-route-color" aria-hidden="true"></span></div><label class="tri-route-load">Charger le GPX vélo<input class="tri-route-file" type="file" accept=".gpx,.kml,.geojson,.json" hidden></label><small class="tri-route-status">Aucun fichier</small><label>Distance de référence<input class="tri-route-reference" type="text" inputmode="decimal" placeholder="Distance GPX automatique"></label><div class="tri-route-settings"><label>Fin de la trace<input class="tri-route-finish" type="text" inputmode="decimal" value="01:16.4"></label><label>Repères km<input class="tri-route-km-interval" type="number" min="0.1" max="100" step="0.1" value="10"><span>km</span></label></div><div class="tri-camera-settings"><label>Altitude caméra<input class="tri-camera-range" type="number" min="0.2" max="3000" step="0.1" value="1.8"><span>km</span></label><label>Inclinaison<input class="tri-camera-tilt" type="number" min="20" max="85" step="1" value="68"><span>°</span></label></div><label class="tri-km-toggle"><input class="tri-route-km-enabled" type="checkbox" checked> Afficher les repères vélo</label></article>
-          <article class="tri-route-card" data-tri-segment="2"><div><strong>03 · Course à pied</strong><span class="trace-route-swatch tri-route-color" aria-hidden="true"></span></div><label class="tri-route-load">Charger le GPX course<input class="tri-route-file" type="file" accept=".gpx,.kml,.geojson,.json" hidden></label><small class="tri-route-status">Aucun fichier</small><label>Distance de référence<input class="tri-route-reference" type="text" inputmode="decimal" placeholder="Distance GPX automatique"></label><div class="tri-route-settings single"><label>Repères km<input class="tri-route-km-interval" type="number" min="0.1" max="100" step="0.1" value="1"><span>km</span></label></div><p class="tri-route-finish-hint">Fin : réglage global du parcours</p><div class="tri-camera-settings"><label>Altitude caméra<input class="tri-camera-range" type="number" min="0.2" max="3000" step="0.1" value="1.8"><span>km</span></label><label>Inclinaison<input class="tri-camera-tilt" type="number" min="20" max="85" step="1" value="68"><span>°</span></label></div><label class="tri-km-toggle"><input class="tri-route-km-enabled" type="checkbox" checked> Afficher les repères course</label></article>
+          <article class="tri-route-card" data-tri-segment="0"><div><strong>01 · Natation</strong><span class="trace-route-swatch tri-route-color" aria-hidden="true"></span></div><label class="tri-route-load">Charger le GPX natation<input class="tri-route-file" type="file" accept=".gpx,.kml,.geojson,.json" hidden></label><small class="tri-route-status">Aucun fichier</small><label>Distance de référence (km)<input class="tri-route-reference" type="text" inputmode="decimal" placeholder="Distance GPX automatique"></label><div class="tri-route-settings"><label>Fin de la trace<input class="tri-route-finish" type="text" inputmode="decimal" value="00:12.6"></label><label>Repères<input class="tri-route-km-interval" type="number" min="0.1" max="100" step="0.1" value="0.5"><span data-marker-unit>km</span></label></div><div class="tri-camera-settings"><label>Altitude caméra<input class="tri-camera-range" type="number" min="0.2" max="3000" step="0.1" value="1.8"><span>km</span></label><label>Inclinaison<input class="tri-camera-tilt" type="number" min="20" max="180" step="1" value="68"><span>°</span></label></div><label class="tri-km-toggle"><input class="tri-route-km-enabled" type="checkbox" checked> Afficher les repères natation</label></article>
+          <article class="tri-route-card" data-tri-segment="1"><div><strong>02 · Vélo</strong><span class="trace-route-swatch tri-route-color" aria-hidden="true"></span></div><label class="tri-route-load">Charger le GPX vélo<input class="tri-route-file" type="file" accept=".gpx,.kml,.geojson,.json" hidden></label><small class="tri-route-status">Aucun fichier</small><label>Distance de référence (km)<input class="tri-route-reference" type="text" inputmode="decimal" placeholder="Distance GPX automatique"></label><div class="tri-route-settings"><label>Fin de la trace<input class="tri-route-finish" type="text" inputmode="decimal" value="01:16.4"></label><label>Repères<input class="tri-route-km-interval" type="number" min="0.1" max="100" step="0.1" value="10"><span data-marker-unit>km</span></label></div><div class="tri-camera-settings"><label>Altitude caméra<input class="tri-camera-range" type="number" min="0.2" max="3000" step="0.1" value="1.8"><span>km</span></label><label>Inclinaison<input class="tri-camera-tilt" type="number" min="20" max="180" step="1" value="68"><span>°</span></label></div><label class="tri-km-toggle"><input class="tri-route-km-enabled" type="checkbox" checked> Afficher les repères vélo</label></article>
+          <article class="tri-route-card" data-tri-segment="2"><div><strong>03 · Course à pied</strong><span class="trace-route-swatch tri-route-color" aria-hidden="true"></span></div><label class="tri-route-load">Charger le GPX course<input class="tri-route-file" type="file" accept=".gpx,.kml,.geojson,.json" hidden></label><small class="tri-route-status">Aucun fichier</small><label>Distance de référence (km)<input class="tri-route-reference" type="text" inputmode="decimal" placeholder="Distance GPX automatique"></label><div class="tri-route-settings single"><label>Repères<input class="tri-route-km-interval" type="number" min="0.1" max="100" step="0.1" value="1"><span data-marker-unit>km</span></label></div><p class="tri-route-finish-hint">Fin : réglage global du parcours</p><div class="tri-camera-settings"><label>Altitude caméra<input class="tri-camera-range" type="number" min="0.2" max="3000" step="0.1" value="1.8"><span>km</span></label><label>Inclinaison<input class="tri-camera-tilt" type="number" min="20" max="180" step="1" value="68"><span>°</span></label></div><label class="tri-km-toggle"><input class="tri-route-km-enabled" type="checkbox" checked> Afficher les repères course</label></article>
           <p id="triathlon-timing-summary" class="triathlon-time-total"></p>
           <p class="triathlon-transition-hint">Les transitions de 2 s sont incluses dans la durée totale.</p>
         </div>
@@ -60,7 +62,7 @@
         <div id="trail-train-import" class="triathlon-route-import" hidden>
           <label class="tri-km-toggle"><input id="trail-train-outbound" type="checkbox"> Ajouter un train aller</label>
           <article class="tri-route-card" data-train-segment="0"><div><strong>01 · Train aller</strong><span class="trace-route-swatch train-color" aria-hidden="true"></span></div><label class="tri-route-load">Charger le GPX train aller<input class="train-file" type="file" accept=".gpx,.kml,.geojson,.json" hidden></label><small class="train-status">Aucun fichier</small><label>Durée vidéo (secondes)<input class="train-duration" type="number" min="0.1" max="3600" step="0.1"></label><button class="train-reverse" type="button">⇄ Inverser cette trace</button></article>
-          <article class="tri-route-card" data-train-segment="1"><div><strong>02 · Trail</strong><span class="trace-route-swatch train-color" aria-hidden="true"></span></div><label class="tri-route-load">Charger le GPX trail<input class="train-file" type="file" accept=".gpx,.kml,.geojson,.json" hidden></label><small class="train-status">Aucun fichier</small><label>Durée vidéo (secondes)<input class="train-duration" type="number" min="0.1" max="3600" step="0.1"></label><button class="train-reverse" type="button">⇄ Inverser cette trace</button><label class="tri-km-toggle"><input id="train-trail-km-enabled" type="checkbox"> Afficher les repères kilométriques du trail</label><label>Intervalle des repères (km)<input id="train-trail-km-interval" type="number" min="0.1" max="100" step="0.1" value="1"></label></article>
+          <article class="tri-route-card" data-train-segment="1"><div><strong>02 · Trail</strong><span class="trace-route-swatch train-color" aria-hidden="true"></span></div><label class="tri-route-load">Charger le GPX trail<input class="train-file" type="file" accept=".gpx,.kml,.geojson,.json" hidden></label><small class="train-status">Aucun fichier</small><label>Durée vidéo (secondes)<input class="train-duration" type="number" min="0.1" max="3600" step="0.1"></label><button class="train-reverse" type="button">⇄ Inverser cette trace</button><label class="tri-km-toggle"><input id="train-trail-km-enabled" type="checkbox"> Afficher les bornes du trail</label><label>Intervalle des repères (<span data-marker-unit>km</span>)<input id="train-trail-km-interval" type="number" min="0.1" max="100" step="0.1" value="1"></label></article>
           <article class="tri-route-card" data-train-segment="2"><div><strong>03 · Train retour</strong><span class="trace-route-swatch train-color" aria-hidden="true"></span></div><label class="tri-route-load">Charger le GPX train retour<input class="train-file" type="file" accept=".gpx,.kml,.geojson,.json" hidden></label><small class="train-status">Aucun fichier</small><label>Durée vidéo (secondes)<input class="train-duration" type="number" min="0.1" max="3600" step="0.1"></label><button class="train-reverse" type="button">⇄ Inverser cette trace</button></article>
           <button id="train-stations-add-pois" type="button">+ Ajouter les gares comme POI</button>
           <p class="panel-hint">Les gares sont créées comme POI une fois les traces chargées. Modifiez-les dans « Points d’intérêt » ; ce bouton en ajoute de nouveaux sans remplacer vos POI.</p>
@@ -76,7 +78,7 @@
         <button id="reverse-route" type="button" class="route-reverse">⇄ Inverser le sens de la trace</button>
           <div id="official-figures" class="official-figures">
             <p class="camera-subheading">Chiffres officiels</p>
-            <label id="single-reference-distance">Distance de référence<input id="trace-reference-distance" type="text" inputmode="decimal" placeholder="Distance GPX automatique"></label>
+            <label id="single-reference-distance">Distance de référence (km)<input id="trace-reference-distance" type="text" inputmode="decimal" placeholder="Distance GPX automatique"></label>
             <p id="trace-gpx-distance" class="panel-hint">Distance GPX détectée : —</p>
             <label id="single-reference-gain">D+ de référence<input id="trace-reference-gain" type="text" inputmode="numeric" placeholder="D+ GPX automatique"></label>
             <p id="trace-gpx-gain" class="panel-hint">D+ GPX détecté : —</p>
@@ -216,6 +218,11 @@
       <details class="studio-card" data-card="trace">
         <summary><span class="studio-card-index">04</span><span class="studio-card-heading"><h2 id="trace-section-title">Trace</h2><small class="studio-card-summary" data-summary="trace"></small></span><span class="studio-card-chevron" aria-hidden="true"></span></summary>
         <div class="studio-card-body">
+        <label>Placement de la trace<select id="trace-altitude-mode" aria-describedby="trace-altitude-hint"><option value="terrain">Terrain</option><option value="gpx">Altitude GPX</option><option value="flight">Vol d’oiseau</option></select></label>
+        <p id="trace-altitude-hint" class="panel-hint">Trace et point jaune au-dessus du terrain, à la hauteur du décalage choisi.</p>
+        <label>Décalage vertical <span class="range-field"><input id="trace-altitude-offset" type="range" min="0" max="20" step="0.5" value="3"><output>3 m</output></span></label>
+        <p id="trace-terrain-status" class="panel-hint" role="status" aria-live="polite" hidden></p>
+        <button id="trace-terrain-retry" type="button" hidden>Recharger les altitudes du terrain</button>
         <div id="trace-appearance-controls">
           <label id="trace-shared-style-wrap" class="option-toggle"><input id="trace-shared-style" type="checkbox" checked><span>Même style pour toutes les traces</span></label>
           <label id="trace-style-wrap">Style de trace<select id="trace-style"></select></label>
@@ -224,7 +231,7 @@
           <label id="trace-head-size-wrap">Taille du rond de progression <span class="range-field"><input id="trace-head-size" type="range" min="6" max="80" step="1" value="14"><output>14 px</output></span></label>
           <div id="trace-head-color-settings">
             <label class="option-toggle"><input id="trace-head-color-enabled" type="checkbox"><span>Couleur du rond différente</span></label>
-            <label id="trace-head-color-wrap" hidden>Couleur du rond <span class="color-field"><input id="trace-head-color" type="color" value="#F9D423"><output>#F9D423</output></span></label>
+            <label id="trace-head-color-wrap" hidden>Couleur du rond <span class="color-field"><input id="trace-head-color" type="color" value="#FBFF00"><output>#FBFF00</output></span></label>
           </div>
           <div id="trace-neon-settings" hidden>
             <label>Intensité du néon <span class="range-field"><input id="trace-neon-intensity" type="range" min="50" max="200" step="5" value="100"><output>100 %</output></span></label>
@@ -249,7 +256,7 @@
         <label id="trace-width-control">Épaisseur <span class="range-field"><input id="trace-width" type="range" min="2" max="40" step="1" value="7"><output>7 px</output></span></label>
         <label class="option-toggle"><input id="trace-long-optimization" type="checkbox" checked><span>Stabiliser le rendu des longues traces</span></label>
         <label id="trace-full-visible-wrap" class="option-toggle"><input id="trace-full-visible" type="checkbox"><span>Afficher la totalité de la trace en permanence</span></label>
-        <p id="trace-full-visible-hint" class="panel-hint">Les POI et kilomètres continuent de suivre l’avancement simulé.</p>
+        <p id="trace-full-visible-hint" class="panel-hint">Les POI et bornes de distance continuent de suivre l’avancement simulé.</p>
         <div id="single-route-intro">
           <label class="option-toggle"><input id="trace-intro-enabled" type="checkbox"><span>Afficher la trace entière au début</span></label>
           <label id="trace-intro-duration-wrap" hidden>Durée d’affichage <span class="range-field"><input id="trace-intro-duration" type="range" min="1" max="30" step="0.5" value="3"><output>3,0 s</output></span></label>
@@ -271,9 +278,9 @@
             </div>
           </details>
           <details class="studio-subcard" data-card="hud-labels">
-            <summary><span>Taille des POI et des bornes km</span><span class="studio-card-chevron" aria-hidden="true"></span></summary>
+            <summary><span>Taille des POI et des bornes de distance</span><span class="studio-card-chevron" aria-hidden="true"></span></summary>
             <div class="studio-subcard-body">
-              <label>Texte des POI <span class="range-field"><input id="hud-poi-scale" type="range" min="50" max="250" step="5" value="100"><output>100 %</output></span></label>
+              <label>Texte des POI <span class="range-field"><input id="hud-poi-scale" type="range" min="50" max="250" step="5" value="65"><output>65 %</output></span></label>
               <label>Base vie et ravitaillement <span class="range-field"><input id="hud-poi-service-scale" type="range" min="50" max="250" step="5" value="100"><output>100 %</output></span></label>
               <label>Bornes kilométriques <span class="range-field"><input id="hud-km-scale" type="range" min="50" max="250" step="5" value="100"><output>100 %</output></span></label>
               <p class="panel-hint">100 % conserve les tailles d’origine. Pour ajuster un seul POI ou une seule borne, sélectionnez-le sur la timeline.</p>
@@ -302,9 +309,10 @@
             </div>
           </details>
           <details class="studio-subcard" data-card="hud-km">
-            <summary><span>Kilométrage</span><button type="button" class="studio-switch" data-switch-for="trace-kilometers-enabled" role="switch" aria-checked="false" aria-label="Activer : Kilométrage"><i></i></button><span class="studio-card-chevron" aria-hidden="true"></span></summary>
+            <summary><span>Bornes de distance</span><button type="button" class="studio-switch" data-switch-for="trace-kilometers-enabled" role="switch" aria-checked="false" aria-label="Activer : Bornes de distance"><i></i></button><span class="studio-card-chevron" aria-hidden="true"></span></summary>
             <div class="studio-subcard-body">
-        <label id="global-km-toggle" class="option-toggle"><input id="trace-kilometers-enabled" type="checkbox"><span>Afficher le kilométrage</span></label>
+        <label id="global-km-toggle" class="option-toggle"><input id="trace-kilometers-enabled" type="checkbox"><span>Afficher les bornes de distance</span></label>
+        <label id="trace-distance-unit-control">Unité des bornes<select id="trace-distance-unit"><option value="km">Kilomètres (km)</option><option value="mi">Miles (mi)</option></select></label>
         <div id="trace-kilometers-settings" hidden>
           <label id="single-km-interval">Afficher tous les <span class="range-field"><input id="trace-kilometers-interval" type="range" min="0.5" max="50" step="0.5" value="1"><output>1 km</output></span></label>
           <label>Hauteur des repères <span class="range-field"><input id="trace-kilometers-height" type="range" min="1" max="500" step="1" value="85"><output>85 m</output></span></label>
@@ -358,8 +366,8 @@
         <button id="subtitle-load" type="button" class="subtitle-load">+ Charger une transcription JSON</button><input id="subtitle-file" type="file" accept="application/json,.json" hidden>
         <p id="subtitle-file-name" class="panel-hint">Aucune transcription chargée.</p>
         <div id="subtitle-settings" hidden>
-          <label>Mots par affichage <span class="range-field"><input id="subtitle-word-count" type="range" min="2" max="14" value="6"><output>6 mots</output></span></label>
-          <label>Hauteur du texte <span class="range-field"><input id="subtitle-height" type="range" min="5" max="90" value="25"><output>25 %</output></span></label>
+          <label>Mots par affichage <span class="range-field"><input id="subtitle-word-count" type="range" min="2" max="14" value="3"><output>3 mots</output></span></label>
+          <label>Hauteur du texte <span class="range-field"><input id="subtitle-height" type="range" min="5" max="90" value="22"><output>22 %</output></span></label>
           <label>Taille de la police <span class="range-field"><input id="subtitle-font-size" type="range" min="2" max="8" step="0.1" value="2.6"><output>2,6 %</output></span></label>
           <label>Largeur du texte <span class="range-field"><input id="subtitle-width" type="range" min="40" max="96" value="58"><output>58 %</output></span></label>
           <label>Police<select id="subtitle-font"><option value="russo">Russo One</option><option value="manrope">Manrope</option><option value="mono">DM Mono</option><option value="arial">Arial</option><option value="georgia">Georgia</option></select></label>
@@ -371,7 +379,11 @@
         </div>
         <p class="camera-subheading">Voix off</p>
         <label class="studio-media-audio" for="audio-file">+ Charger une voix off</label>
+        <label>Volume de la voix off <span class="range-field"><input id="voice-volume" type="range" min="0" max="100" step="1" value="100"><output>100 %</output></span></label>
         <p class="panel-hint">Le fichier apparaît sur la piste AUDIO de la timeline.</p>
+        <p class="camera-subheading">Musique</p>
+        <label>Début dans la vidéo<input id="music-start" data-time value="00:00.0"></label>
+        <p class="panel-hint">Chargez la musique et réglez son volume en dB à côté de la voix off, dans la barre de lecture. Elle est répétée ou coupée automatiquement à la fin du film, puis mélangée à la voix off dans le MP4.</p>
         </div>
       </details>
     </aside>
@@ -450,8 +462,11 @@
           <div id="poi-timing-fields" class="field-grid"><label>Ouverture<input id="poi-popup-start" data-time></label><label>Fermeture<input id="poi-popup-end" data-time></label></div>
           <div id="city-poi-camera-fields" hidden><label>Arrivée sur le POI<input id="city-poi-time" data-time></label><label>Fin calculée<output id="city-poi-end" class="poi-time-output"></output></label><label>Temps d’arrêt <span class="range-field"><input id="city-poi-dwell" type="range" min="1" max="30" step="0.5" value="5"><output>5,0 s</output></span></label></div>
           <p id="city-poi-timing-hint" class="panel-hint" hidden>La caméra vise ce POI pendant l’arrêt, puis se déplace vers le suivant.</p>
-          <label>Couleur <span class="color-field"><input id="poi-color" type="color" value="#F9D423"><output>AUTO</output></span></label><button id="poi-color-reset" type="button" class="poi-color-reset">Utiliser la couleur automatique</button>
+          <label>Couleur <span class="color-field"><input id="poi-color" type="color" value="#FBFF00"><output>AUTO</output></span></label><button id="poi-color-reset" type="button" class="poi-color-reset">Utiliser la couleur automatique</button>
+          <label class="option-toggle"><input id="poi-elevation-override" type="checkbox"><span>Forcer une hauteur pour ce POI</span></label>
           <label>Hauteur <span class="range-field"><input id="poi-elevation" type="range" min="0" max="3000" step="1" value="0"><output>0 m</output></span></label>
+          <p class="panel-hint">Hauteur au-dessus du sol. À 0 m, le panneau est ancré au sol, sans trait.</p>
+          <p id="poi-elevation-hint" class="panel-hint">Ce POI suit la hauteur commune.</p>
           <label>Taille de base du texte <span class="range-field"><input id="poi-text-size" type="range" min="5" max="120" step="1" value="15"><output>15 px</output></span></label>
           <label>Nombre de lignes<select id="poi-line-count"><option value="1">1 ligne</option><option value="2">2 lignes</option><option value="3">3 lignes</option></select></label>
           <button id="delete-poi" type="button" class="danger">Supprimer ce POI</button>
@@ -463,7 +478,7 @@
           <p class="camera-subheading">Point caméra sélectionné</p>
           <label>Gauche / droite (angle de base) <span class="range-field"><input id="camera-heading" type="range" min="0" max="359" value="35"><output>35°</output></span></label>
           <label>Altitude <span class="range-field camera-range-adjustable"><input id="camera-range" type="range" min="0" max="1000" step="1" value="228" data-logarithmic-range><output>1,8 km</output><span class="camera-range-stepper"><button type="button" data-camera-range-target="camera-range" data-camera-range-delta="100" aria-label="Augmenter l’altitude de 100 mètres">▲</button><button type="button" data-camera-range-target="camera-range" data-camera-range-delta="-100" aria-label="Diminuer l’altitude de 100 mètres">▼</button></span></span></label>
-          <label>Inclinaison <span class="range-field"><input id="camera-tilt" type="range" min="20" max="85" value="68"><output>68°</output></span></label>
+          <label>Inclinaison <span class="range-field"><input id="camera-tilt" type="range" min="20" max="180" value="68"><output>68°</output></span></label>
         </div>
         <button id="inspector-camera-delete" type="button" class="danger">Supprimer ce point caméra</button>
       </section>
@@ -493,7 +508,8 @@
         <label>Anticipation <span class="range-field"><input id="camera-lookahead" type="range" min="100" max="2000" step="50" value="650"><output>650 m</output></span></label>
         <label>Lissage GPS <span class="range-field"><input id="camera-smoothing-points" type="range" min="9" max="1000" step="1" value="50"><output>50 points</output></span></label>
         <label>Altitude par défaut <span class="range-field camera-range-adjustable"><input id="camera-default-range" type="range" min="0" max="1000" step="1" value="228" data-logarithmic-range><output>1,8 km</output><span class="camera-range-stepper"><button type="button" data-camera-range-target="camera-default-range" data-camera-range-delta="100" aria-label="Augmenter l’altitude de 100 mètres">▲</button><button type="button" data-camera-range-target="camera-default-range" data-camera-range-delta="-100" aria-label="Diminuer l’altitude de 100 mètres">▼</button></span></span></label>
-        <label>Inclinaison par défaut <span class="range-field"><input id="camera-default-tilt" type="range" min="20" max="85" step="1" value="68"><output>68°</output></span></label>
+        <label>Inclinaison par défaut <span class="range-field"><input id="camera-default-tilt" type="range" min="20" max="180" step="1" value="68"><output>68°</output></span></label>
+        <p class="panel-hint">90° correspond à l’horizon ; au-delà, la vue s’oriente vers le haut.</p>
         <label class="option-toggle"><input id="camera-motion-enabled" type="checkbox"><span>Activer les variations automatiques</span></label>
         <p id="camera-motion-keyframes-hint" class="panel-hint" hidden>Les variations sont suspendues tant qu’un point caméra existe. Elles reprendront si tous les points sont retirés.</p>
         <fieldset id="camera-motion-controls" class="camera-motion-controls" hidden>
@@ -505,8 +521,8 @@
         </div>
         <label class="option-toggle"><input id="camera-motion-tilt" type="checkbox"><span>Faire varier l’inclinaison</span></label>
         <div id="camera-motion-tilt-settings" hidden>
-          <label>Inclinaison minimale <span class="range-field"><input id="camera-motion-tilt-min" type="range" min="20" max="85" step="1"><output></output></span></label>
-          <label>Inclinaison maximale <span class="range-field"><input id="camera-motion-tilt-max" type="range" min="20" max="85" step="1"><output></output></span></label>
+          <label>Inclinaison minimale <span class="range-field"><input id="camera-motion-tilt-min" type="range" min="20" max="180" step="1"><output></output></span></label>
+          <label>Inclinaison maximale <span class="range-field"><input id="camera-motion-tilt-max" type="range" min="20" max="180" step="1"><output></output></span></label>
           <label>Durée d’un aller-retour <span class="range-field"><input id="camera-motion-tilt-period" type="range" min="0" max="1000" step="0.001"><output></output></span></label>
         </div>
         <label>Gauche / droite <span class="range-field"><input id="camera-heading-offset" type="range" min="-180" max="180" step="1" value="0"><output>0°</output></span></label>
@@ -525,6 +541,9 @@
         <div class="studio-card-body">
         <button id="add-poi" type="button" class="studio-card-action" title="Ajouter un POI">+ Ajouter un POI</button>
         <p class="panel-hint">Maintenez Maj et cliquez sur la carte, ou ajoutez un point manuellement.</p>
+        <label>Hauteur commune des POI <span class="range-field"><input id="poi-default-elevation" type="range" min="0" max="3000" step="1" value="0"><output>0 m</output></span></label>
+        <p class="panel-hint">Hauteur au-dessus du sol. À 0 m, les panneaux sont ancrés au sol, sans trait.</p>
+        <p class="panel-hint">S’applique aux POI sans hauteur personnalisée. Pour une exception, sélectionnez un POI et cochez « Forcer une hauteur pour ce POI ».</p>
         <div id="poi-list" class="poi-list"></div>
         </div>
       </details>
@@ -538,7 +557,17 @@
       <button id="to-start" type="button" title="Retour au début">⏮</button><button id="play" type="button" class="play" title="Lecture">▶</button><button id="stop" type="button" title="Stop">■</button>
       <b id="time-current">00:00.0</b>
       <select id="playback-rate" aria-label="Vitesse"><option>.5</option><option selected>1</option><option>1.5</option><option>2</option></select>
-      <label class="audio-button">+ Voix off<input id="audio-file" type="file" accept="audio/*" hidden></label><span id="audio-name"></span><audio id="audio"></audio>
+      <div class="transport-audio-group">
+        <label class="audio-button">+ Voix off<input id="audio-file" type="file" accept="audio/*" hidden></label><span id="audio-name"></span><audio id="audio"></audio>
+      </div>
+      <div class="transport-music-group" role="group" aria-label="Musique du film">
+        <label class="audio-button" for="music-file">+ Musique</label><input id="music-file" type="file" accept="audio/*" hidden>
+        <span id="music-name" class="transport-music-name">Aucune musique</span>
+        <label class="transport-music-gain">Volume<input id="music-volume" type="range" min="-60" max="0" step="0.5" value="-16" aria-label="Volume de la musique en décibels" title="0 dB : niveau original. Les valeurs négatives baissent le volume."><output for="music-volume">−16 dB</output></label>
+        <button id="music-mute" type="button" aria-label="Couper la musique" aria-pressed="false" title="Couper la musique" disabled>🔊</button>
+        <button id="music-remove" type="button" aria-label="Retirer la musique" title="Retirer la musique" disabled>×</button>
+        <audio id="music-audio" preload="metadata"></audio>
+      </div>
       <div class="timeline-zoom" role="group" aria-label="Zoom de la timeline"><button id="timeline-zoom-out" type="button" title="Dézoomer">−</button><output id="timeline-zoom-value">100 %</output><button id="timeline-zoom-in" type="button" title="Zoomer">+</button><button id="timeline-zoom-fit" type="button" title="Afficher toute la vidéo">Ajuster</button></div>
     </div>
     <div class="timeline-body">
@@ -557,5 +586,5 @@
 </main>
 {% endblock %}
 {% block extra_js %}
-  <script type="module" src="/static/js/gps-3d-studio.js?v=334"></script>
+  <script type="module" src="/static/js/gps-3d-studio.js?v=354"></script>
 {% endblock %}

@@ -71,7 +71,7 @@ export function createStudioLayout() {
       return `${$('trace-appearance-controls')?.dataset.traceSummary || 'Classique'} · ${value('trace-width')} px · ${shortTime(value('trace-start'))} → ${shortTime(value('trace-finish'))}`
     },
     hud() {
-      const active = [['elevation-profile-enabled', 'Profil', 'elevation-profile-settings'], ['trace-kilometers-enabled', 'Km', 'global-km-toggle'], ['city-title-enabled', 'Titre'], ['weather-enabled', 'Météo']]
+      const active = [['elevation-profile-enabled', 'Profil', 'elevation-profile-settings'], ['trace-kilometers-enabled', value('trace-distance-unit') === 'mi' ? 'Miles' : 'Km', 'global-km-toggle'], ['city-title-enabled', 'Titre'], ['weather-enabled', 'Météo']]
         .filter(([id, , scope]) => checked(id) && (!scope || visible(scope))).map(([, label]) => label)
       return `${selectedText('studio-design-theme') || 'Style'}${active.length ? ` · ${active.join(' · ')}` : ''}`
     },
@@ -86,6 +86,7 @@ export function createStudioLayout() {
       const parts = []
       if (visible('subtitle-settings')) parts.push('Sous-titres')
       if (text('audio-name')) parts.push('Voix off')
+      if (value('music-volume') && !$('music-remove')?.disabled) parts.push('Musique')
       return parts.length ? parts.join(' · ') : 'Aucun média'
     },
   }

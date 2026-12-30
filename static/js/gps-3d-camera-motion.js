@@ -1,4 +1,4 @@
-import {clamp,evaluateCameraKeyframes,cameraPlanAt,positionAtDistance} from './gps-3d-core.js?v=23';
+import {clamp,evaluateCameraKeyframes,cameraPlanAt,positionAtDistance} from './gps-3d-core.js?v=24';
 
 function wave(timeSec,periodSec,phase=0){
   return Math.cos(phase+2*Math.PI*timeSec/periodSec);
@@ -17,7 +17,7 @@ export function applyCameraMotion(base,settings,timeSec){
   if(motion.heading?.enabled&&motion.heading.periodSec>0){
     result.heading=((result.heading+headingOffset*(wave(time,motion.heading.periodSec)-1))%360+360)%360;
   }
-  for(const [key,field,limits] of [['altitude','range',[200,3000000]],['tilt','tilt',[20,85]]]){
+  for(const [key,field,limits] of [['altitude','range',[200,3000000]],['tilt','tilt',[20,180]]]){
     const option=motion[key];
     if(!option?.enabled)continue;
     const min=Number(option.min),max=Number(option.max),period=Number(option.periodSec);

@@ -1,0 +1,230 @@
+{
+  "schema": "gps-3d-studio-camera-tracking",
+  "version": "1.0",
+  "video": {
+    "width": 1920,
+    "height": 1080,
+    "frame_rate": 30,
+    "frame_count": 1,
+    "duration_sec": 0.03333333333333333,
+    "output_type": "image_sequence",
+    "first_frame_policy": "identity"
+  },
+  "coordinates": {
+    "geographic": "latitude/longitude degrees; absolute altitude from Google APIs in metres",
+    "local": "ENU",
+    "axes": {
+      "x": "east",
+      "y": "north",
+      "z": "up"
+    },
+    "units": "metres",
+    "origin": {
+      "lat": 45.94,
+      "lng": 6.87,
+      "altitude": 1000
+    },
+    "reconstruction": "WGS84 ellipsoid ECEF to ENU; Google absolute altitudes passed through without geoid correction",
+    "camera_axes": "+X right, +Y up, -Z forward",
+    "matrix_layout": "column-major",
+    "clip_depth": "OpenGL -1..1",
+    "matrix_source": "derived_from_recorded_camera_parameters; inspect native.position_source; not renderer-provided matrices",
+    "calibration": "Validate landmark alignment against the rendered video before final compositing."
+  },
+  "poi_types": {
+    "point_of_interest": "Centre d’intérêt",
+    "kilometer_marker": "Repère kilométrique",
+    "transition": "Transition de discipline",
+    "checkpoint": "Point de contrôle"
+  },
+  "pois": [
+    {
+      "id": "poi:refuge-demo",
+      "source_id": "refuge-demo",
+      "kind": "point_of_interest",
+      "name": "Refuge — exemple fictif",
+      "position": {
+        "lat": 45.94,
+        "lng": 6.87,
+        "altitude": 1003
+      },
+      "height_above_ground_m": 3,
+      "source_ground_altitude_m": null,
+      "start_sec": 0,
+      "end_sec": 1,
+      "service_type": "none",
+      "station_role": null,
+      "style": {
+        "color": "#FBFF00",
+        "panel_heading_deg": 20
+      },
+      "ground_altitude_m": 1000,
+      "ground_altitude_source": "synthetic_example",
+      "position_enu_m": [
+        -1.4577228313328305e-11,
+        1.4666223790982258e-10,
+        3.0000000000086877
+      ]
+    },
+    {
+      "id": "kilometer:primary-1000",
+      "source_id": "primary-1000",
+      "kind": "kilometer_marker",
+      "name": "1 KM",
+      "position": {
+        "lat": 45.9405,
+        "lng": 6.8705,
+        "altitude": 1085
+      },
+      "height_above_ground_m": 85,
+      "source_ground_altitude_m": null,
+      "start_sec": 0,
+      "end_sec": 1,
+      "arrival_sec": 0.02,
+      "distance_m": 980,
+      "displayed_distance_m": 1000,
+      "distance_unit": "km",
+      "distance_value": 1,
+      "track_id": "primary",
+      "style": {
+        "color": "#FBFF00"
+      },
+      "ground_altitude_m": 1000,
+      "ground_altitude_source": "synthetic_example",
+      "position_enu_m": [
+        38.779728654981,
+        55.58466560423601,
+        84.99963979714144
+      ]
+    }
+  ],
+  "occlusion": {
+    "depth_map_included": false,
+    "terrain_mesh_included": false
+  },
+  "attribution": "Keep Google and imagery-provider attribution visible in the final composition.",
+  "example": true,
+  "frames": [
+    {
+      "frame_index": 0,
+      "time_sec": 0,
+      "native": {
+        "position": {
+          "lat": 45.94,
+          "lng": 6.87,
+          "altitude": 2000
+        },
+        "target": {
+          "lat": 45.94,
+          "lng": 6.87,
+          "altitude": 1000
+        },
+        "heading_deg": 0,
+        "tilt_deg": 0,
+        "roll_deg": 0,
+        "range_m": 1000,
+        "vertical_fov_deg": 35,
+        "position_source": "synthetic_example",
+        "target_source": "synthetic_example",
+        "vertical_fov_source": "synthetic_example"
+      },
+      "position_enu_m": [
+        2.4499513529008254e-11,
+        2.6926727514364757e-10,
+        1000.0000000002644
+      ],
+      "camera_to_world_enu": [
+        1,
+        -3.466020003500138e-19,
+        -2.4500562161024417e-14,
+        0,
+        -1.3877787807814457e-17,
+        0.9999999999999999,
+        -2.691735723203692e-13,
+        0,
+        2.4494295480792516e-14,
+        2.691735723203692e-13,
+        1,
+        0,
+        2.4499513529008254e-11,
+        2.6926727514364757e-10,
+        1000.0000000002644,
+        1
+      ],
+      "view_matrix_enu": [
+        1,
+        -1.3877787807814457e-17,
+        2.4494295480792516e-14,
+        0,
+        -3.466020003500138e-19,
+        0.9999999999999999,
+        2.691735723203692e-13,
+        0,
+        -2.4500562161024417e-14,
+        -2.691735723203692e-13,
+        1,
+        0,
+        1.0486320226409133e-15,
+        -9.370282320712228e-14,
+        -1000.0000000002644,
+        1
+      ],
+      "projection_matrix": [
+        1.784022076329307,
+        0,
+        0,
+        0,
+        0,
+        3.1715948023632126,
+        0,
+        0,
+        0,
+        0,
+        -1.000000002,
+        -1,
+        0,
+        0,
+        -0.2000000002,
+        0
+      ],
+      "near_m": 0.1,
+      "far_m": 100000000,
+      "source_frame_index": 0,
+      "source_time_sec": 0
+    }
+  ],
+  "complete": true,
+  "source_frames_extra": [],
+  "media": {
+    "type": "image_sequence",
+    "requested_type": "image_sequence",
+    "status": "complete",
+    "file": null,
+    "path_base": ".",
+    "images": {
+      "pattern": "frame-%08d.png",
+      "extension": "png",
+      "first_index": 0,
+      "count": 1,
+      "available": true,
+      "existing_count": 1
+    }
+  },
+  "usage_guide": {
+    "language": "fr",
+    "summary": "Ce fichier accompagne le rendu GPS 3D Studio et permet d’ajouter des POI ancrés dans le paysage en postproduction.",
+    "steps": [
+      "Vérifier complete=true et media.type. Si media.status vaut awaiting_video ou si media.type est null, attendre la finalisation du rendu.",
+      "Si media.type vaut video, charger media.file. Si le type vaut image_sequence, charger media.images.pattern avec first_index et count, en vérifiant images.available=true. Les chemins partent du dossier de ce JSON.",
+      "Utiliser video.width, video.height et video.frame_rate. Chaque entrée de frames donne la caméra de l’image frame_index, à time_sec secondes ; les indices commencent à zéro.",
+      "Les caméras incluent déjà le lissage et le roulis. Utiliser frames directement : la correspondance avec la vidéo ou les images est déjà appliquée. Les champs source_* et source_frames_extra servent au suivi des captures d’origine.",
+      "Lire pois : kind=point_of_interest désigne un centre d’intérêt et kind=kilometer_marker un repère de distance. Utiliser son nom, sa position, sa hauteur, son style et sa fenêtre start_sec/end_sec. Les repères de distance précisent distance_value et distance_unit.",
+      "Pour la projection 3D, utiliser position_enu_m et projection_matrix × view_matrix_enu × [x,y,z,1], puis diviser par la coordonnée w. Les matrices sont column-major ; les axes du monde sont X=est, Y=nord, Z=haut, en mètres. La caméra regarde vers -Z. Convertir ensuite les coordonnées normalisées en pixels de la vidéo."
+    ],
+    "notes": [
+      "capture_sync précise le contrôle de pose autour de la capture, l’attente éventuelle du terrain et le nombre de captures. Le terrain est attendu périodiquement selon la qualité, pas à chaque image. Ce contrôle de pose ne certifie pas le calage des pixels.",
+      "Les champs native.position_source, target_source et vertical_fov_source précisent les valeurs natives, reconstruites ou par défaut. Les matrices sont reconstruites : vérifier le calage sur des repères visibles avant le montage définitif.",
+      "Aucune profondeur ni géométrie du terrain n’est incluse. Masquer un POI derrière un relief nécessite une profondeur, un terrain 3D ou un masque supplémentaire."
+    ]
+  }
+}

@@ -1,12 +1,15 @@
+import {musicGainLabel} from './gps-3d-audio-tracks.js?v=4'
+
 const TICK_STEPS = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600]
 const LANES = [
   { key: 'trace', label: 'TRACE' },
   { key: 'intro', label: 'INTRO' },
   { key: 'poi', label: 'POI' },
-  { key: 'km', label: 'KM' },
+  { key: 'km', label: 'BORNES' },
   { key: 'camera', label: 'CAMÉRA' },
   { key: 'subtitle', label: 'SOUS-TITRES' },
   { key: 'audio', label: 'AUDIO' },
+  { key: 'music', label: 'MUSIQUE' },
 ]
 const STORAGE_KEY = 'gps-studio-timeline-v1'
 const MIN_ZOOM = 1
@@ -143,9 +146,9 @@ export function createStudioTimeline(options) {
     return node
   }
 
-  function placeholder(text, forAudio = false) {
+  function placeholder(text, forAudio = false, fileInput = 'audio-file') {
     if (forAudio) {
-      const label = element('label', 'tl-placeholder tl-placeholder-action', { for: 'audio-file' })
+      const label = element('label', 'tl-placeholder tl-placeholder-action', { for: fileInput })
       label.textContent = text
       return label
     }
@@ -172,7 +175,7 @@ export function createStudioTimeline(options) {
       return node
     }), 'Aucun POI · Maj + clic sur la carte')
 
-    fill('km', model.km.map(marker => markerItem('km', marker, 'tl-km', { tip: `${marker.label} · ${format(marker.time)}`, label: marker.label.replace(/\s*km$/i, '') })), 'Kilométrage désactivé')
+    fill('km', model.km.map(marker => markerItem('km', marker, 'tl-km', { tip: `${marker.label} · ${format(marker.time)}`, label: marker.label.replace(/\s*(km|mi)$/i, '') })), 'Bornes de distance désactivées')
     fill('camera', model.cameras.map(frame => markerItem('camera', frame, 'tl-camera', { tip: `Point caméra · ${format(frame.time)} · ${frame.label}`, draggable: true })), 'Aucun point caméra · « + Point caméra » dans la carte Caméra')
     fill('subtitle', model.subtitles.map(cue => intervalItem('subtitle', cue, 'tl-subtitle', cue.text, { tip: `${format(cue.start)} → ${format(cue.end)} · ${cue.text}` })), 'Aucune transcription')
 
@@ -190,6 +193,12 @@ export function createStudioTimeline(options) {
       audioBody.replaceChildren(wave)
       drawWaveform()
     } else audioBody.replaceChildren(placeholder('+ Ajouter une voix off', true))
+    const musicBody = laneElements.get('music').body
+    if (model.music?.filename) {
+      const start = clamp(model.music.startAtSec || 0, 0, duration())
+      const end = duration()
+      musicBody.replaceChildren(intervalItem('music', {id: 'music', start, end}, 'tl-audio', `♫ ${model.music.filename}`, {tip: `Musique · ${model.music.filename} · ${musicGainLabel(model.music)}`}))
+    } else musicBody.replaceChildren(placeholder('+ Ajouter une musique', true, 'music-file'))
   }
 
   function drawWaveform() {
@@ -301,6 +310,7 @@ export function createStudioTimeline(options) {
     if (kind === 'km') return model.km.find(item => item.id === id)?.time
     if (kind === 'subtitle') return model.subtitles.find(item => item.id === id)?.start
     if (kind === 'intro') return model.intro?.start
+    if (kind === 'music') return model.music?.startAtSec || 0
     return null
   }
 

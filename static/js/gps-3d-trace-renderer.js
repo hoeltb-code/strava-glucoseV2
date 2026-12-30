@@ -1,6 +1,7 @@
 import {positionAtDistance, routeUpperBound, routeLowerBound, clamp} from './gps-3d-core.js?v=23';
-import {createProgressiveLine} from './gps-3d-progressive-line.js?v=1';
-import {traceTracks, traceColor, resolvedTraceStyle, traceLayers, rgba, traceHeadColor, cometLength, neonIntensity, traceHeadMetrics} from './gps-3d-trace-appearance.js?v=5';
+import {createProgressiveLine} from './gps-3d-progressive-line.js?v=4';
+import {traceAltitudeOptions, traceMapPosition} from './gps-3d-altitude.js?v=2';
+import {traceTracks, traceColor, resolvedTraceStyle, traceLayers, rgba, traceHeadColor, cometLength, neonIntensity, traceHeadMetrics} from './gps-3d-trace-appearance.js?v=6';
 
 export function traceSection(points, startM, endM) {
   if (points.length < 2 || endM <= startM) return [];
@@ -11,17 +12,17 @@ export function traceSection(points, startM, endM) {
 }
 export function traceRenderStates(project, state) {
   return traceTracks(project).map(track => {
-    const common = {track, style: resolvedTraceStyle(project, track.id), color: traceColor(track), width: project.route.style.strokeWidth, opacity: 1, altitude: undefined};
+    const common = {track, style: resolvedTraceStyle(project, track.id), color: traceColor(track), width: project.route.style.strokeWidth, opacity: 1, ...traceAltitudeOptions(project, track.coordinates)};
     if (state.raceState) {
       const entry = state.raceState.runners.find(entry => entry.runner.id === track.id);
-      return {...common, distance: Number(entry?.sample?.routeDistanceM) || 0, visible: !!entry?.sample && (state.raceState.started || project.route.fullTraceVisible === true), full: project.route.fullTraceVisible === true, altitude: 2 + track.index * .4};
+      return {...common, distance: Number(entry?.sample?.routeDistanceM) || 0, visible: !!entry?.sample && (state.raceState.started || project.route.fullTraceVisible === true), full: project.route.fullTraceVisible === true};
     }
     if (project.route.mode === 'triathlon' || project.route.mode === 'trail-train') {
       const segment = state.visibleSegments?.[track.index];
       // Preserve the current reduction in width on completed disciplines.
       const completed = segment && state.distance > segment.endDistanceM + .1;
       return {...common, width: (common.width + track.index) / (completed ? 2 : 1), distance: segment?.localDistanceM || 0, visible: (segment?.points?.length || 0) >= 2,
-        full: project.route.mode === 'trail-train' && state.routeDisplayDistance === null, altitude: [0, 1.5, 7][track.index] ?? 0};
+        full: project.route.mode === 'trail-train' && state.routeDisplayDistance === null};
     }
     if (track.comparison) return {...common, width: track.model.strokeWidth, opacity: track.model.opacityPercent / 100, distance: state.comparisonDistance, visible: state.comparisonVisible?.length >= 2, full: state.comparisonDisplayDistance === null};
     return {...common, distance: state.distance, visible: state.visible?.length >= 2, full: state.routeDisplayDistance === null};
@@ -49,7 +50,8 @@ export function renderTraceStyles(adapter, project, state, {playing = false, act
     entry.layers.forEach(layer => layer.controller.dispose()); entry.trail.forEach(node => node.remove()); adapter.traceStyleNodes.delete(id);
   }
   for (const frame of frames) {
-    const {track, style, color, opacity, visible, full, distance, altitude} = frame;
+    const {track, style, color, opacity, visible, full, distance, altitudeMode, altitude, altitudeOffsetM} = frame;
+    const renderPoints = adapter.traceRenderPoints?.(project, track.coordinates) || track.coordinates;
     let {width} = frame;
     const legacy = legacyParts(adapter, track, project.route.mode);
     if (['triathlon', 'trail-train'].includes(project.route.mode)) width = legacy.lines[0]?.strokeWidth ?? width;
@@ -74,26 +76,27 @@ export function renderTraceStyles(adapter, project, state, {playing = false, act
     }
     const layers = traceLayers(style, color, width, opacity, neonIntensity(project));
     if (!entry) {
-      const create = zIndex => new adapter.lib.Polyline3DElement({altitudeMode: 'RELATIVE_TO_GROUND', drawsOccludedSegments: false, geodesic: true, zIndex});
+      const create = zIndex => new adapter.lib.Polyline3DElement({altitudeMode, drawsOccludedSegments: false, geodesic: true, zIndex});
       entry = {style, layers: layers.map((_, index) => {const line = create(4 + index); return {line, controller: createProgressiveLine(adapter, line)};}), trail: style === 'comet' ? Array.from({length: 8}, (_, index) => create(5 + index)) : []};
       adapter.traceStyleNodes.set(track.id, entry);
     }
-    const now = performance.now(), refresh = !playing || !entry.updatedAt || now - entry.updatedAt >= 50;
+    const now = performance.now(), refresh = !playing || !entry.updatedAt || now - entry.updatedAt >= 50 || entry.altitudeMode !== altitudeMode || entry.altitudeOffsetM !== altitudeOffsetM || entry.renderPoints !== renderPoints;
     if (!refresh && entry.visible === visible) continue;
-    entry.updatedAt = now; entry.visible = visible;
-    entry.layers.forEach((layer, index) => layer.controller.update(track.coordinates, distance, {
-      visible, full, altitude, optimize: project.route.longTraceOptimization !== false, style: {...layers[index], zIndex: 4 + index},
+    entry.updatedAt = now; entry.visible = visible; entry.altitudeMode = altitudeMode; entry.altitudeOffsetM = altitudeOffsetM; entry.renderPoints = renderPoints;
+    entry.layers.forEach((layer, index) => layer.controller.update(renderPoints, distance, {
+      visible, full, altitudeMode, altitude, altitudeOffsetM, optimize: project.route.longTraceOptimization !== false, style: {...layers[index], zIndex: 4 + index},
     }));
     if (style === 'comet') {
       const length = Math.min(cometLength(project), track.coordinates.at(-1)?.distanceM || 0);
-      const key = [distance, visible, color, width, opacity, length, altitude].join('|');
-      const changed = entry.trailKey !== key || entry.source !== track.coordinates;
-      entry.trailKey = key; entry.source = track.coordinates;
+      const key = [distance, visible, color, width, opacity, length, altitudeMode, altitudeOffsetM].join('|');
+      const changed = entry.trailKey !== key || entry.source !== renderPoints;
+      entry.trailKey = key; entry.source = renderPoints;
       for (const [index, node] of entry.trail.entries()) {
+        node.altitudeMode = altitudeMode;
         const start = Math.max(0, distance - length + length * index / 8), end = Math.max(0, distance - length + length * (index + 1) / 8);
         const show = visible && end > start;
         if (changed && show) {
-          node.path = traceSection(track.coordinates, start, end).map(point => altitude === undefined ? {lat: point.lat, lng: point.lng} : {lat: point.lat, lng: point.lng, altitude});
+          node.path = traceSection(renderPoints, start, end).map(point => traceMapPosition(point, altitudeMode, altitude, altitudeOffsetM));
           node.strokeColor = rgba(color, (.25 + .75 * (index + 1) / 8) * opacity);
           node.strokeWidth = width * (.8 + 1.2 * (index + 1) / 8);
         }

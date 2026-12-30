@@ -4,8 +4,10 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {clamp, positionAtDistance, routeSliceAtDistance, routeLowerBound, routeUpperBound, smoothCameraPose, rollForTurn} from '../static/js/gps-3d-core.js';
 import {createRoutePathCache} from '../static/js/gps-3d-render-cache.js';
+import {traceAltitudeOptions, traceMapPosition} from '../static/js/gps-3d-altitude.js';
 import {beginProgressiveFrame, renderProgressiveLine, endProgressiveFrame} from '../static/js/gps-3d-progressive-line.js';
 import {CAMERA_FOLLOW_LEAD_SEC} from '../static/js/gps-3d-camera-motion.js';
+import {hidePostproductionPois} from '../static/js/gps-3d-postproduction.js';
 
 const route = Array.from({length: 2001}, (_, i) => ({lat: 45 + Math.sin(i / 80) / 100, lng: 6 + i / 100000, altitude: i % 17 ? i % 400 : undefined, distanceM: Math.floor(i / 2) * 5}));
 const legacySlice = (points, distance) => {
@@ -37,6 +39,12 @@ test('new camera points retain the visible heading without adding the global off
   assert.equal(context.project.cameraKeyframes[0].heading, 350);
   context.project = JSON.parse(JSON.stringify(context.project));
   assert.equal(context.cameraHeadingOffset(), 30);
+  for (const tilt of [95, 120, 180]) {
+    context.currentCameraState.tilt = tilt;
+    context.addCameraKeyframe();
+    context.project = JSON.parse(JSON.stringify(context.project));
+    assert.equal(context.project.cameraKeyframes[0].tilt, tilt);
+  }
 });
 
 test('camera motion sliders restore saved values and keep bounds ordered', () => {
@@ -206,26 +214,27 @@ test('the real map adapter keeps separate paths in single, comparison, city, tri
   const start = source.lastIndexOf('Google3DAdapter.prototype.render=function(state){');
   const end = source.indexOf('\nfunction bindDuration()', start);
   const node = () => ({style: {}, isConnected: true});
-  for (const mode of ['single', 'comparison', 'city', 'triathlon', 'trail-train']) {
+  for (const {mode,postproduction} of ['single', 'physio', 'comparison', 'city', 'triathlon', 'trail-train'].flatMap(mode=>[false,true].map(postproduction=>({mode,postproduction})))) {
     const secondary = route.map(point => ({...point, lng: point.lng + .01}));
+    let poiSyncs=0,checkpointSyncs=0,movingRunnerRenders=0;
     const context = vm.createContext({
-      Google3DAdapter: function () {}, beginProgressiveFrame, renderProgressiveLine, endProgressiveFrame, clamp, Map, Number, Math, performance,
-      raceMode: {renderMap() {}}, raceCheckpoints: {renderMap() {}}, playing: false,
-      project: {route: {style: {strokeWidth: 7, strokeColor: '#ffcc00'}}},
+      Google3DAdapter: function () {}, beginProgressiveFrame, renderProgressiveLine, endProgressiveFrame, traceAltitudeOptions, traceMapPosition, clamp, Map, Number, Math, performance,
+      raceMode: {renderMap() {movingRunnerRenders++;}}, raceCheckpoints: {renderMap() {checkpointSyncs++;}}, playing: false, hidePostproductionPois,
+      project: {route: {altitudeOffsetM: 0, style: {strokeWidth: 7, strokeColor: '#ffcc00'}}},
       isTriathlon: () => mode === 'triathlon' || mode === 'trail-train', isTrailTrain: () => mode === 'trail-train', isComparison: () => mode === 'comparison',
       comparisonSettings: () => ({coordinates: secondary, style: {strokeWidth: 5, strokeColor: '#ff00aa', opacityPercent: 75}}),
       colorWithOpacity: color => color, routePoints: () => route,
       triathlonTiming: () => ({transitions: []}), activeTraceSegment: () => null,
-      activeTriathlonTransition: () => null, triathlonAltitudeOffset: index => 2 + index * 2,
+      activeTriathlonTransition: () => null,
       frameCaptureJob: null, videoRecorder: null,
     });
     vm.runInContext(source.slice(start, end) + ';adapter=new Google3DAdapter();', context);
     const adapter = context.adapter;
-    Object.assign(adapter, {map: {}, route: node(), routeGloss: node(), routeGlint: node(), comparisonRoute: node(),
+    Object.assign(adapter, {map: {}, postproduction, route: node(), routeGloss: node(), routeGlint: node(), comparisonRoute: node(),
       triathlonRoutes: Array.from({length: 3}, () => ({route: node(), gloss: node()})),
       poiNodes: new Map(), kilometerNodes: new Map(), transitionNodes: new Map(),
       setOverlayAttached(element, attached) { if (!element) return false; const changed = element.isConnected !== attached; element.isConnected = attached; return changed; },
-      syncTriathlonRoutes() {}, syncPois() {}, syncKilometerMarkers() {}, syncTransitionMarkers() {},
+      syncTriathlonRoutes() {}, syncPois() {poiSyncs++;}, syncKilometerMarkers() {poiSyncs++;}, syncTransitionMarkers() {poiSyncs++;},
     });
     for (const distance of [10, 600.2, 5000, 100, null, 100]) {
       const full = distance === null, current = full ? route.at(-1).distanceM : distance;
@@ -239,7 +248,9 @@ test('the real map adapter keeps separate paths in single, comparison, city, tri
       if (mode === 'triathlon' || mode === 'trail-train') {
         for (const [index, entry] of adapter.triathlonRoutes.entries()) {
           const coordinates=state.visibleSegments[index].coordinates,expected=full&&mode==='trail-train'?coordinates:legacySlice(coordinates,current);
-          assert.deepEqual(entry.route.path, expected.map(point => mapPoint(point, 2 + index * 2)));
+          assert.deepEqual(entry.route.path, expected.map(point => mapPoint(point)));
+          assert.equal(entry.route.altitudeMode, 'CLAMP_TO_GROUND');
+          assert.equal(entry.route.drawsOccludedSegments, false);
           assert.equal(entry.gloss.path, undefined);
           assert.equal(entry.gloss.isConnected, false);
           assert.equal(entry.route.outerWidth, 0);
@@ -249,9 +260,16 @@ test('the real map adapter keeps separate paths in single, comparison, city, tri
         assert.equal(adapter.routeGloss.path, undefined);
         assert.equal(adapter.routeGloss.isConnected, false);
         assert.equal(adapter.route.outerWidth, 0);
-        if (mode === 'comparison') assert.deepEqual(adapter.comparisonRoute.path, state.comparisonVisible.map(point => mapPoint(point)));
+        assert.equal(adapter.route.drawsOccludedSegments, false);
+        if (mode === 'comparison') {
+          assert.deepEqual(adapter.comparisonRoute.path, state.comparisonVisible.map(point => mapPoint(point)));
+          assert.equal(adapter.comparisonRoute.drawsOccludedSegments, false);
+        }
       }
     }
+    assert.equal(poiSyncs,postproduction?0:18,'Clean rendering must skip all static POI creation');
+    assert.equal(checkpointSyncs,postproduction?0:6,'Clean rendering must skip checkpoint creation');
+    assert.equal(movingRunnerRenders,6,'Moving runners must still render');
   }
 });
 
@@ -273,14 +291,21 @@ test('the Google map keeps camera position, heading and tilt smooth during playb
   const head = {lat:45.123, lng:6.456, altitude:1234};
   const previous = {target: {lat:45, lng:6, altitude:1000}, heading:10, tilt:50, range:1000};
   const state = {head, distance:0, time:20, pois:[], camera: {mode:'follow', target:head, heading:90, tilt:70, range:2000}};
-  for (const capture of [null, {renderingFrameIndex:10}]) {
+  for (const tilt of [70, 120, 180]) for (const capture of [null, {renderingFrameIndex:10}]) {
+    state.camera.tilt = tilt;
     adapter.cameraPose = structuredClone(previous); adapter.lastCameraMode='follow'; adapter.lastCameraFrame=performance.now()-16;
     context.frameCaptureJob = capture;
     adapter.render(state);
     assert.ok(adapter.map.center.lat > previous.target.lat && adapter.map.center.lat < head.lat, 'Position moves smoothly toward the route');
     assert.ok(adapter.map.center.lng > previous.target.lng && adapter.map.center.lng < head.lng);
     assert.ok(adapter.map.heading > 10 && adapter.map.heading < 90, 'Heading remains smoothly animated');
-    assert.ok(adapter.map.tilt > 50 && adapter.map.tilt < 70, 'Inclination remains smoothly animated');
+    assert.ok(adapter.map.tilt > 50 && adapter.map.tilt < tilt, 'Inclination remains smoothly animated');
+  }
+  for (const tilt of [95, 120, 180]) {
+    context.frameCaptureJob = {renderingFrameIndex: 0};
+    state.camera.tilt = tilt;
+    adapter.render(state);
+    assert.equal(adapter.map.tilt, tilt, 'The first exported frame retains the exact high inclination');
   }
   adapter.cameraPose = structuredClone(previous); adapter.lastCameraMode='follow';
   context.frameCaptureJob = null;

@@ -9,6 +9,7 @@ import {createStudioLayout} from '../static/js/gps-3d-studio-layout.js';
 import {createTracePanel} from '../static/js/gps-3d-trace-panel.js';
 import {beginProgressiveFrame, renderProgressiveLine, endProgressiveFrame} from '../static/js/gps-3d-progressive-line.js';
 import {clamp} from '../static/js/gps-3d-core.js';
+import {traceAltitudeOptions, traceMapPosition} from '../static/js/gps-3d-altitude.js';
 
 const coordinates = [
   {lat:45,lng:6,distanceM:0}, {lat:45.01,lng:6,distanceM:100},
@@ -16,7 +17,7 @@ const coordinates = [
   {lat:45,lng:6,distanceM:400}, {lat:45.01,lng:6,distanceM:500},
 ];
 function project(mode = 'single') {
-  return {route:{mode,coordinates,style:{strokeColor:'#123456',strokeWidth:7},comparison:{coordinates,style:{strokeColor:'#abcdef',strokeWidth:5,opacityPercent:60},stats:{primaryName:'Aller',secondaryName:'Retour'}},
+  return {route:{mode,coordinates,altitudeOffsetM:0,style:{strokeColor:'#123456',strokeWidth:7},comparison:{coordinates,style:{strokeColor:'#abcdef',strokeWidth:5,opacityPercent:60},stats:{primaryName:'Aller',secondaryName:'Retour'}},
     segments:['swim','bike','run'].map((sport,index)=>({sport,label:sport,color:['#20BCEB','#F9D423','#FF4D8D'][index],coordinates})),
     trainSegments:['outbound','trail','return'].map(sport=>({sport,label:sport,color:'#3985C6',coordinates,enabled:sport!=='outbound'}))},
     race:{runners:Array.from({length:5},(_,index)=>({id:`runner-${index}`,name:`Personne ${index}`,coordinates,color:'#28D7FF'}))}};
@@ -97,6 +98,19 @@ class Overlay {
 function adapter(){return {lib:{Polyline3DElement:Overlay},route:new Overlay(),routeGloss:new Overlay(),routeGlint:new Overlay(),head:new Overlay(),comparisonRoute:new Overlay(),
   triathlonRoutes:Array.from({length:3},()=>({route:new Overlay(),gloss:new Overlay()})),
   setOverlayAttached(node,attached){if(!node)return false;const changed=!!node.isConnected!==!!attached;node.isConnected=!!attached;return changed;}};}
+test('style layers and comet tails stay behind terrain in every route mode',()=>{
+  for(const mode of ['single','physio','comparison','triathlon','trail-train','runners','city']) {
+    for(const style of ['minimal','neon','comet']) {
+      const p=project(mode),a=adapter(),state=scene(350);
+      p.cityTour={traceEnabled:true};traceAppearance(p).globalStyle=style;
+      if(mode==='runners')state.raceState={started:true,runners:p.race.runners.map(runner=>({runner,sample:{routeDistanceM:250}}))};
+      renderTraceStyles(a,p,state);
+      const visible=[...a.traceStyleNodes.values()].flatMap(entry=>[...entry.layers.map(layer=>layer.line),...entry.trail]).filter(node=>node.isConnected);
+      assert.ok(visible.length>0,`${mode}/${style} has visible trace overlays`);
+      for(const node of visible)assert.equal(node.drawsOccludedSegments,false,`${mode}/${style} must respect terrain occlusion`);
+    }
+  }
+});
 test('Classic creates no new overlays and leaves the existing rendering untouched',()=>{
   const p=project(),a=adapter();a.route.path=[{lat:1,lng:2}];const before=a.route.path;
   renderTraceStyles(a,p,scene());assert.equal(a.traceStyleNodes.size,0);assert.equal(a.route.path,before);
@@ -126,12 +140,12 @@ test('each runner style uses its own physio distance and resources are freed aft
   assert.equal(a.traceStyleNodes.size,4);assert.ok(removed.trail.every(n=>!n.isConnected));
   p.route.mode='single';delete state.raceState;renderTraceStyles(a,p,state);assert.deepEqual([...a.traceStyleNodes.keys()],['primary']);
 });
-test('triathlon and train styles keep geographically separate paths and terrain offsets',()=>{
+test('triathlon and train styles keep geographically separate paths clamped to terrain',()=>{
   for(const mode of ['triathlon','trail-train']) {
     const p=project(mode);traceAppearance(p).globalStyle='neon';const a=adapter();renderTraceStyles(a,p,scene());
     for(const [id,entry] of a.traceStyleNodes) {
-      const track=traceTracks(p).find(track=>track.id===id);
-      assert.ok(entry.layers[0].line.path.every(point=>point.altitude===[0,1.5,7][track.index]));
+      assert.equal(entry.layers[0].line.altitudeMode,'CLAMP_TO_GROUND');
+      assert.ok(entry.layers[0].line.path.every(point=>point.altitude===undefined));
     }
   }
 });
@@ -146,7 +160,7 @@ test('the actual adapter calls the appearance renderer while preserving Classic 
   const source=readFileSync(new URL('../static/js/gps-3d-studio.js',import.meta.url),'utf8');
   const start=source.lastIndexOf('Google3DAdapter.prototype.render=function(state){'),end=source.indexOf('\nfunction bindDuration()',start);
   const p=project('comparison');traceAppearance(p).globalStyle='neon';
-  const ctx=vm.createContext({Google3DAdapter:function(){},beginProgressiveFrame,renderProgressiveLine,endProgressiveFrame,clamp,performance,project:p,playing:false,
+  const ctx=vm.createContext({Google3DAdapter:function(){},beginProgressiveFrame,renderProgressiveLine,endProgressiveFrame,traceAltitudeOptions,traceMapPosition,clamp,performance,project:p,playing:false,
     raceMode:{renderMap(){}},raceCheckpoints:{renderMap(){}},isTriathlon:()=>false,isComparison:()=>true,routePoints:()=>coordinates,
     comparisonSettings:()=>p.route.comparison,colorWithOpacity:color=>color,activeTraceSegment:()=>null,activeTriathlonTransition:()=>null,
     frameCaptureJob:null,videoRecorder:null,routeSegmentBetween:traceSection});
@@ -300,7 +314,7 @@ test('the actual map adapter changes the ring without changing the trace width',
   const source=readFileSync(new URL('../static/js/gps-3d-studio.js',import.meta.url),'utf8');
   const start=source.lastIndexOf('Google3DAdapter.prototype.render=function(state){'),end=source.indexOf('\nfunction bindDuration()',start);
   const p=project();traceAppearance(p).headSizePx=35;
-  const ctx=vm.createContext({Google3DAdapter:function(){},beginProgressiveFrame,renderProgressiveLine,endProgressiveFrame,clamp,performance,project:p,playing:false,
+  const ctx=vm.createContext({Google3DAdapter:function(){},beginProgressiveFrame,renderProgressiveLine,endProgressiveFrame,traceAltitudeOptions,traceMapPosition,clamp,performance,project:p,playing:false,
     raceMode:{renderMap(){}},raceCheckpoints:{renderMap(){}},isTriathlon:()=>false,isComparison:()=>false,routePoints:()=>coordinates,
     comparisonSettings:()=>p.route.comparison,colorWithOpacity:color=>color,activeTraceSegment:()=>({index:0,color:'#123456'}),activeTriathlonTransition:()=>null,
     traceHeadMetrics,traceHeadColor,frameCaptureJob:null,videoRecorder:null,routeSegmentBetween:traceSection});

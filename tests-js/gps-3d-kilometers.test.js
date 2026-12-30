@@ -3,9 +3,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
-import {normalizePoiServiceType} from '../static/js/gps-3d-poi.js';
+import {normalizePoiServiceType,normalizePoiElevation} from '../static/js/gps-3d-poi.js';
 import {clamp,positionAtDistance,timeAtStagedDistance} from '../static/js/gps-3d-core.js';
 import {normalizeTrailTrain,trailTrainSchedule,trailTrainStations} from '../static/js/gps-3d-trail-train.js';
+import {MILE_IN_METERS,markerUnitKilometers,formatMarkerDistance,setMarkerDistanceUnit} from '../static/js/gps-3d-distance-units.js';
 
 // Exercise the actual adapter with Google/DOM doubles, without loading a map.
 const source=readFileSync(new URL('../static/js/gps-3d-studio.js',import.meta.url),'utf8');
@@ -50,7 +51,7 @@ class NodeDouble {
 function fixture(mode='single',settings={enabled:true}){
   const points=[{lat:45,lng:6},{lat:45.1,lng:6.1}];
   const context=vm.createContext({
-    clamp,Number,Map,project:{route:{mode,coordinates:points,totalDistanceM:3000,style:{strokeColor:'#f9d423'},kilometerMarkers:settings}},
+    clamp,Number,Map,markerUnitKilometers,project:{route:{mode,coordinates:points,totalDistanceM:3000,style:{strokeColor:'#f9d423'},kilometerMarkers:settings}},
     KILOMETER_MARKER_ELEVATION_M:85,root:{},currentTime:10,
     document:{createElement:()=>new NodeDouble(),createElementNS:()=>new NodeDouble()},
     getComputedStyle:()=>({getPropertyValue:()=>1}),
@@ -120,6 +121,90 @@ test('invalid saved heights fall back to 85 m and numeric heights stay bounded',
   }
 });
 
+test('mile markers use real mile spacing and official-distance calibration, including comparison traces',()=>{
+  const total=42617,points=[{lat:40.7,lng:-74,distanceM:0},{lat:40.9,lng:-73.9,distanceM:total}];
+  const secondary=[{lat:40.7,lng:-74.01,distanceM:0},{lat:40.9,lng:-73.91,distanceM:40000}];
+  const ctx=vm.createContext({project:{route:{totalDistanceM:total,coordinates:points,style:{strokeColor:'#FBFF00'},
+    kilometerMarkers:{enabled:true,unit:'mi',intervalKm:MILE_IN_METERS/1000,referenceDistanceKm:42.195}}},
+    clamp,markerUnitKilometers,formatMarkerDistance,positionAtDistance,KILOMETER_MARKER_ELEVATION_M:85,
+    isCityTour:()=>false,isTriathlon:()=>false,isComparison:()=>true,routePoints:()=>points,
+    comparisonSettings:()=>({coordinates:secondary,totalDistanceM:40000,style:{strokeColor:'#20BCEB'}}),
+    timeAtRouteDistance:distance=>distance/total*120});
+  vm.runInContext(functionLine('kilometerSettings')+'\n'+functionLine('kilometerMarkerPositions'),ctx);
+  const markers=ctx.kilometerMarkerPositions(),primary=markers.filter(marker=>marker.id.startsWith('primary-')),comparison=markers.filter(marker=>marker.id.startsWith('secondary-'));
+  assert.equal(primary.length,26);
+  assert.equal(primary[0].label,'1 mi');assert.equal(primary.at(-1).label,'26 mi');
+  assert.equal(primary[0].displayedDistanceM,MILE_IN_METERS);
+  const expected=MILE_IN_METERS/42195*total;
+  assert.ok(Math.abs(primary[0].distanceM-expected)<1e-8);
+  assert.ok(Math.abs(primary[0].arrivalAtSec-expected/total*120)<1e-8);
+  assert.ok(Math.abs(primary[0].startAtSec-(primary[0].arrivalAtSec-1))<1e-8);
+  assert.equal(comparison.length,24);assert.equal(comparison[0].label,'1 mi');
+  assert.ok(Math.abs(comparison[0].distanceM-MILE_IN_METERS)<1e-8);
+  assert.ok(Math.abs(comparison[0].arrivalAtSec-MILE_IN_METERS/40000*120)<1e-8);
+  assert.equal(ctx.project.route.kilometerMarkers.referenceDistanceKm,42.195);
+});
+
+test('unit selection preserves interval numbers for every sport and trail, with saved projects defaulting to km',()=>{
+  const ctx=fixture('single',{enabled:true,intervalKm:5,referenceDistanceKm:42.195});
+  ctx.project.route.segments=[{kilometerIntervalKm:.5},{kilometerIntervalKm:10},{kilometerIntervalKm:1}];
+  ctx.project.route.trainSegments=[{},{kilometerIntervalKm:2},{}];
+  assert.equal(ctx.kilometerSettings().unit,'km');
+  const points=JSON.stringify(ctx.project.route.coordinates);
+  setMarkerDistanceUnit(ctx.project,'mi');
+  assert.equal(ctx.kilometerSettings().unit,'mi');
+  assert.equal(ctx.kilometerSettings().intervalKm,5*markerUnitKilometers('mi'));
+  assert.equal(ctx.project.route.segments[1].kilometerIntervalKm,10*markerUnitKilometers('mi'));
+  assert.equal(ctx.project.route.trainSegments[1].kilometerIntervalKm,2*markerUnitKilometers('mi'));
+  ctx.project=JSON.parse(JSON.stringify(ctx.project));
+  assert.equal(ctx.kilometerSettings().unit,'mi');
+  setMarkerDistanceUnit(ctx.project,'km');
+  assert.ok(Math.abs(ctx.kilometerSettings().intervalKm-5)<1e-10);
+  assert.ok(Math.abs(ctx.project.route.segments[1].kilometerIntervalKm-10)<1e-10);
+  assert.ok(Math.abs(ctx.project.route.trainSegments[1].kilometerIntervalKm-2)<1e-10);
+  assert.equal(ctx.kilometerSettings().referenceDistanceKm,42.195);
+  assert.equal(JSON.stringify(ctx.project.route.coordinates),points);
+  assert.equal(fixture('single',{unit:'invalid'}).kilometerSettings().unit,'km');
+  assert.equal(formatMarkerDistance(MILE_IN_METERS/2,'mi'),'0,5 mi');
+});
+
+test('mile interval controls edit and reload miles while keeping the legacy storage and reference distances in km',()=>{
+  const ctx=fixture('single',{enabled:true,unit:'mi',intervalKm:MILE_IN_METERS/1000,referenceDistanceKm:42.195});
+  const nodes=new Map(),$=id=>{if(!nodes.has(id))nodes.set(id,{nextElementSibling:{}});return nodes.get(id);};
+  const labels=[{},{}];
+  Object.assign(ctx,{$,formatMarkerDistance,currentTime:0,renderRouteModeControls(){},renderTrailTrainControls(){}});
+  ctx.document.querySelectorAll=()=>labels;
+  vm.runInContext(functionLine('formatKilometerInterval')+'\n'+functionLine('renderKilometerControls')+'\n'+source.split('\n').find(line=>line.startsWith("$('trace-kilometers-interval').oninput=")),ctx);
+  ctx.renderKilometerControls();
+  assert.equal($('trace-distance-unit').value,'mi');
+  assert.equal($('trace-kilometers-interval').value,'1');
+  assert.equal($('trace-kilometers-interval').nextElementSibling.value,'1 mi');
+  assert.ok(labels.every(label=>label.textContent==='mi'));
+  const input=$('trace-kilometers-interval');input.value='5';input.oninput({target:input});
+  assert.equal(ctx.kilometerSettings().intervalKm,5*markerUnitKilometers('mi'));
+  assert.equal(input.nextElementSibling.value,'5 mi');
+  ctx.project=JSON.parse(JSON.stringify(ctx.project));ctx.renderKilometerControls();
+  assert.equal(input.value,'5');assert.equal($('trace-reference-distance').value,'42,195');
+});
+
+test('mile markers on multiple disciplines start at each sport and train intervals retain the full miles range',()=>{
+  const factor=markerUnitKilometers('mi');
+  const segments=[0,1,2].map(index=>({id:`tri-${index}`,coordinates:[{lat:45,lng:6+index,distanceM:0},{lat:45.1,lng:6+index,distanceM:4*MILE_IN_METERS}],
+    totalDistanceM:4*MILE_IN_METERS,startDistanceM:index*4*MILE_IN_METERS,kilometerMarkersEnabled:true,kilometerIntervalKm:2*factor}));
+  const ctx=vm.createContext({project:{route:{totalDistanceM:12*MILE_IN_METERS}},kilometerSettings:()=>({unit:'mi'}),
+    isCityTour:()=>false,isTriathlon:()=>true,routePoints:()=>segments[0].coordinates,triathlonSegmentsWithOffsets:()=>segments,
+    positionAtDistance,formatMarkerDistance,timeAtRouteDistance:distance=>distance/100});
+  vm.runInContext(functionLine('kilometerMarkerPositions'),ctx);
+  const markers=ctx.kilometerMarkerPositions();
+  assert.deepEqual(Array.from(markers,marker=>marker.label),['2 mi','4 mi','2 mi','4 mi','2 mi','4 mi']);
+  assert.ok(Math.abs(markers[2].distanceM-6*MILE_IN_METERS)<1e-8);
+  assert.ok(Math.abs(markers[2].arrivalAtSec-6*MILE_IN_METERS/100)<1e-8);
+  const train=normalizeTrailTrain([{}, {kilometerIntervalKm:100*factor}, {}],false,'mi');
+  assert.equal(train[1].kilometerIntervalKm,100*factor);
+  const reopened=normalizeTrailTrain(JSON.parse(JSON.stringify(train)),false,'mi');
+  assert.equal(reopened[1].kilometerIntervalKm,100*factor);
+});
+
 test('trail-train kilometer markers start at the trail and retain their settings after reload',()=>{
   const tracks=[
     {coordinates:[{lat:45,lng:6},{lat:45,lng:6.02}],durationSec:12,kilometerMarkersEnabled:true},
@@ -135,7 +220,7 @@ test('trail-train kilometer markers start at the trail and retain their settings
     const ctx=vm.createContext({
       project:{route:{totalDistanceM:offset,style:{strokeColor:'#aaa'}}},isCityTour:()=>false,isTriathlon:()=>true,
       kilometerSettings:()=>({}),routePoints:()=>segments[1].coordinates,triathlonSegmentsWithOffsets:()=>withOffsets,
-      timeAtRouteDistance:distance=>timeAtStagedDistance(schedule.stages,distance),positionAtDistance,
+      timeAtRouteDistance:distance=>timeAtStagedDistance(schedule.stages,distance),positionAtDistance,formatMarkerDistance,
     });
     vm.runInContext(functionLine('kilometerMarkerPositions'),ctx);
     const markers=ctx.kilometerMarkerPositions();
@@ -162,6 +247,7 @@ test('station POIs migrate legacy names once and remain editable after reload or
     });
     const start=source.indexOf('function createTrailTrainStationPois('),end=source.indexOf('\nfunction notice(',start);
     ctx.normalizePoiServiceType=normalizePoiServiceType;
+    ctx.normalizePoiElevation=normalizePoiElevation;
     vm.runInContext(functionLine('normalizePoi')+'\n'+source.slice(start,end),ctx);
     assert.equal(ctx.ensureTrailTrainStationPois(),true);
     assert.equal(ctx.project.pois[0].name,'POI existant');

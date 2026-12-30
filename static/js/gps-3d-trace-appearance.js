@@ -73,7 +73,7 @@ export function traceTracks(project) {
       train && segment.enabled === false ? [] : [make(`${train ? 'train' : 'tri'}-${segment.sport}`, segment.label, segment, 'color', (train ? TRAIN_COLORS : TRI_COLORS)[segment.sport], segment.coordinates, {index})]);
   }
   if (route.mode === 'city' && project.cityTour?.traceEnabled !== true) return [];
-  const tracks = [make('primary', route.mode === 'comparison' ? route.comparison?.stats?.primaryName || 'Trace 1' : 'Trace principale', route.style, 'strokeColor', '#F9D423', route.coordinates)];
+  const tracks = [make('primary', route.mode === 'comparison' ? route.comparison?.stats?.primaryName || 'Trace 1' : 'Trace principale', route.style, 'strokeColor', '#FBFF00', route.coordinates)];
   if (route.mode === 'comparison' && route.comparison) {
     const comparison = route.comparison;
     tracks.push(make('comparison', comparison.stats?.secondaryName || 'Trace 2', comparison.style, 'strokeColor', '#20BCEB', comparison.coordinates, {comparison: true}));
@@ -107,11 +107,11 @@ export function traceColor(track) { return track.model[track.colorKey]; }
 export function setTraceColor(track, value) { if (/^#[0-9a-f]{6}$/i.test(value)) track.model[track.colorKey] = value; }
 export function rgba(color, opacity = 1) {
   const match = /^#([0-9a-f]{6})$/i.exec(color || '');
-  const value = parseInt(match?.[1] || 'f9d423', 16);
+  const value = parseInt(match?.[1] || 'fbff00', 16);
   return `rgba(${value >> 16},${value >> 8 & 255},${value & 255},${opacity})`;
 }
 export function lightTraceColor(color) {
-  const value = parseInt((/^#[0-9a-f]{6}$/i.test(color || '') ? color : '#f9d423').slice(1), 16);
+  const value = parseInt((/^#[0-9a-f]{6}$/i.test(color || '') ? color : '#FBFF00').slice(1), 16);
   return `#${[value >> 16, value >> 8 & 255, value & 255].map(channel => Math.round(channel + (255 - channel) * .78).toString(16).padStart(2, '0')).join('')}`;
 }
 export function traceLayers(style, color, width, opacity = 1, intensityPercent = 100) {

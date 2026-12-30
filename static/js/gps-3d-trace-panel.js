@@ -1,4 +1,4 @@
-import {TRACE_STYLES, traceAppearance, traceTracks, traceColor, setTraceColor, resolvedTraceStyle, setSharedTraceStyle, setTraceStyle, pruneTraceAppearance, traceStyleName, traceHeadColor, transitionStemLength} from './gps-3d-trace-appearance.js?v=5';
+import {TRACE_STYLES, traceAppearance, traceTracks, traceColor, setTraceColor, resolvedTraceStyle, setSharedTraceStyle, setTraceStyle, pruneTraceAppearance, traceStyleName, traceHeadColor, transitionStemLength} from './gps-3d-trace-appearance.js?v=6';
 
 export function createTracePanel(api) {
   const $ = id => document.getElementById(id);
@@ -9,7 +9,7 @@ export function createTracePanel(api) {
   }
   options($('trace-style'));
   function headBaseColor() {
-    return api.getHeadBaseColor?.() || traceTracks(api.getProject()).map(traceColor)[0] || '#F9D423';
+    return api.getHeadBaseColor?.() || traceTracks(api.getProject()).map(traceColor)[0] || '#FBFF00';
   }
   function changed() {
     api.changed(); api.syncReference(); api.syncSwatches(); api.renderAt(); api.refreshSummary();

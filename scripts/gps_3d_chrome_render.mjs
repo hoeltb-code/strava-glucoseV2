@@ -3,6 +3,8 @@ import { mkdir, mkdtemp, rm, writeFile, appendFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import {createTrackingWriter} from './gps_3d_tracking_export.mjs';
+import {captureTrackingFrame} from './gps_3d_tracking_capture.mjs';
 
 function argumentsMap(argv) {
   const result = {};
@@ -94,9 +96,12 @@ async function runtimeValue(cdp, sessionId, expression, timeoutMs = 90000) {
 async function waitForRenderPage(cdp, sessionId, timeoutMs = 120000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    let state;
     try {
-      if (await runtimeValue(cdp, sessionId, 'Boolean(window.__gps3dRenderReady)', 5000)) return;
+      state=await runtimeValue(cdp,sessionId,'({ready:Boolean(window.__gps3dRenderReady),error:window.__gps3dRenderError||null})',5000);
     } catch {}
+    if(state?.error)throw new Error(state.error);
+    if(state?.ready)return;
     await new Promise(resolve => setTimeout(resolve, 500));
   }
   const error = await runtimeValue(cdp, sessionId, 'window.__gps3dRenderError || "La carte Google 3D ne s’est pas initialisée."', 5000).catch(() => 'La page de rendu ne répond pas.');
@@ -146,6 +151,7 @@ const chrome = spawn(chromePath, [
 ], { stdio: ['ignore', 'ignore', 'pipe'] });
 
 let cdp;
+let trackingWriter;
 let shuttingDown = false;
 const stopChrome = () => {
   if (shuttingDown) return;
@@ -183,6 +189,10 @@ try {
   }, sessionId);
   await cdp.call('Page.navigate', { url: pageUrl }, sessionId);
   await waitForRenderPage(cdp, sessionId);
+  if(options.postproduction==='true'){
+    const metadata=await runtimeValue(cdp,sessionId,'window.__gps3dTrackingMetadata || null');
+    trackingWriter=await createTrackingWriter(outputDirectory,metadata,{width,height,frameRate,totalFrames,imageExtension});
+  }
   emit({ event: 'ready', width, height, totalFrames, qualityMode, imageFormat });
   const renderStartedAt = Date.now();
   const recentFrames = [];
@@ -193,16 +203,26 @@ try {
     const frameStartedAt = Date.now();
     const frameInfo = await runtimeValue(cdp, sessionId, `window.__gps3dRenderFrame(${index}, ${frameRate})`, 120000);
     const renderMs = Date.now() - frameStartedAt, captureStartedAt = Date.now();
-    const screenshot = await cdp.call('Page.captureScreenshot', {
+    const capture=()=>cdp.call('Page.captureScreenshot', {
       format: imageFormat,
       ...(imageFormat === 'jpeg' ? { quality: jpegQuality } : {}),
       fromSurface: true,
       captureBeyondViewport: false,
       optimizeForSpeed: true,
     }, sessionId, 30000);
+    let screenshot,cameraReadMs=0,cameraRetries=0;
+    if(trackingWriter){
+      const tracked=await captureTrackingFrame({before:frameInfo?.cameraTracking,capture,
+        readCamera:()=>runtimeValue(cdp,sessionId,`window.__gps3dReadTrackingFrame(${index}, ${frameRate})`,10000)});
+      screenshot=tracked.screenshot;cameraReadMs=tracked.cameraReadMs;cameraRetries=tracked.retries;
+      frameInfo.cameraTracking={...tracked.cameraTracking,capture_sync:{native_pose_checked:true,terrain_waited:!!frameInfo.strict,capture_attempts:cameraRetries+1}};
+    }else screenshot=await capture();
     const captureMs = Date.now() - captureStartedAt, writeStartedAt = Date.now();
     const filename = `frame-${String(index).padStart(8, '0')}.${imageExtension}`;
     await writeFile(join(outputDirectory, filename), Buffer.from(screenshot.data, 'base64'));
+    const trackingWriteStartedAt=Date.now();
+    if(trackingWriter)await trackingWriter.append(frameInfo?.cameraTracking);
+    const trackingWriteMs=trackingWriter?Date.now()-trackingWriteStartedAt:0;
     const writeMs = Date.now() - writeStartedAt, lastFrameMs = Date.now() - frameStartedAt;
     recentFrames.push(lastFrameMs);
     if (recentFrames.length > 60) recentFrames.shift();
@@ -210,7 +230,7 @@ try {
     const elapsedMs = Date.now() - renderStartedAt;
     const averageFrameMs = elapsedMs / completedFrames;
     const recentFrameMs = Math.round(recentFrames.reduce((sum, value) => sum + value, 0) / recentFrames.length);
-    const diagnostics = {frame: completedFrames, renderMs, captureMs, writeMs, recentFrameMs, lastFrameMs,
+    const diagnostics = {frame: completedFrames, renderMs, captureMs, writeMs, cameraReadMs, cameraRetries, trackingWriteMs, recentFrameMs, lastFrameMs,
       heapMb: Math.round(Number(frameInfo?.heapBytes || 0) / 1048576), strict: !!frameInfo?.strict};
     if (completedFrames <= 5 || completedFrames % 30 === 0 || completedFrames === totalFrames) {
       await appendFile(timingFile, JSON.stringify(diagnostics) + '\n');
@@ -227,6 +247,7 @@ try {
   }
 
   const renderDurationMs = Date.now() - renderStartedAt;
+  if(trackingWriter)await trackingWriter.finish();
   await writeFile(join(outputDirectory, 'render-manifest.json'), JSON.stringify({
     frameRate,
     totalFrames,
@@ -236,13 +257,18 @@ try {
     qualityMode,
     imageFormat: imageExtension,
     jpegQuality,
+    cameraTrackingFile:trackingWriter?.filename || null,
     renderDurationMs,
     averageFrameMs: Math.round(renderDurationMs / totalFrames),
     completedAt: new Date().toISOString(),
   }, null, 2));
   emit({ event: 'done', totalFrames, outputDirectory });
   await cdp.call('Browser.close', {}, undefined, 10000).catch(() => {});
+} catch(error) {
+  process.stderr.write(`Rendu Chrome : ${error.message}\n`);
+  process.exitCode=1;
 } finally {
+  if(trackingWriter)await trackingWriter.abort().catch(()=>{});
   stopChrome();
   await new Promise(resolve => {
     if (chrome.exitCode !== null) resolve();

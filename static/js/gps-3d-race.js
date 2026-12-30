@@ -1,6 +1,7 @@
-import {RUNNER_COLORS,resolvedTraceStyle,traceHeadMetrics,traceHeadColor} from './gps-3d-trace-appearance.js?v=5';
+import {RUNNER_COLORS,resolvedTraceStyle,traceHeadMetrics,traceHeadColor} from './gps-3d-trace-appearance.js?v=6';
 import {clamp, normalizeRoute, positionAtDistance, movingPaceRange} from './gps-3d-core.js?v=23';
-import {createProgressiveLine} from './gps-3d-progressive-line.js?v=1';
+import {createProgressiveLine} from './gps-3d-progressive-line.js?v=4';
+import {traceAltitudeOptions, traceMapPosition} from './gps-3d-altitude.js?v=2';
 import {referenceRunner, runnerDuration, raceStatesAtTime, raceVideoTimeAtDistance, normalizeRacePaceScale, parseRacePaceBound, formatRacePaceBound, runnerPaceGaugeLevel} from './gps-3d-race-core.js?v=5';
 
 const COLORS = RUNNER_COLORS;
@@ -302,10 +303,12 @@ export function createRaceMode(api) {
     for (const [id, entry] of adapter.raceNodes) if (!ids.has(id)) {entry.progressive.dispose(); entry.head.remove(); entry.marker?.remove(); adapter.raceNodes.delete(id);}
     if (!state || !adapter.lib?.Polyline3DElement) return;
     const full = api.getProject().route.fullTraceVisible === true;
-    for (const [index, {runner, sample}] of state.runners.entries()) {
+    for (const {runner, sample} of state.runners) {
+      const {altitudeMode, altitude, altitudeOffsetM} = traceAltitudeOptions(api.getProject(), runner.coordinates);
+      const renderPoints = adapter.traceRenderPoints?.(api.getProject(), runner.coordinates) || runner.coordinates;
       let entry = adapter.raceNodes.get(runner.id);
       if (!entry) {
-        const common = {outerWidth: 0, altitudeMode: 'RELATIVE_TO_GROUND', drawsOccludedSegments: false, geodesic: true};
+        const common = {outerWidth: 0, altitudeMode, drawsOccludedSegments: false, geodesic: true};
         entry = {line: new adapter.lib.Polyline3DElement({...common, zIndex: 4}), head: new adapter.lib.Polyline3DElement({...common, zIndex: 14})};
         entry.progressive = createProgressiveLine(adapter, entry.line);
         if (adapter.lib.MarkerElement) {
@@ -316,7 +319,7 @@ export function createRaceMode(api) {
         }
         adapter.raceNodes.set(runner.id, entry);
       }
-      const distance = Number(sample?.routeDistanceM) || 0, position = sample && positionAtDistance(runner.coordinates, distance);
+      const distance = Number(sample?.routeDistanceM) || 0, position = sample && positionAtDistance(renderPoints, distance);
       const visible = sample && (state.started || full);
       const width = api.getProject().route.style.strokeWidth;
       const headColor = traceHeadColor(api.getProject(), runner.color);
@@ -325,30 +328,38 @@ export function createRaceMode(api) {
       if (entry.headWidth !== headMetrics.strokeWidth) { entry.head.strokeWidth = headMetrics.strokeWidth; entry.headWidth = headMetrics.strokeWidth; }
       const now = performance.now();
       if (!visible || resolvedTraceStyle(api.getProject(), runner.id) !== 'classic') entry.progressive.hide();
-      else if (!entry.line.isConnected || !api.isPlaying() || !entry.lastUpdate || now - entry.lastUpdate >= 50) {
-        entry.progressive.update(runner.coordinates, distance, {full, optimize: api.getProject().route.longTraceOptimization !== false, altitude: 2 + index * .4, style: {strokeColor: runner.color, strokeWidth: width, outerWidth: 0, zIndex: 4}});
+      else if (!entry.line.isConnected || !api.isPlaying() || !entry.lastUpdate || now - entry.lastUpdate >= 50 || entry.line.altitudeMode !== altitudeMode || entry.altitudeOffsetM !== altitudeOffsetM || entry.renderPoints !== renderPoints) {
+        entry.progressive.update(renderPoints, distance, {full, optimize: api.getProject().route.longTraceOptimization !== false, altitudeMode, altitude, altitudeOffsetM, style: {strokeColor: runner.color, strokeWidth: width, outerWidth: 0, zIndex: 4}});
         entry.lastUpdate = now;
+        entry.renderPoints = renderPoints;
       }
       const showHead = !!position && state.started;
       adapter.setOverlayAttached(entry.head, showHead);
       if (showHead) {
         const radius = headMetrics.radiusM;
-        if (entry.headLat !== position.lat || entry.headLng !== position.lng || entry.headRadius !== radius) {
-          entry.head.path = api.headCircle(position, radius);
+        if (entry.headLat !== position.lat || entry.headLng !== position.lng || entry.headRadius !== radius || entry.headAltitude !== position.altitude || entry.head.altitudeMode !== altitudeMode || entry.altitudeOffsetM !== altitudeOffsetM) {
+          entry.head.altitudeMode = altitudeMode;
+          entry.head.path = api.headCircle(position, radius).map(point => traceMapPosition({...point, altitude: position.altitude}, altitudeMode, altitude, altitudeOffsetM));
           entry.headLat = position.lat; entry.headLng = position.lng; entry.headRadius = radius;
+          entry.headAltitude = position.altitude;
         }
       }
       if (entry.marker) {
         adapter.setOverlayAttached(entry.marker, showHead && runner.showLabel);
         if (showHead) {
-          if (entry.markerLat !== position.lat || entry.markerLng !== position.lng) {
-            entry.marker.position = {lat: position.lat, lng: position.lng, altitude: 8};
+          const markerMode = altitudeMode === 'ABSOLUTE' ? 'ABSOLUTE' : 'RELATIVE_TO_GROUND';
+          const markerAltitude = (markerMode === 'ABSOLUTE' ? position.altitude : 0) + altitudeOffsetM + 8;
+          if (entry.markerLat !== position.lat || entry.markerLng !== position.lng || entry.markerAltitude !== markerAltitude || entry.marker.altitudeMode !== markerMode) {
+            entry.marker.altitudeMode = markerMode;
+            entry.marker.position = {lat: position.lat, lng: position.lng, altitude: markerAltitude};
             entry.markerLat = position.lat; entry.markerLng = position.lng;
+            entry.markerAltitude = markerAltitude;
           }
           if (entry.labelColor !== runner.color) { entry.label.style.setProperty('--runner-color', runner.color); entry.labelColor = runner.color; }
           if (entry.labelName !== runner.name) { entry.label.firstElementChild.textContent = runner.name; entry.labelName = runner.name; }
         }
       }
+      entry.altitudeOffsetM = altitudeOffsetM;
     }
   }
 

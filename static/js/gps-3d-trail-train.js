@@ -1,4 +1,5 @@
-import {clamp, haversine, normalizeRoute, positionAtDistance, cameraPlanAt, shortestHeading} from './gps-3d-core.js?v=23';
+import {clamp, haversine, normalizeRoute, positionAtDistance, cameraPlanAt, shortestHeading} from './gps-3d-core.js?v=24';
+import {markerUnitKilometers} from './gps-3d-distance-units.js?v=1';
 
 export const TRAIL_TRAIN_DEFAULTS = [
   {sport:'outbound', label:'Train aller', color:'#3985C6', durationSec:20},
@@ -6,7 +7,8 @@ export const TRAIL_TRAIN_DEFAULTS = [
   {sport:'return', label:'Train retour', color:'#DA9941', durationSec:20}
 ];
 
-export function normalizeTrailTrain(source, outboundEnabled = false) {
+export function normalizeTrailTrain(source, outboundEnabled = false, distanceUnit = 'km') {
+  const unitKm = markerUnitKilometers(distanceUnit);
   const segments = TRAIL_TRAIN_DEFAULTS.map((defaults, index) => {
     const saved = Array.isArray(source) ? source[index] || {} : {};
     const route = normalizeRoute(Array.isArray(saved.coordinates) ? saved.coordinates : []);
@@ -19,7 +21,7 @@ export function normalizeTrailTrain(source, outboundEnabled = false) {
       gainM:route.gainM, lossM:route.lossM,
       cameraRangeM:Number(saved.cameraRangeM) || 1800, cameraTilt:Number(saved.cameraTilt) || 68,
       kilometerMarkersEnabled:index === 1 && saved.kilometerMarkersEnabled === true,
-      kilometerIntervalKm:index === 1 && Number.isFinite(Number(saved.kilometerIntervalKm)) && Number(saved.kilometerIntervalKm) > 0 ? clamp(Number(saved.kilometerIntervalKm), .1, 100) : 1,
+      kilometerIntervalKm:index === 1 && Number.isFinite(Number(saved.kilometerIntervalKm)) && Number(saved.kilometerIntervalKm) > 0 ? clamp(Number(saved.kilometerIntervalKm), .1 * unitKm, 100 * unitKm) : unitKm,
       durationPercent:1,
       referenceDistanceKm:null, finishAtSec:null,
       enabled:index !== 0 || outboundEnabled === true

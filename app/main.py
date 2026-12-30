@@ -97,6 +97,8 @@ import tempfile
 import uuid
 import httpx
 from app.geography import haversine_m as _haversine_m, smooth_altitudes_by_distance as _smooth_altitudes_by_distance
+from app.gps_studio_movie import DEFAULT_MUSIC_VOLUME_PERCENT, assemble_render_movie, find_movie_ffmpeg
+from app.gps_studio_tracking import finalize_tracking_media
 from datetime import datetime, timedelta
 from collections import Counter, defaultdict, deque
 import re
@@ -8084,6 +8086,21 @@ def _gps_studio_browser_job_payload(job: dict) -> dict:
         "quality_mode": job["quality_mode"],
         "image_format": job["image_format"],
         "output_directory": job["output_directory"],
+        "postproduction": bool(job.get("postproduction")),
+        "camera_tracking_path": job.get("camera_tracking_path"),
+        "movie_path": job.get("movie_path"),
+        "movie_error": job.get("movie_error"),
+        "movie_current_frame": job.get("movie_current_frame", 0),
+        "movie_elapsed_ms": job.get("movie_elapsed_ms", 0),
+        "movie_encoder": job.get("movie_encoder"),
+        "movie_encoder_fallback": job.get("movie_encoder_fallback", False),
+        "movie_bitrate": job.get("movie_bitrate"),
+        "movie_phase": job.get("movie_phase"),
+        "movie_inputs_removed": job.get("movie_inputs_removed", False),
+        "movie_cleanup_error": job.get("movie_cleanup_error"),
+        "movie_has_audio": bool(job.get("audio_path") or job.get("music_path")),
+        "movie_has_voice": bool(job.get("audio_path")),
+        "movie_has_music": bool(job.get("music_path")),
         "error": job.get("error"),
         "elapsed_ms": job.get("elapsed_ms", 0),
         "remaining_ms": job.get("remaining_ms", 0),
@@ -8122,6 +8139,7 @@ async def _run_gps_studio_browser_render(job_id: str) -> None:
             "--frames", str(job["total_frames"]),
             "--fps", "30",
             "--quality-mode", job["quality_mode"],
+            "--postproduction", "true" if job.get("postproduction") else "false",
             env={**os.environ, "GPS_STUDIO_SESSION_COOKIE": session_cookie},
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -8159,8 +8177,19 @@ async def _run_gps_studio_browser_render(job_id: str) -> None:
         await asyncio.gather(read_stdout(), read_stderr(), process.wait())
         if job.get("cancelled"):
             job["status"] = "cancelled"
+            if job.get("postproduction") and os.path.isfile(os.path.join(job["output_directory"], "camera-tracking.json")):
+                await asyncio.to_thread(finalize_tracking_media, job)
         elif process.returncode == 0:
-            job.update(status="complete", current_frame=job["total_frames"])
+            job["current_frame"] = job["total_frames"]
+            if job.get("postproduction"):
+                tracking_path = os.path.join(job["output_directory"], "camera-tracking.json")
+                if not os.path.isfile(tracking_path):
+                    raise ValueError("Le suivi caméra manque ; le rendu n’est pas terminé.")
+                job["camera_tracking_path"] = tracking_path
+            if job.get("create_movie"):
+                await _run_gps_studio_movie_job(job_id)
+            else:
+                job["status"] = "complete"
         else:
             detail = "\n".join(stderr_lines)[-2000:] or f"Chrome a quitté avec le code {process.returncode}."
             job.update(status="failed", error=detail)
@@ -8170,8 +8199,53 @@ async def _run_gps_studio_browser_render(job_id: str) -> None:
         job.pop("process", None)
 
 
+async def _run_gps_studio_movie_job(job_id: str) -> None:
+    job = GPS_STUDIO_BROWSER_RENDER_JOBS[job_id]
+    try:
+        ffmpeg = find_movie_ffmpeg()
+        if not ffmpeg:
+            raise ValueError("FFmpeg est introuvable sur cette machine.")
+        estimated_bytes = int(job["width"] * job["height"] * job["total_frames"] * .08)
+        if shutil.disk_usage(job["output_directory"]).free < estimated_bytes + GPS_STUDIO_DISK_RESERVE_BYTES:
+            raise ValueError("Espace disque insuffisant pour créer le MP4 ; les images sont conservées.")
+        await assemble_render_movie(job, ffmpeg)
+    except Exception as exc:
+        job["movie_error"] = str(exc)
+    job["status"] = "cancelled" if job.get("cancelled") else "complete"
+    if job.get("postproduction"):
+        try:
+            await asyncio.to_thread(finalize_tracking_media, job)
+        except Exception:
+            job.update(status="failed", error="Le rendu est conservé, mais les informations des médias dans camera-tracking.json n’ont pas pu être finalisées.")
+
+
 @app.post("/ui/gps-3d-studio/browser-render-jobs", dependencies=[Depends(_require_gps_studio_user)])
 async def gps_3d_studio_create_browser_render_job(request: Request, payload: dict = Body(...)):
+    return await _create_gps_studio_browser_render_job(request, payload)
+
+
+@app.post("/ui/gps-3d-studio/browser-render-jobs-with-audio", dependencies=[Depends(_require_gps_studio_user)])
+async def gps_3d_studio_create_browser_render_job_with_audio(
+    request: Request, payload: str = Form(...), audio_file: UploadFile | None = File(None), music_file: UploadFile | None = File(None),
+):
+    try:
+        project_payload = json.loads(payload)
+    except (ValueError, TypeError) as exc:
+        if audio_file: await audio_file.close()
+        if music_file: await music_file.close()
+        raise HTTPException(status_code=400, detail="Paramètres de rendu invalides.") from exc
+    if not isinstance(project_payload, dict):
+        if audio_file: await audio_file.close()
+        if music_file: await music_file.close()
+        raise HTTPException(status_code=400, detail="Paramètres de rendu invalides.")
+    try:
+        return await _create_gps_studio_browser_render_job(request, project_payload, audio_file, music_file)
+    finally:
+        if audio_file: await audio_file.close()
+        if music_file: await music_file.close()
+
+
+async def _create_gps_studio_browser_render_job(request: Request, payload: dict, audio_file: UploadFile | None = None, music_file: UploadFile | None = None):
     """Lance un Chrome virtuel qui capture une séquence d'images à résolution fixe."""
     guard = _guard_user_route(request)
     if guard:
@@ -8180,6 +8254,10 @@ async def gps_3d_studio_create_browser_render_job(request: Request, payload: dic
     aspect_ratio = payload.get("aspect_ratio", "16:9")
     resolution = str(payload.get("resolution") or "legacy").lower()
     quality_mode = payload.get("quality_mode", "quality")
+    create_movie = payload.get("create_movie", True) is True
+    postproduction = payload.get("postproduction", False)
+    if type(postproduction) is not bool:
+        raise HTTPException(status_code=400, detail="Option de postproduction invalide.")
     try:
         preview_width = max(1.0, float(payload.get("preview_width") or 0))
         preview_height = max(1.0, float(payload.get("preview_height") or 0))
@@ -8193,6 +8271,16 @@ async def gps_3d_studio_create_browser_render_job(request: Request, payload: dic
         raise HTTPException(status_code=400, detail="Résolution de rendu invalide.")
     if quality_mode not in {"quality", "medium", "fast"}:
         raise HTTPException(status_code=400, detail="Mode de qualité invalide.")
+    if create_movie and not find_movie_ffmpeg():
+        raise HTTPException(status_code=503, detail="FFmpeg est introuvable. Choisissez « Images seules » ou installez FFmpeg.")
+    if (audio_file or music_file) and not create_movie:
+        raise HTTPException(status_code=400, detail="Les pistes audio exigent la sortie Film MP4.")
+    audio_settings = project_payload.get("audio") if isinstance(project_payload.get("audio"), dict) else {}
+    music_settings = project_payload.get("music") if isinstance(project_payload.get("music"), dict) else {}
+    if create_movie and audio_settings.get("filename") and not audio_file:
+        raise HTTPException(status_code=400, detail="Resélectionnez la voix off avant de créer le film MP4.")
+    if create_movie and music_settings.get("filename") and not music_file:
+        raise HTTPException(status_code=400, detail="Resélectionnez la musique avant de créer le film MP4.")
     duration = float(project_payload.get("durationSec") or 0)
     total_frames = int(round(duration * 30))
     if duration <= 0 or total_frames < 1 or total_frames > GPS_STUDIO_MAX_FRAME_COUNT:
@@ -8208,23 +8296,58 @@ async def gps_3d_studio_create_browser_render_job(request: Request, payload: dic
         preview_width, preview_height = float(width), float(height)
     # Les modes moyen et bas utilisent du JPEG, sensiblement moins volumineux que le PNG.
     bytes_per_pixel = {"quality": 2.2, "medium": 0.45, "fast": 0.28}[quality_mode]
-    estimated_bytes = int(width * height * total_frames * bytes_per_pixel)
+    estimated_bytes = int(width * height * total_frames * (bytes_per_pixel + (.08 if create_movie else 0)))
     output_directory = os.path.realpath(os.path.expanduser(str(payload.get("output_directory") or "")))
     if not output_directory or not os.path.isdir(output_directory) or not os.access(output_directory, os.W_OK):
         raise HTTPException(status_code=400, detail="Le dossier sélectionné n'est pas accessible en écriture.")
     conflicting_names = {
         entry.name for entry in os.scandir(output_directory)
-        if re.fullmatch(r"frame-\d{8}\.(?:png|jpe?g)", entry.name, re.IGNORECASE) or entry.name in {"project.json", "render-manifest.json"}
+        if re.fullmatch(r"frame-\d{8}\.(?:png|jpe?g)", entry.name, re.IGNORECASE) or entry.name in {"project.json", "render-manifest.json", "camera-tracking.json", "camera-tracking.partial.json"}
     }
     if conflicting_names:
         raise HTTPException(status_code=409, detail="Ce dossier contient déjà un rendu GPS 3D. Choisissez un dossier vide ou un nouveau dossier.")
     free_bytes = shutil.disk_usage(output_directory).free
-    if free_bytes < estimated_bytes + GPS_STUDIO_DISK_RESERVE_BYTES:
+    audio_bytes = sum(max(0, upload.size or 0) for upload in (audio_file, music_file) if upload)
+    if free_bytes < estimated_bytes + GPS_STUDIO_DISK_RESERVE_BYTES + audio_bytes:
         raise HTTPException(
             status_code=507,
             detail=f"Espace disque insuffisant : prévoyez environ {estimated_bytes / 1024**3:.1f} Go plus 2 Go de marge.",
         )
     job_id = uuid.uuid4().hex
+    async def save_track(upload, prefix, label):
+        if not upload:
+            return None
+        suffix = os.path.splitext(upload.filename or "track.m4a")[1].lower()
+        if suffix not in {".aac", ".flac", ".m4a", ".mp3", ".ogg", ".opus", ".wav", ".webm"}:
+            suffix = ".audio"
+        path = os.path.join(output_directory, f"{prefix}-{job_id}{suffix}")
+        try:
+            size = 0
+            with open(path, "xb") as destination:
+                while chunk := await upload.read(1024 * 1024):
+                    size += len(chunk)
+                    if size > 1024**3:
+                        raise HTTPException(status_code=413, detail=f"{label} dépasse la limite de 1 Go.")
+                    destination.write(chunk)
+            if not size:
+                raise HTTPException(status_code=400, detail=f"Le fichier {label.lower()} est vide.")
+            return path
+        except Exception:
+            if os.path.exists(path):
+                os.remove(path)
+            raise
+        finally:
+            await upload.close()
+
+    audio_path = music_path = None
+    try:
+        audio_path = await save_track(audio_file, "voix-off", "La voix off")
+        music_path = await save_track(music_file, "musique", "La musique")
+    except Exception:
+        for path in (audio_path, music_path):
+            if path and os.path.exists(path):
+                os.remove(path)
+        raise
     with open(os.path.join(output_directory, "project.json"), "w", encoding="utf-8") as output:
         json.dump(project_payload, output, ensure_ascii=False, indent=2)
     job = {
@@ -8239,6 +8362,18 @@ async def gps_3d_studio_create_browser_render_job(request: Request, payload: dic
         "preview_height": preview_height,
         "quality_mode": quality_mode,
         "image_format": "PNG" if quality_mode == "quality" else "JPEG",
+        "create_movie": create_movie,
+        "postproduction": postproduction,
+        "audio_path": audio_path,
+        "movie_audio_copies": [path for path in (audio_path, music_path) if path],
+        "audio_start_at_sec": audio_settings.get("startAtSec", 0),
+        "audio_volume_percent": audio_settings.get("volumePercent", 100),
+        "music_path": music_path,
+        "music_start_at_sec": music_settings.get("startAtSec", 0),
+        "music_volume_percent": music_settings.get("volumePercent", DEFAULT_MUSIC_VOLUME_PERCENT),
+        "music_gain_db": music_settings.get("gainDb"),
+        "music_muted": music_settings.get("muted") is True,
+        "music_loop": True,
         "output_directory": output_directory,
         "project": project_payload,
         "base_url": str(request.base_url).rstrip("/"),
@@ -8309,6 +8444,9 @@ async def gps_3d_studio_cancel_browser_render_job(request: Request, job_id: str)
     job = GPS_STUDIO_BROWSER_RENDER_JOBS.get(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Rendu Chrome inconnu ou expiré.")
+    # Once the validated film is published, let its final cleanup finish.
+    if job.get("movie_path"):
+        return _gps_studio_browser_job_payload(job)
     job["cancelled"] = True
     process = job.get("process")
     if process and process.returncode is None:
@@ -8346,6 +8484,9 @@ async def gps_3d_studio_browser_render_project(job_id: str):
         "preview_width": job.get("preview_width", job["width"]),
         "preview_height": job.get("preview_height", job["height"]),
         "quality_mode": job["quality_mode"],
+        "postproduction": bool(job.get("postproduction")),
+        "create_movie": bool(job.get("create_movie")),
+        "total_frames": job["total_frames"],
     }
 
 

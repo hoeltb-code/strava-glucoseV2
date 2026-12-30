@@ -56,7 +56,8 @@ class GpsStudioAccessTests(unittest.TestCase):
                     self.assertEqual(response.status_code,200)
                     self.assertEqual(response.headers['cache-control'],'private, no-store')
                     self.assertIn('Page publique',response.text)
-                    self.assertIn('id="organizer-demo-video" src=',response.text)
+                    self.assertIn('class="organizer-video-button"',response.text)
+                    self.assertIn('aria-label="Lire sur YouTube :',response.text)
                     self.assertIn('Aucun compte nécessaire',response.text)
                     self.assertNotIn('id="organizer-import-controls"',response.text)
                     self.assertIn('id="organizer-quote-form"',response.text)
@@ -70,7 +71,7 @@ class GpsStudioAccessTests(unittest.TestCase):
                 finally:client.close()
 
     def test_owner_can_read_render_project_but_other_user_cannot(self):
-        job={'project':{'route':{'name':'Private route'}},'width':1920,'height':1080,'quality_mode':'fast'}
+        job={'project':{'route':{'name':'Private route'}},'width':1920,'height':1080,'quality_mode':'fast','total_frames':30}
         with patch.dict(main.GPS_STUDIO_BROWSER_RENDER_JOBS,{'known-job':job},clear=True):
             for user_id,status in [(1,200),(2,403),(None,403)]:
                 client=self.client_for(user_id)
@@ -94,7 +95,8 @@ class GpsStudioAccessTests(unittest.TestCase):
             self.assertIn('id="organizer-landing"',response.text)
             self.assertIn('id="organizer-landing-import"',response.text)
             self.assertIn('Visualiser mon parcours',response.text)
-            self.assertIn('id="organizer-demo-video"',response.text)
+            self.assertIn('class="organizer-video-button"',response.text)
+            self.assertIn('aria-label="Lire sur YouTube :',response.text)
             self.assertIn('/ui/gps-3d-studio/organizer-assets/gps-3d-organizer.js',response.text)
             self.assertIn('default-ui-hidden',response.text)
             for step in range(1,10):

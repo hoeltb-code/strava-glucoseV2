@@ -1,4 +1,5 @@
 import {positionAtDistance, routeUpperBound} from './gps-3d-core.js?v=23';
+import {traceMapPosition} from './gps-3d-altitude.js?v=2';
 
 // Normalized route arrays are replaced on import/reversal/edit. Weak keys keep
 // this render-only cache out of saved projects and let old routes be collected.
@@ -7,13 +8,13 @@ import {positionAtDistance, routeUpperBound} from './gps-3d-core.js?v=23';
 export function createRoutePathCache() {
   const routes = new WeakMap(), empty = [];
   return {
-    get(route, distanceM = null, altitude) {
+    get(route, distanceM = null, altitude, altitudeMode = 'RELATIVE_TO_GROUND', altitudeOffsetM = 0) {
       if (!route?.length) return empty;
       let variants = routes.get(route);
       if (!variants) { variants = new Map(); routes.set(route, variants); }
-      const key = altitude === undefined ? 'surface' : altitude;
+      const key = `${altitudeMode}|${altitude ?? 'surface'}|${altitudeOffsetM}`;
       let entry = variants.get(key);
-      const mapPoint = point => altitude === undefined ? {lat: point.lat, lng: point.lng} : {lat: point.lat, lng: point.lng, altitude};
+      const mapPoint = point => traceMapPosition(point, altitudeMode, altitude, altitudeOffsetM);
       if (!entry || entry.length !== route.length) {
         entry = {length: route.length, mapped: route.map(mapPoint), distanceM: undefined, path: null};
         variants.set(key, entry);
